@@ -461,7 +461,7 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
         let down = window.get_mouse_down(MouseButton::Left);
         let right = window.get_mouse_down(MouseButton::Right);
         // (only while a scene is playing: a click on the title or a menu does not hide the next scene)
-        if right && !was_right && game.kind() != "title" && !game.menu_open() {
+        if right && !was_right && !matches!(game.kind(), "title" | "map") && !game.menu_open() {
             hidden = !hidden;
         }
         if game.kind() == "title" {
@@ -505,6 +505,9 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             erase: window.is_key_pressed(Key::Backspace, KeyRepeat::Yes),
             stats: pressed(&[Key::T]),
             journal: pressed(&[Key::J]),
+            craft: pressed(&[Key::C]),
+            // (M is the map in a story that has one, the sound otherwise)
+            map: pressed(&[Key::M]),
             yes: pressed(&[Key::Y]),
             no: pressed(&[Key::N]),
             back: pressed(&[Key::Escape]),

@@ -424,8 +424,8 @@ fn frame(
         .map(|p| (((p.x - (ww - W as f32 * scale) / 2.0) / scale) as i32, ((p.y - (wh - H as f32 * scale) / 2.0) / scale) as i32))
         .unwrap_or(run.last_mouse);
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    // while a menu or the history is open, the arrows are its own and nobody walks
-    let menu = run.game.menu_open() && !editing;
+    // while a menu, the history or the map is open, the arrows are its own and nobody walks
+    let menu = (run.game.menu_open() || run.game.kind() == "map") && !editing;
     let mut inp = Input {
         advance: pressed(&[KeyCode::Space, KeyCode::Enter, KeyCode::KeyZ]) || headset.advance,
         // W and S walk in a 3D place; over a painting they pick, as ever
@@ -454,6 +454,9 @@ fn frame(
         erase: pressed(&[KeyCode::Backspace]),
         stats: pressed(&[KeyCode::KeyT]),
         journal: pressed(&[KeyCode::KeyJ]),
+        craft: pressed(&[KeyCode::KeyC]),
+        // (M is the map in a story that has one, the sound otherwise)
+        map: pressed(&[KeyCode::KeyM]),
         yes: pressed(&[KeyCode::KeyY]),
         no: pressed(&[KeyCode::KeyN]),
         back: pressed(&[KeyCode::Escape]),

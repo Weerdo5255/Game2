@@ -65,9 +65,10 @@ reported on stderr and left out; the game still starts.
 | F12 | screenshot, to `screenshots/screenshot_NNNN.png` |
 | O | settings |
 | F11 | fullscreen on / off |
-| M | sound off / on |
+| M | the map, in a story that has one and while it lets you roam; sound off / on in a story without a map |
+| C | crafting: make things from what you hold (in a story with recipes) |
 | I | who has what (in a story where characters have things) |
-| J | the journal: what the people around you are up to, and what you have heard |
+| J | the journal: your quests, what the people around you are up to, and what you have heard |
 | T | stats for this play-through and for every one (also **Stats** on the title screen) |
 | ` (grave) or F8 | the cheat console |
 | F5 / F9 | quick save / quick load |
@@ -77,7 +78,8 @@ reported on stderr and left out; the game still starts.
 In the history, Up / Down or the wheel move through it, Enter plays the
 line's recording again, and Esc, H, or Down past the newest line close it.
 The journal and the stats close with their own key, Esc or Enter (Up / Down
-scroll a long journal).
+scroll a long journal; Left / Right, or a click on a tab, turn between its
+pages). In a story with a map, the sound is turned off and on in Settings (O).
 
 ### Stats
 
@@ -87,7 +89,10 @@ lines and words read, choices made, scenes visited (out of all the story
 has), the ending reached (and how many of the story's endings have ever
 been found), characters' goals that succeeded and failed, entries made in
 the journal, cheats used and whether the run was cheated, and saves and
-loads (the player's own: auto-saves are not counted). Below them is every
+loads (the player's own: auto-saves are not counted). A story that has
+them adds the player's quests done and failed, things made, places
+arrived at by the map (out of all on it) and cutscenes seen (out of all it
+has). Below them is every
 ending the story has: those found by name, the one this run reached in
 gold, the rest as `???`.
 
@@ -699,7 +704,15 @@ from here, can start a run with goals already succeeded or failed
 
 ### The journal
 
-J during play opens the journal: every goal the player knows of (one that
+J during play opens the journal. In a story with quests of the player's
+own (see [Quests](#quests)) it has two pages, **Your quests** and
+**Others' goals**: Left / Right or a click on a tab turn between them. The
+first lists the quests under way (with a deadline, if they have one, and
+what they are about), then those completed and failed, then those not yet
+taken up (unless hidden); under each, its objectives, ticked as they are
+met, one marked `after` appearing once the one before it is met.
+
+The goals' page lists every goal the player knows of (one that
 is not hidden and has been taken up), grouped by character, each marked
 pursuing, succeeded or failed, with the rumours (`note` steps) heard about
 it underneath. As it happens the game says so briefly at the top left
@@ -822,8 +835,9 @@ key found in a scene ticks off its objective even when the clock does not
 move), in the order the story lists them. Conditions anywhere read
 `quest.find` (0 not taken up, 1 under way, 2 succeeded, -1 failed) and
 `quest.find.get_key` (1 once met). The game says what happened ("New
-quest: ...", "Done: ...", "Quest complete: ...") and keeps it in the
-journal; a save keeps how every quest stands.
+quest: ...", "Done: ...", "Quest complete: ...", "Quest failed: ...") and
+keeps it on the journal's **Your quests** page (J); a save keeps how every
+quest stands.
 
 ## Crafting
 
@@ -844,9 +858,14 @@ recipe pie | A pie | needs flour 1 | makes pie 1 | at pantry | takes 20
 | `known event.heard == 1` | known only while this holds; without it, known from the start |
 | `then add trust 1` | what else follows (several may be given): `grant`, `add`, `set`, `event`, `note` |
 
-The player makes things on the crafting screen, from what they hold; a
-recipe that cannot be made says why ("not known", "must be at the study",
-"needs 1 more thread", "needs the needle"). A character can make something
+The player makes things on the crafting screen (C during play, while the
+story waits on a line, a choice or the map, but not in a cutscene), from
+what they hold. It lists the recipes known now (one not yet known is not
+shown) with whether each can be made; beside the one picked are what it
+uses up and needs to hand (held against needed), what it makes, where and
+how long. Up / Down or the mouse pick, Enter (or the button) makes it, and
+C or Esc close the screen. A recipe that cannot be made says why ("not
+known", "must be at the study", "needs 1 more thread", "needs the needle"). A character can make something
 as a step of a goal (`step c bake | craft pie`): the step waits until they
 can, and then they are busy for its minutes. `craft pie` can also follow a
 goal's or a quest's outcome, or be a cheat code's effect (made by the
@@ -879,10 +898,20 @@ the journey takes, with everyone's goals and the quests worked on) and
 between two places.
 
 A scene's `travel` block stops the story for the player to pick an open
-place on the map, as a choice does; where everyone is on the map is shown
-too. If no place is open the story goes straight on past it. Conditions
-read `visited.pantry`: how many times the player has arrived there by the
-map. Played without a window, a `travel` goes to the first open place.
+place on the map, as a choice does (and, like a choice, it is saved by
+itself and can be saved at). If no place is open the story goes straight on
+past it. While `roam` holds, M opens the same map at any line or choice
+(not in a cutscene), and M or Esc close it again.
+
+The map screen shows the places on parchment or over the faded painting,
+the roads between them, the place the story is in ("you are here"), and
+small name tags for who is where now. A locked place is drawn dim with a
+padlock. The arrow keys move to the nearest place that way, or the mouse
+points at one; along the bottom are its name, the journey's minutes and,
+while it is locked, its note. Enter or a click goes there; the time of day
+is in the corner, since a journey takes time. Conditions read
+`visited.pantry`: how many times the player has arrived there by the map.
+Played without a window, a `travel` goes to the first open place.
 
 ## Exploring a place
 
@@ -1021,12 +1050,15 @@ cargo run --release --features world3d
 | Up / Down | pick a choice |
 | hold Tab | hide the text to look around |
 
-Everything else (the journal on J, stats on T, the console on `` ` `` or
-F8, where typing goes to the console and nobody walks) is as in the table
+Everything else (the journal on J, stats on T, crafting on C, the map on M,
+the console on `` ` `` or F8, where typing goes to the console and nobody
+walks) is as in the table
 under Controls, except that A walks
 rather than toggling auto-advance (it still does over a painting), the
 right mouse button looks around rather than hiding the text, and Left /
-Right change a setting only while the settings screen is open. A build without the
+Right change a setting only while the settings screen, the journal or the
+map is open (the map, crafting and journal screens are drawn over the 3D
+view, and while the map is open nobody walks). A build without the
 feature plays the same stories and shows the paintings instead, saying so
 once; `--2d` asks for that on purpose. All seven places the game paints
 have a 3D build, each a description in `assets/places/` of simple shapes,
@@ -1526,8 +1558,9 @@ cargo build && node tools/game_start_state_e2e.js
 ```
 
 `BSAS_SHOTS=DIR cargo test every_screen` writes the history, settings,
-save/load, "return to title?", console, journal, revealed ledger and stats
-screens as pictures, to look at.
+save/load, "return to title?", console, journal (both pages), revealed
+ledger, stats, crafting and map (at a travel block, locked, roaming and on
+parchment) screens as pictures, to look at.
 
 The ComfyUI suite has its own tests (no network or GPU needed):
 

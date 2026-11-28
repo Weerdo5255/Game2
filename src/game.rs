@@ -65,6 +65,10 @@ pub struct Input {
     /// Open the Stats screen, and the Journal.
     pub stats: bool,
     pub journal: bool,
+    /// Open the crafting screen; open the map (in a story that has one, where the
+    /// same key otherwise turns the sound off and on).
+    pub craft: bool,
+    pub map: bool,
     /// Answers to "are you sure?".
     pub yes: bool,
     pub no: bool,
@@ -162,6 +166,14 @@ pub struct Stats {
     pub goals_failed: u64,
     /// News of goals and rumours that went into the player's journal.
     pub journal: u64,
+    /// The player's own quests that came to an end.
+    pub quests_done: u64,
+    pub quests_failed: u64,
+    /// Things the player made (each time a recipe was made).
+    pub crafted: u64,
+    /// Places arrived at by the map, and cutscenes played, by name.
+    pub places: BTreeSet<String>,
+    pub cutscenes: BTreeSet<String>,
     /// Cheat codes and console commands used.
     pub cheats: u64,
     /// One run: whether it was cheated at all.
@@ -185,6 +197,9 @@ impl Stats {
             ("goals_done", self.goals_done),
             ("goals_failed", self.goals_failed),
             ("journal", self.journal),
+            ("quests_done", self.quests_done),
+            ("quests_failed", self.quests_failed),
+            ("crafted", self.crafted),
             ("cheats", self.cheats),
             ("cheated", self.cheated as u64),
             ("saves", self.saves),
@@ -200,6 +215,12 @@ impl Stats {
         }
         for ending in &self.endings {
             s += &format!("{}ending={}\n", prefix, ending);
+        }
+        for place in &self.places {
+            s += &format!("{}place={}\n", prefix, place);
+        }
+        for cutscene in &self.cutscenes {
+            s += &format!("{}cutscene={}\n", prefix, cutscene);
         }
         s
     }
@@ -218,6 +239,15 @@ impl Stats {
                 "goals_done" => st.goals_done = n,
                 "goals_failed" => st.goals_failed = n,
                 "journal" => st.journal = n,
+                "quests_done" => st.quests_done = n,
+                "quests_failed" => st.quests_failed = n,
+                "crafted" => st.crafted = n,
+                "place" => {
+                    st.places.insert(v.to_string());
+                }
+                "cutscene" => {
+                    st.cutscenes.insert(v.to_string());
+                }
                 "cheats" => st.cheats = n,
                 "cheated" => st.cheated = n != 0,
                 "saves" => st.saves = n,
@@ -282,8 +312,13 @@ enum Menu {
     Slots { sel: usize, saving: bool, info: Vec<Option<String>> },
     /// This run's numbers beside every run's, and the endings found.
     Stats,
-    /// What the player knows of the characters' goals, scrolled this many lines down.
-    Journal { scroll: usize },
+    /// What the player knows of their own quests (tab 0) and of the characters'
+    /// goals (tab 1), scrolled this many lines down.
+    Journal { scroll: usize, tab: usize },
+    /// The recipes the player knows, this one picked, and what came of the last try.
+    Craft { sel: usize, said: Option<(String, bool)> },
+    /// The map opened to roam (M), this place picked: it can be closed again.
+    Map { sel: usize },
 }
 
 /// What a save file holds, read but not yet put in place.
@@ -318,6 +353,9 @@ enum Mode {
     Card { title: String, sub: String, t: f32 },
     Say { who: String, pages: Vec<Vec<String>>, page: usize, shown: f32 },
     Choice { opts: Vec<(Vec<String>, String)>, sel: usize },
+    /// A `travel` block: the player picks a place on the map (an index into
+    /// `Vm::map_places`), as they would a choice.
+    Map { sel: usize },
     Ending { title: String, lines: Vec<String>, t: f32 },
 }
 
@@ -350,6 +388,8 @@ pub struct Game {
     pub lines_begun: usize,
     /// The "who has what" panel is open.
     ledger: bool,
+    /// The map's backdrop as last drawn (parchment or the faded painting), by image name.
+    map_cache: Option<(String, Canvas)>,
     /// People the scene sent off although their schedule has them here.
     dismissed: std::collections::HashSet<String>,
     /// People who are here by their schedule but have no room on stage.
@@ -543,6 +583,7 @@ impl Game {
             overlay: None,
             lines_begun: 0,
             ledger: false,
+            map_cache: None,
             dismissed: Default::default(),
             unseated: Default::default(),
             presence_place: String::new(),
@@ -910,6 +951,7 @@ impl Game {
             Mode::Card { .. } => "card",
             Mode::Say { .. } => "say",
             Mode::Choice { .. } => "choice",
+            Mode::Map { .. } => "map",
             Mode::Ending { .. } => "ending",
         }
     }
@@ -942,6 +984,9 @@ impl Game {
     fn play_due_cutscene(&mut self) {
         if let Some(label) = self.vm.due_cutscene(&self.script) {
             self.vm.call_scene(&self.script, &label);
+            self.count(|s| {
+                s.cutscenes.insert(label.clone());
+            });
         }
     }
 
@@ -970,6 +1015,9 @@ impl Game {
             match n.kind {
                 "done" => self.count(|s| s.goals_done += 1),
                 "failed" => self.count(|s| s.goals_failed += 1),
+                "quest_done" => self.count(|s| s.quests_done += 1),
+                "quest_failed" => self.count(|s| s.quests_failed += 1),
+                "crafted" if n.who == self.script.player => self.count(|s| s.crafted += 1),
                 _ => {}
             }
             if n.kind == "note" {
@@ -1145,13 +1193,17 @@ impl Game {
                     }
                     self.tell_changes(&changes);
                 }
-                // (until the map screen is drawn: the first place open, as a headless run goes)
                 Cmd::Travel => {
-                    if let Some(spot) = self.vm.map_places(&self.script).into_iter().find(|p| p.open) {
-                        let _ = self.vm.travel(&self.script, &spot.place);
-                        self.collect_goal_news();
-                        self.play_due_cutscene();
-                    }
+                    // with nowhere open there is nothing to pick: the story goes straight on
+                    let Some(first) = self.vm.map_places(&self.script).iter().position(|p| p.open) else { continue };
+                    self.sync_presence();
+                    self.cur_pc = i;
+                    self.visited(i);
+                    self.mode = Mode::Map { sel: first };
+                    // as at a choice: skipping stops, and it is a good place to come back to
+                    self.skip_on = false;
+                    self.save_to("auto", true);
+                    return;
                 }
                 // (until explore mode is drawn: the first spot or person that leads on, as a headless run goes)
                 Cmd::Explore(place) => {
@@ -1202,7 +1254,7 @@ impl Game {
         // (also mid-fade into a new place: the save resumes at that change of place, which is
         // safe to do twice, so closing the window then does not lose what was just read)
         let fading = matches!(self.mode, Mode::Run) && self.fade.is_some() && matches!(self.script.cmds.get(self.cur_pc), Some(Cmd::Bg(_)));
-        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. } | Mode::Card { .. }) && !fading {
+        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. } | Mode::Map { .. } | Mode::Card { .. }) && !fading {
             return None;
         }
         let mut s = format!("story={}\nhash={:016x}\nsaved={}\n", self.script.title, self.fingerprint, now_secs());
@@ -1329,7 +1381,7 @@ impl Game {
                 // (a change, a gift) whose effect the save already holds, which would apply it twice
                 let pc = found.or_else(|| {
                     let at = self.script.pc_of(label, offset)?;
-                    (at..range.end).find(|i| matches!(self.script.cmds[*i], Cmd::Say { .. } | Cmd::Choice(_) | Cmd::Card(..)))
+                    (at..range.end).find(|i| matches!(self.script.cmds[*i], Cmd::Say { .. } | Cmd::Choice(_) | Cmd::Travel | Cmd::Card(..)))
                 }).unwrap_or(range.start);
                 if pc >= self.script.cmds.len() {
                     return Err(format!("The story has changed: scene '{}' is empty now", label));
@@ -1562,10 +1614,20 @@ impl Game {
             return;
         }
         if inp.journal && !title {
-            self.menu = Some(Menu::Journal { scroll: 0 });
+            self.open_journal(0);
             return;
         }
-        if inp.mute && self.audio.available() {
+        if inp.craft && !title && !self.script.recipes.is_empty() {
+            self.open_crafting();
+            return;
+        }
+        // in a story with a map, M is the map's key (the sound is still in the settings)
+        let map_key = inp.map && self.script.map.is_some();
+        if map_key && !title {
+            self.open_map();
+            return;
+        }
+        if inp.mute && self.audio.available() && !map_key {
             self.settings.muted = !self.settings.muted;
             self.store_settings();
             self.note = Some((if self.audio.muted { "Sound off".into() } else { "Sound on".into() }, 1.5));
@@ -1758,6 +1820,16 @@ impl Game {
                     self.pick(i);
                 }
             }
+            Mode::Map { sel } => {
+                let at = *sel;
+                let (now, go) = self.map_input(inp, at);
+                if let Mode::Map { sel } = &mut self.mode {
+                    *sel = now;
+                }
+                if go {
+                    self.go_by_map(now);
+                }
+            }
             Mode::Ending { t, .. } => {
                 *t += dt;
                 if (inp.advance || inp.click) && *t > 1.0 {
@@ -1780,15 +1852,23 @@ impl Game {
                 return;
             }
             Some(Menu::Journal { .. }) => {
-                let most = self.journal_lines().len().saturating_sub(JOURNAL_ROWS);
-                if inp.back || inp.journal || inp.advance || inp.click {
+                self.update_journal(inp);
+                return;
+            }
+            Some(Menu::Craft { .. }) => {
+                self.update_crafting(inp);
+                return;
+            }
+            Some(Menu::Map { sel }) => {
+                let at = *sel;
+                if inp.back || inp.map {
                     self.menu = None;
-                } else if let Some(Menu::Journal { scroll }) = &mut self.menu {
-                    if inp.up || inp.scroll > 0 {
-                        *scroll = scroll.saturating_sub(1);
-                    } else if inp.down || inp.scroll < 0 {
-                        *scroll = (*scroll + 1).min(most);
-                    }
+                    return;
+                }
+                let (now, go) = self.map_input(inp, at);
+                self.menu = Some(Menu::Map { sel: now });
+                if go {
+                    self.go_by_map(now);
                 }
                 return;
             }
@@ -1979,7 +2059,7 @@ impl Game {
             "goals" if words.len() == 1 => {
                 self.reveal_goals = true;
                 self.console = None;
-                self.menu = Some(Menu::Journal { scroll: 0 });
+                self.open_journal(1);
                 Ok("The journal shows every goal, hidden ones too, for this run".into())
             }
             "finish" | "fail" => match words.len() {
@@ -2107,31 +2187,6 @@ impl Game {
         out
     }
 
-    fn render_journal(&self, c: &mut Canvas, scroll: usize) {
-        c.clear(rgb(8, 8, 24));
-        c.text_c(W / 2, 18, if self.reveal_goals { "JOURNAL (EVERY GOAL)" } else { "JOURNAL" }, GOLD, 3);
-        c.rect(W / 2 - 300, 52, 600, 2, rgb(112, 128, 208));
-        c.text_c(W / 2, H - 30, "Up / Down / wheel: scroll   J / Esc: close", rgb(150, 160, 220), 2);
-        let lines = self.journal_lines();
-        if lines.is_empty() {
-            c.text_c(W / 2, 200, "Nothing yet.", WHITE, 2);
-            c.text_c(W / 2, 236, "What people set out to do, and what you hear of it,", rgb(200, 210, 255), 2);
-            c.text_c(W / 2, 260, "is kept here as you learn of it.", rgb(200, 210, 255), 2);
-            return;
-        }
-        let scroll = scroll.min(lines.len().saturating_sub(1));
-        for (i, (indent, text, col)) in lines.iter().skip(scroll).take(JOURNAL_ROWS).enumerate() {
-            c.text_sh(80 + indent, 72 + i as i32 * 26, text, *col, 2);
-        }
-        // more above or below is said, not hidden
-        if scroll > 0 {
-            c.text_sh(W - 120, 72, "more ^", rgb(150, 160, 220), 2);
-        }
-        if lines.len() > scroll + JOURNAL_ROWS {
-            c.text_sh(W - 120, 72 + (JOURNAL_ROWS as i32 - 1) * 26, "more v", rgb(150, 160, 220), 2);
-        }
-    }
-
     /// Every ending the story has, by title, in the order the story gives them.
     fn ending_titles(&self) -> Vec<String> {
         let mut seen = Vec::new();
@@ -2157,7 +2212,7 @@ impl Game {
         let have = |set: &BTreeSet<String>| set.iter().filter(|l| self.script.scenes.iter().any(|(s, _)| s == *l)).count();
         let found = endings.iter().filter(|e| all.endings.contains(*e)).count();
         let yes_no = |b: bool| if b { "yes" } else { "no" }.to_string();
-        let rows: [(&str, String, String); 12] = [
+        let mut rows: Vec<(&str, String, String)> = vec![
             ("Time played", played(run.secs), played(all.secs)),
             ("Lines read", run.lines.to_string(), all.lines.to_string()),
             ("Words read", run.words.to_string(), all.words.to_string()),
@@ -2167,10 +2222,29 @@ impl Game {
             ("Goals succeeded", run.goals_done.to_string(), all.goals_done.to_string()),
             ("Goals failed", run.goals_failed.to_string(), all.goals_failed.to_string()),
             ("Journal entries", run.journal.to_string(), all.journal.to_string()),
+        ];
+        // the player's quests, what they made, where they went and the cutscenes seen: for a story that has them
+        if !self.script.quests.is_empty() {
+            rows.push(("Quests done / failed", format!("{} / {}", run.quests_done, run.quests_failed), format!("{} / {}", all.quests_done, all.quests_failed)));
+        }
+        if !self.script.recipes.is_empty() {
+            rows.push(("Things made", run.crafted.to_string(), all.crafted.to_string()));
+        }
+        if let Some(map) = &self.script.map {
+            let places = map.places.len();
+            let have = |set: &BTreeSet<String>| set.iter().filter(|p| map.places.iter().any(|m| m.place == **p)).count();
+            rows.push(("Places visited", format!("{} / {}", have(&run.places), places), format!("{} / {}", have(&all.places), places)));
+        }
+        if !self.script.cutscenes.is_empty() {
+            let total = self.script.cutscenes.len();
+            let have = |set: &BTreeSet<String>| set.iter().filter(|l| self.script.cutscenes.iter().any(|(c, _)| c == *l)).count();
+            rows.push(("Cutscenes seen", format!("{} / {}", have(&run.cutscenes), total), format!("{} / {}", have(&all.cutscenes), total)));
+        }
+        rows.extend([
             ("Cheats used", run.cheats.to_string(), all.cheats.to_string()),
             ("Cheated", yes_no(run.cheated), format!("{} of {} runs", all.cheated_runs.min(all.runs), all.runs)),
             ("Saves / loads", format!("{} / {}", run.saves, run.loads), format!("{} / {}", all.saves, all.loads)),
-        ];
+        ]);
         let (label_x, run_x, all_x) = (96, 736, W - 96);
         let right = |c: &mut Canvas, x: i32, y: i32, text: &str, col: u32| c.text_sh(x - text.chars().count() as i32 * 16, y, text, col, 2);
         right(c, run_x, 70, "THIS RUN", GOLD);
@@ -2280,7 +2354,20 @@ impl Game {
                 c.text_c(W / 2, 552, "Enter / Space / Click: advance    Arrows: choose", rgb(200, 210, 255), 2);
                 c.text_c(W / 2, 576, "Ctrl: skip  K: skip on/off  A: auto  H: history  Tab: hide", rgb(200, 210, 255), 2);
                 c.text_c(W / 2, 600, "F5/F9: quick save/load (+Shift: slots)  O: settings  Esc: title", rgb(200, 210, 255), 2);
-                c.text_c(W / 2, 624, "I: who has what  J: journal  T: stats  ` or F8: console", rgb(200, 210, 255), 2);
+                // (crafting and the map only where the story has them)
+                let mut keys = String::from("I: who has what  J: journal  ");
+                if !self.script.recipes.is_empty() {
+                    keys += "C: craft  ";
+                }
+                if self.script.map.is_some() {
+                    keys += "M: map  ";
+                }
+                keys += "T: stats  `: console";
+                c.text_c(W / 2, 624, &keys, rgb(200, 210, 255), 2);
+            }
+            Mode::Map { sel } => {
+                let sel = *sel;
+                self.render_map(c, sel, false);
             }
             Mode::Card { title, sub, t } => {
                 c.clear(rgb(8, 8, 24));
@@ -2302,12 +2389,16 @@ impl Game {
         if self.history.is_some() {
             self.render_history(c);
         }
+        if let Some(Menu::Map { sel }) = self.menu {
+            self.render_map(c, sel, true);
+        }
         match &self.menu {
             Some(Menu::Settings { sel }) => self.render_settings(c, *sel),
             Some(Menu::Slots { sel, saving, info }) => self.render_slots(c, *sel, *saving, info),
             Some(Menu::Stats) => self.render_stats(c),
-            Some(Menu::Journal { scroll }) => self.render_journal(c, *scroll),
-            None => {}
+            Some(Menu::Journal { scroll, tab }) => self.render_journal(c, *scroll, *tab),
+            Some(Menu::Craft { sel, said }) => self.render_crafting(c, *sel, said),
+            Some(Menu::Map { .. }) | None => {}
         }
         if let Some(line) = &self.console {
             self.render_console(c, line);
@@ -2620,6 +2711,696 @@ impl Game {
     }
 }
 
+// ------------------------------------------------- the player's own screens:
+// the journal's quests, crafting and the map
+
+/// One line of the journal: indent, text, colour, and a box ticked or not (an objective).
+type JournalLine = (i32, String, u32, Option<bool>);
+
+/// The journal's tabs, when the story has quests of the player's own.
+const JOURNAL_TABS: [&str; 2] = ["Your quests", "Others' goals"];
+const TAB_W: i32 = 280;
+const TAB_Y: i32 = 60;
+const TAB_H: i32 = 34;
+
+/// Where tab `i` of the journal is drawn (its left edge).
+fn journal_tab_x(i: usize) -> i32 {
+    W / 2 - TAB_W - 8 + i as i32 * (TAB_W + 16)
+}
+
+/// Which of the journal's tabs the mouse is over.
+fn journal_tab_hit(mouse: (i32, i32)) -> Option<usize> {
+    (0..JOURNAL_TABS.len()).find(|i| in_box(mouse, (journal_tab_x(*i), TAB_Y, TAB_W, TAB_H)))
+}
+
+/// The crafting screen: the list of recipes down the left, so many at a time.
+const CRAFT_TOP: i32 = 84;
+const CRAFT_ROW: i32 = 52;
+const CRAFT_ROWS: usize = 9;
+/// The detail of the picked recipe on the right, and its "make it" button.
+const CRAFT_DETAIL_X: i32 = 592;
+const CRAFT_BUTTON: (i32, i32, i32, i32) = (CRAFT_DETAIL_X, H - 118, W - 64 - CRAFT_DETAIL_X, 40);
+
+/// The first recipe row shown, so that the picked one is always on screen.
+fn craft_first(n: usize, sel: usize) -> usize {
+    sel.saturating_sub(CRAFT_ROWS - 1).min(n.saturating_sub(CRAFT_ROWS))
+}
+
+/// Which recipe row the mouse is over.
+fn craft_row_hit(mouse: (i32, i32), n: usize, sel: usize) -> Option<usize> {
+    if mouse.0 < 48 || mouse.0 >= 536 || mouse.1 < CRAFT_TOP - 6 {
+        return None;
+    }
+    let (first, row) = (craft_first(n, sel), ((mouse.1 - CRAFT_TOP + 6) / CRAFT_ROW) as usize);
+    (row < CRAFT_ROWS && first + row < n).then_some(first + row)
+}
+
+fn in_box(mouse: (i32, i32), (x, y, w, h): (i32, i32, i32, i32)) -> bool {
+    mouse.0 >= x && mouse.0 < x + w && mouse.1 >= y && mouse.1 < y + h
+}
+
+/// Where the map is drawn: the frame's own proportions, between its title and the footer.
+const MAP_TOP: i32 = 56;
+const MAP_H: i32 = 496;
+const MAP_W: i32 = MAP_H * W / H;
+const MAP_LEFT: i32 = (W - MAP_W) / 2;
+
+/// A place's marker on screen, from its 0..1 position across the frame.
+fn map_xy(x: f32, y: f32) -> (i32, i32) {
+    (MAP_LEFT + (x.clamp(0.0, 1.0) * MAP_W as f32).round() as i32, MAP_TOP + (y.clamp(0.0, 1.0) * MAP_H as f32).round() as i32)
+}
+
+fn spot_label(p: &crate::script::MapSpot) -> &str {
+    if p.label.is_empty() {
+        &p.place
+    } else {
+        &p.label
+    }
+}
+
+/// The place picked after an arrow press: the nearest one that way, those
+/// straight ahead before those off to the side; with none that way the pick stays.
+fn map_step(spots: &[crate::script::MapSpot], sel: usize, dx: f32, dy: f32) -> usize {
+    let Some(from) = spots.get(sel) else { return 0 };
+    let (fx, fy) = map_xy(from.x, from.y);
+    spots
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != sel)
+        .filter_map(|(i, p)| {
+            let (x, y) = map_xy(p.x, p.y);
+            let (vx, vy) = ((x - fx) as f32, (y - fy) as f32);
+            let (along, across) = (vx * dx + vy * dy, (vx * dy - vy * dx).abs());
+            (along > 0.0).then_some((i, along + across * 2.0))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(sel, |(i, _)| i)
+}
+
+/// Which place the mouse is over (its marker or its label); the nearest, where two overlap.
+fn map_hit(spots: &[crate::script::MapSpot], mouse: (i32, i32)) -> Option<usize> {
+    let dist = |p: &crate::script::MapSpot| {
+        let (x, y) = map_xy(p.x, p.y);
+        (mouse.0 - x).pow(2) + (mouse.1 - y).pow(2)
+    };
+    spots
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            let (x, y) = map_xy(p.x, p.y);
+            let half = (fit_text(spot_label(p), 24).chars().count() as i32 * 8 + 6).max(16);
+            (mouse.0 - x).abs() <= half && mouse.1 >= y - 16 && mouse.1 <= y + 40
+        })
+        .min_by_key(|(_, p)| dist(p))
+        .map(|(i, _)| i)
+}
+
+/// A small padlock, for a place that cannot be gone to yet.
+fn padlock(c: &mut Canvas, x: i32, y: i32, col: u32) {
+    // (the shackle: the top half of a ring, two pixels thick)
+    for r in [4.0f32, 5.0] {
+        for a in 0..=16 {
+            let t = std::f32::consts::PI * a as f32 / 16.0;
+            c.put(x + 5 + (t.cos() * r).round() as i32, y + 6 - (t.sin() * r).round() as i32, col);
+        }
+    }
+    c.rect(x, y + 6, 11, 8, col);
+    c.rect(x + 5, y + 8, 1, 3, OUTLINE);
+}
+
+/// A box for an objective, ticked once it is met.
+fn tick_box(c: &mut Canvas, x: i32, y: i32, ticked: bool, col: u32) {
+    c.frame(x, y, 16, 16, col);
+    if ticked {
+        let (x, y) = (x as f32, y as f32);
+        c.capsule(x + 3.5, y + 8.5, x + 6.5, y + 12.0, 1.3, col);
+        c.capsule(x + 6.5, y + 12.0, x + 13.0, y + 3.5, 1.3, col);
+    }
+}
+
+impl Game {
+    /// The day and the time, small in the top right corner of a screen that hides
+    /// the HUD (making something, or a journey, takes time), for a story that keeps a clock.
+    fn corner_clock(&self, c: &mut Canvas) {
+        if self.script.clock.is_some() {
+            let day = self.vm.clock.div_euclid(crate::script::DAY) + 1;
+            let label = format!("DAY {}  {}", day, crate::script::time_text(self.vm.clock));
+            c.text_sh(W - 24 - label.len() as i32 * 16, 22, &label, rgb(214, 222, 255), 2);
+        }
+    }
+
+    /// The player's character, if the story names one it has.
+    fn player(&self) -> Option<&str> {
+        Some(self.script.player.as_str()).filter(|p| self.script.character(p).is_some())
+    }
+
+    /// What the player is told a thing is called: its label, else its id.
+    fn thing_label(&self, id: &str) -> String {
+        self.script.things.iter().find(|t| t.id == id && !t.label.is_empty()).map_or(id.to_string(), |t| t.label.clone())
+    }
+
+    /// What the player is told a place is called: its name on the map, else its own.
+    fn place_label(&self, place: &str) -> String {
+        let on_map = self.script.map.as_ref().and_then(|m| m.places.iter().find(|p| p.place == place && !p.label.is_empty()));
+        on_map.map_or(place.to_string(), |p| p.label.clone())
+    }
+
+    /// Whether the story is waiting on the player (a line, a choice, a place to
+    /// pick), outside a cutscene: then they may turn to the map or the workbench.
+    fn free_to_act(&self) -> bool {
+        !matches!(self.mode, Mode::Title { .. } | Mode::Run | Mode::Card { .. } | Mode::Ending { .. }) && self.fade.is_none() && !self.vm.in_cutscene()
+    }
+
+    /// Open the journal; on the goals' page when the story has no quests of the player's own.
+    fn open_journal(&mut self, tab: usize) {
+        let tab = if self.script.quests.is_empty() { 1 } else { tab.min(1) };
+        self.menu = Some(Menu::Journal { scroll: 0, tab });
+    }
+
+    /// The lines of one of the journal's pages.
+    fn journal_page(&self, tab: usize) -> Vec<JournalLine> {
+        if tab == 0 && !self.script.quests.is_empty() {
+            self.quest_lines()
+        } else {
+            self.journal_lines().into_iter().map(|(i, t, c)| (i, t, c, None)).collect()
+        }
+    }
+
+    /// How many lines fit on a page of the journal (fewer under its tabs).
+    fn journal_rows(&self) -> usize {
+        if self.script.quests.is_empty() {
+            JOURNAL_ROWS
+        } else {
+            JOURNAL_ROWS - 2
+        }
+    }
+
+    /// The player's quests as the journal lists them: those under way, those
+    /// completed, those failed and those not yet taken up (unless hidden), each
+    /// with what it is about and its objectives, ticked as they are met; an
+    /// objective that comes after another shows once that one is met.
+    fn quest_lines(&self) -> Vec<JournalLine> {
+        let all = self.reveal_goals;
+        let (soft, dim, good, bad) = (rgb(200, 210, 255), rgb(140, 146, 190), rgb(150, 240, 160), rgb(255, 170, 120));
+        let groups = [(1, "UNDER WAY", GOLD), (2, "COMPLETED", good), (-1, "FAILED", bad), (0, "NOT YET TAKEN UP", dim)];
+        let mut out = Vec::new();
+        for (status, group, group_col) in groups {
+            let quests: Vec<&crate::script::QuestDef> = self.script.quests.iter().filter(|q| self.vm.quest_status(&q.id) == status && (status != 0 || all || !q.hidden)).collect();
+            if quests.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push((0, String::new(), WHITE, None));
+            }
+            out.push((0, group.to_string(), group_col, None));
+            for q in quests {
+                let mut head = format!("{}{}", if q.title.is_empty() { &q.id } else { &q.title }, if q.hidden && all { " (hidden)" } else { "" });
+                // a deadline still to be met is said with the quest
+                if let (1, Some(due), true) = (status, self.vm.quest_due.get(&q.id), self.script.clock.is_some()) {
+                    let later = due.div_euclid(crate::script::DAY) > self.vm.clock.div_euclid(crate::script::DAY);
+                    head += &format!(" - by {}{}", crate::script::time_text(*due), if later { " tomorrow" } else { "" });
+                }
+                let col = match status {
+                    1 => WHITE,
+                    2 => good,
+                    -1 => bad,
+                    _ => dim,
+                };
+                for (i, l) in wrap(&head, 58).into_iter().enumerate() {
+                    out.push((if i == 0 { 24 } else { 40 }, l, col, None));
+                }
+                // what it is about, while that still matters
+                if matches!(status, 0 | 1) && !q.about.is_empty() {
+                    for l in wrap(&q.about, 56) {
+                        out.push((48, l, if status == 1 { soft } else { dim }, None));
+                    }
+                }
+                if status == 0 {
+                    continue;
+                }
+                for (_, o) in q.objectives.iter().enumerate().filter(|(i, _)| all || self.vm.objective_shown(&self.script, &q.id, *i)) {
+                    let met = self.vm.objective_met(&q.id, &o.id);
+                    let text = format!("{}{}", if o.text.is_empty() { &o.id } else { &o.text }, if o.optional { " (optional)" } else { "" });
+                    let col = match (met, status) {
+                        (true, _) => good,
+                        (false, 1) => WHITE,
+                        _ => dim,
+                    };
+                    for (k, l) in wrap(&text, 52).into_iter().enumerate() {
+                        out.push((if k == 0 { 48 } else { 74 }, l, col, (k == 0).then_some(met)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The journal: Left and Right (or a click on a tab) change page, Up and
+    /// Down scroll it; its own key, Esc, Enter or a click elsewhere close it.
+    fn update_journal(&mut self, inp: &Input) {
+        let Some(Menu::Journal { scroll, tab }) = self.menu else { return };
+        let tabs = !self.script.quests.is_empty();
+        let hit = journal_tab_hit(inp.mouse).filter(|_| tabs);
+        let most = self.journal_page(tab).len().saturating_sub(self.journal_rows());
+        let (scroll, tab) = if let (Some(t), true) = (hit, inp.click) {
+            (0, t)
+        } else if tabs && (inp.left || inp.right) {
+            (0, 1 - tab)
+        } else if inp.back || inp.journal || inp.advance || inp.click {
+            self.menu = None;
+            return;
+        } else if inp.up || inp.scroll > 0 {
+            (scroll.saturating_sub(1), tab)
+        } else if inp.down || inp.scroll < 0 {
+            ((scroll + 1).min(most), tab)
+        } else {
+            (scroll, tab)
+        };
+        self.menu = Some(Menu::Journal { scroll, tab });
+    }
+
+    fn render_journal(&self, c: &mut Canvas, scroll: usize, tab: usize) {
+        let soft = rgb(150, 160, 220);
+        c.clear(rgb(8, 8, 24));
+        c.text_c(W / 2, 18, if self.reveal_goals { "JOURNAL (EVERYTHING)" } else { "JOURNAL" }, GOLD, 3);
+        let tabs = !self.script.quests.is_empty();
+        let top = if tabs {
+            for (i, name) in JOURNAL_TABS.iter().enumerate() {
+                let x = journal_tab_x(i);
+                if i == tab {
+                    c.rect_blend(x, TAB_Y, TAB_W, TAB_H, rgba(70, 92, 200, 160));
+                    c.frame(x, TAB_Y, TAB_W, TAB_H, rgb(232, 236, 255));
+                } else {
+                    c.frame(x, TAB_Y, TAB_W, TAB_H, rgb(90, 100, 170));
+                }
+                c.text_c(x + TAB_W / 2, TAB_Y + 9, name, if i == tab { GOLD } else { soft }, 2);
+            }
+            c.rect(64, TAB_Y + TAB_H + 6, W - 128, 2, rgb(112, 128, 208));
+            TAB_Y + TAB_H + 22
+        } else {
+            c.rect(W / 2 - 300, 52, 600, 2, rgb(112, 128, 208));
+            72
+        };
+        let hint = if tabs { "Left / Right: page   Up / Down: scroll   J / Esc: close" } else { "Up / Down / wheel: scroll   J / Esc: close" };
+        c.text_c(W / 2, H - 30, hint, soft, 2);
+        let lines = self.journal_page(tab);
+        if lines.is_empty() {
+            let (first, then) = if tabs && tab == 0 {
+                ("No quests yet.", ["The quests you take up, and how each stands,", "are kept here."])
+            } else {
+                ("Nothing yet.", ["What people set out to do, and what you hear of it,", "is kept here as you learn of it."])
+            };
+            c.text_c(W / 2, top + 106, first, WHITE, 2);
+            c.text_c(W / 2, top + 142, then[0], rgb(200, 210, 255), 2);
+            c.text_c(W / 2, top + 166, then[1], rgb(200, 210, 255), 2);
+            return;
+        }
+        let rows = self.journal_rows();
+        let scroll = scroll.min(lines.len().saturating_sub(1));
+        for (i, (indent, text, col, tick)) in lines.iter().skip(scroll).take(rows).enumerate() {
+            let (x, y) = (80 + indent, top + i as i32 * 26);
+            match tick {
+                Some(met) => {
+                    tick_box(c, x, y - 1, *met, *col);
+                    c.text_sh(x + 26, y, text, *col, 2);
+                }
+                None => c.text_sh(x, y, text, *col, 2),
+            }
+        }
+        // more above or below is said, not hidden
+        if scroll > 0 {
+            c.text_sh(W - 120, top, "more ^", soft, 2);
+        }
+        if lines.len() > scroll + rows {
+            c.text_sh(W - 120, top + (rows as i32 - 1) * 26, "more v", soft, 2);
+        }
+    }
+
+    // ---- crafting
+
+    /// The recipes the player knows now, in the story's order.
+    fn known_recipes(&self) -> Vec<&crate::script::RecipeDef> {
+        self.script.recipes.iter().filter(|r| self.vm.knows_recipe(&self.script, &r.id)).collect()
+    }
+
+    /// C: the crafting screen, while the story waits on the player.
+    fn open_crafting(&mut self) {
+        if self.vm.in_cutscene() && !matches!(self.mode, Mode::Title { .. } | Mode::Ending { .. }) {
+            self.note = Some(("Not during a cutscene".into(), 2.0));
+        } else if self.player().is_none() {
+            self.note = Some(("This story has no player character to make things".into(), 2.5));
+        } else if self.free_to_act() {
+            self.menu = Some(Menu::Craft { sel: 0, said: None });
+        }
+    }
+
+    /// The crafting screen: Up and Down (or the mouse) pick a recipe, Enter
+    /// (or its button) makes it, its own key or Esc closes it.
+    fn update_crafting(&mut self, inp: &Input) {
+        let n = self.known_recipes().len();
+        let Some(Menu::Craft { sel, .. }) = &mut self.menu else { return };
+        if inp.back || inp.craft || (n == 0 && (inp.advance || inp.click)) {
+            self.menu = None;
+            return;
+        }
+        if n == 0 {
+            return;
+        }
+        *sel = (*sel).min(n - 1);
+        if inp.down {
+            *sel = (*sel + 1) % n;
+        }
+        if inp.up {
+            *sel = (*sel + n - 1) % n;
+        }
+        if let (Some(i), true) = (craft_row_hit(inp.mouse, n, *sel), inp.mouse_moved || inp.click) {
+            *sel = i;
+        }
+        let at = *sel;
+        if inp.advance || (inp.click && in_box(inp.mouse, CRAFT_BUTTON)) {
+            self.craft_from_screen(at);
+        }
+    }
+
+    /// The player makes the recipe picked on the crafting screen, or is told why not.
+    fn craft_from_screen(&mut self, sel: usize) {
+        let Some((id, label)) = self.known_recipes().get(sel).map(|r| (r.id.clone(), if r.label.is_empty() { r.id.clone() } else { r.label.clone() })) else { return };
+        let Some(who) = self.player().map(String::from) else { return };
+        let said = match self.vm.craft(&self.script, &who, &id) {
+            Ok(()) => {
+                let changes = std::mem::take(&mut self.vm.changes);
+                self.tell_changes(&changes);
+                self.dirty = true;
+                self.collect_goal_news();
+                // (its minutes may have moved people about)
+                if self.fade.is_none() && !self.bg.is_empty() {
+                    self.sync_presence();
+                }
+                (format!("Made: {}", label), true)
+            }
+            Err(why) => (format!("Cannot make it: {}", why), false),
+        };
+        if let Some(Menu::Craft { said: s, .. }) = &mut self.menu {
+            *s = Some(said);
+        }
+    }
+
+    fn render_crafting(&self, c: &mut Canvas, sel: usize, said: &Option<(String, bool)>) {
+        let (soft, dim, good, bad) = (rgb(150, 160, 220), rgb(130, 136, 180), rgb(150, 240, 160), rgb(255, 170, 120));
+        c.clear(rgb(8, 8, 24));
+        c.text_c(W / 2, 18, "CRAFTING", GOLD, 3);
+        self.corner_clock(c);
+        c.rect(W / 2 - 300, 52, 600, 2, rgb(112, 128, 208));
+        c.text_c(W / 2, H - 30, "Up / Down: choose   Enter: make it   C / Esc: close", soft, 2);
+        if let Some((text, ok)) = said {
+            c.text_c(W / 2, H - 64, &fit_text(text, 68), if *ok { good } else { bad }, 2);
+        }
+        let recipes = self.known_recipes();
+        let who = self.player().unwrap_or("").to_string();
+        if recipes.is_empty() {
+            c.text_c(W / 2, 200, "You know no recipes yet.", WHITE, 2);
+            c.text_c(W / 2, 236, "What you learn to make is listed here.", rgb(200, 210, 255), 2);
+            return;
+        }
+        let sel = sel.min(recipes.len() - 1);
+        let label = |r: &crate::script::RecipeDef| if r.label.is_empty() { r.id.clone() } else { r.label.clone() };
+        // the list: each recipe, and whether it can be made now (or why not)
+        let first = craft_first(recipes.len(), sel);
+        for (k, r) in recipes.iter().enumerate().skip(first).take(CRAFT_ROWS) {
+            let y = CRAFT_TOP + (k - first) as i32 * CRAFT_ROW;
+            let can = self.vm.can_craft(&self.script, &who, &r.id);
+            if k == sel {
+                c.rect_blend(48, y - 6, 488, CRAFT_ROW - 4, rgba(70, 92, 200, 150));
+                c.text_sh(56, y, ">", GOLD, 2);
+            }
+            let col = match (&can, k == sel) {
+                (_, true) => GOLD,
+                (Ok(()), _) => WHITE,
+                _ => rgb(170, 176, 210),
+            };
+            c.text_sh(80, y, &fit_text(&label(r), 28), col, 2);
+            let (status, status_col) = match &can {
+                Ok(()) => ("can be made now".to_string(), good),
+                Err(why) => (why.clone(), dim),
+            };
+            c.text_sh(96, y + 22, &fit_text(&status, 27), status_col, 2);
+        }
+        if first > 0 {
+            c.text_sh(440, CRAFT_TOP - 22, "more ^", soft, 2);
+        }
+        if recipes.len() > first + CRAFT_ROWS {
+            c.text_sh(440, CRAFT_TOP + CRAFT_ROWS as i32 * CRAFT_ROW - 8, "more v", soft, 2);
+        }
+        c.rect(560, 72, 2, H - 200, rgb(60, 70, 130));
+        // the picked one: what it needs (had against needed), where, how long, and what it makes
+        let r = recipes[sel];
+        let (x, right) = (CRAFT_DETAIL_X, W - 64);
+        let line = |c: &mut Canvas, y: i32, name: &str, value: &str, col: u32| {
+            c.text_sh(x + 16, y, &fit_text(name, 18), WHITE, 2);
+            c.text_sh(right - value.chars().count() as i32 * 16, y, value, col, 2);
+        };
+        let section = |c: &mut Canvas, y: &mut i32, head: &str| {
+            c.text_sh(x, *y, head, soft, 2);
+            *y += 26;
+        };
+        c.text_sh(x, CRAFT_TOP, &fit_text(&label(r), 30), GOLD, 2);
+        let mut y = CRAFT_TOP + 38;
+        if !r.inputs.is_empty() {
+            section(c, &mut y, "USES UP");
+            for a in &r.inputs {
+                let (have, need) = (self.vm.has(&self.script, &who, &a.thing), a.n.max(1));
+                line(c, y, &self.thing_label(&a.thing), &format!("{} / {}", have, need), if have >= need { good } else { bad });
+                y += 24;
+            }
+            y += 10;
+        }
+        if !r.tools.is_empty() {
+            section(c, &mut y, "NEEDS TO HAND");
+            for t in &r.tools {
+                let have = self.vm.has(&self.script, &who, t) > 0;
+                line(c, y, &self.thing_label(t), if have { "have" } else { "missing" }, if have { good } else { bad });
+                y += 24;
+            }
+            y += 10;
+        }
+        section(c, &mut y, "MAKES");
+        for a in &r.outputs {
+            line(c, y, &self.thing_label(&a.thing), &format!("x{}", a.n.max(1)), WHITE);
+            y += 24;
+        }
+        y += 10;
+        if !r.place.is_empty() {
+            let there = self.vm.place == r.place;
+            line(c, y, "Where", &fit_text(&self.place_label(&r.place), 12), if there { good } else { bad });
+            y += 24;
+        }
+        if r.minutes > 0 && self.script.clock.is_some() {
+            line(c, y, "Time", &format!("{} min", r.minutes), WHITE);
+        }
+        // and whether it can be made: a button to press, or the reason it cannot
+        let (bx, by, bw, bh) = CRAFT_BUTTON;
+        match self.vm.can_craft(&self.script, &who, &r.id) {
+            Ok(()) => {
+                c.rect_blend(bx, by, bw, bh, rgba(70, 92, 200, 170));
+                c.frame(bx, by, bw, bh, rgb(232, 236, 255));
+                c.text_c(bx + bw / 2, by + 12, "Enter: make it", GOLD, 2);
+            }
+            Err(why) => {
+                c.frame(bx, by, bw, bh, rgb(90, 100, 170));
+                c.text_c(bx + bw / 2, by + 12, &fit_text(&format!("Cannot: {}", why), 30), bad, 2);
+            }
+        }
+    }
+
+    // ---- the map
+
+    /// M: the map, to leave the scene for somewhere on it, while the story allows it.
+    fn open_map(&mut self) {
+        if matches!(self.mode, Mode::Map { .. } | Mode::Title { .. } | Mode::Ending { .. }) {
+            return;
+        }
+        if self.vm.in_cutscene() {
+            self.note = Some(("Not during a cutscene".into(), 2.0));
+            return;
+        }
+        if !self.free_to_act() {
+            return;
+        }
+        let spots = self.vm.map_places(&self.script);
+        if !self.vm.can_roam(&self.script) || spots.is_empty() {
+            self.note = Some(("The map cannot be used just now".into(), 2.0));
+            return;
+        }
+        // the place the story is in, picked to begin with (else the first that can be gone to)
+        let sel = spots.iter().position(|p| p.place == self.vm.place).or_else(|| spots.iter().position(|p| p.open)).unwrap_or(0);
+        self.menu = Some(Menu::Map { sel });
+    }
+
+    /// The map's keys and mouse: the place picked now, and whether to go there.
+    fn map_input(&self, inp: &Input, sel: usize) -> (usize, bool) {
+        let spots = self.vm.map_places(&self.script);
+        if spots.is_empty() {
+            return (0, false);
+        }
+        let mut sel = sel.min(spots.len() - 1);
+        for (on, dx, dy) in [(inp.left, -1.0, 0.0), (inp.right, 1.0, 0.0), (inp.up, 0.0, -1.0), (inp.down, 0.0, 1.0)] {
+            if on {
+                sel = map_step(&spots, sel, dx, dy);
+            }
+        }
+        let hit = map_hit(&spots, inp.mouse);
+        if let (Some(i), true) = (hit, inp.mouse_moved || inp.click) {
+            sel = i;
+        }
+        (sel, inp.advance || (inp.click && hit.is_some()))
+    }
+
+    /// Go to the place picked on the map: the journey's time passes and the
+    /// story goes on from the place's scene; a locked one says why not.
+    fn go_by_map(&mut self, sel: usize) {
+        let Some(spot) = self.vm.map_places(&self.script).into_iter().nth(sel) else { return };
+        match self.vm.travel(&self.script, &spot.place) {
+            Ok(()) => {
+                self.menu = None;
+                self.remember(CHOSE, format!("went to: {}", spot_label(&spot)));
+                let place = spot.place.clone();
+                self.count(|s| {
+                    s.places.insert(place.clone());
+                });
+                self.dirty = true;
+                self.collect_goal_news();
+                // (a cutscene the journey made due plays on arrival)
+                self.run_on();
+            }
+            Err(why) => self.note = Some((why, 2.5)),
+        }
+    }
+
+    /// The backdrop of the map: parchment, with the story's painting faded into it if it names one.
+    fn map_backdrop(&self, image: &str) -> Canvas {
+        let mut m = Canvas::new(MAP_W, MAP_H);
+        let picture = (!image.is_empty()).then(|| art::background_of(image, self.art_dir.as_deref(), self.story_file.as_deref()).0.resized(MAP_W, MAP_H));
+        let (cx, cy) = (MAP_W as f32 / 2.0, MAP_H as f32 / 2.0);
+        for y in 0..MAP_H {
+            for x in 0..MAP_W {
+                let stain = (fbm(x as f32 / 110.0, y as f32 / 110.0, 4, 7) - 0.4).max(0.0) * 1.5;
+                let mut p = lerp(rgb(234, 216, 172), rgb(196, 164, 110), stain + hashf(x, y, 3) * 0.06);
+                if let Some(img) = &picture {
+                    p = lerp(img.px[(y * MAP_W + x) as usize], p, 0.6);
+                }
+                // darker towards the edges, like old paper
+                let (dx, dy) = ((x as f32 - cx) / cx, (y as f32 - cy) / cy);
+                let edge = ((dx * dx + dy * dy).sqrt() - 0.6).max(0.0);
+                m.px[(y * MAP_W + x) as usize] = scale_rgb(p, 1.0 - (edge * 0.45).min(0.4));
+            }
+        }
+        m
+    }
+
+    /// The map: its places (locked ones dim, with a padlock), the roads between
+    /// them, the place the story is in, who is where, and the picked place's
+    /// journey time and note along the bottom.
+    fn render_map(&mut self, c: &mut Canvas, sel: usize, roaming: bool) {
+        let Some(map) = &self.script.map else { return };
+        let (title, image, paths) = (map.title.clone(), map.image.clone(), map.paths.clone());
+        if self.map_cache.as_ref().map_or(true, |(name, _)| *name != image) {
+            let backdrop = self.map_backdrop(&image);
+            self.map_cache = Some((image, backdrop));
+        }
+        c.clear(rgb(8, 8, 24));
+        if let Some((_, backdrop)) = &self.map_cache {
+            c.blit(backdrop, MAP_LEFT, MAP_TOP, false, 256);
+        }
+        let ink = rgb(92, 60, 34);
+        c.frame(MAP_LEFT - 1, MAP_TOP - 1, MAP_W + 2, MAP_H + 2, ink);
+        c.frame(MAP_LEFT - 4, MAP_TOP - 4, MAP_W + 8, MAP_H + 8, rgb(150, 116, 70));
+        c.text_c(W / 2, 14, &fit_text(&if title.is_empty() { "MAP".to_string() } else { title.to_uppercase() }, 28), GOLD, 3);
+        self.corner_clock(c);
+        let spots = self.vm.map_places(&self.script);
+        let sel = sel.min(spots.len().saturating_sub(1));
+        let at = |place: &str| spots.iter().find(|p| p.place == place).map(|p| map_xy(p.x, p.y));
+        // the roads, dashed in ink
+        for [a, b] in &paths {
+            let (Some((x0, y0)), Some((x1, y1))) = (at(a), at(b)) else { continue };
+            let (dx, dy) = ((x1 - x0) as f32, (y1 - y0) as f32);
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let mut t = 0.0;
+            while t < len {
+                let (s, e) = (t / len, ((t + 9.0) / len).min(1.0));
+                c.capsule(x0 as f32 + dx * s, y0 as f32 + dy * s, x0 as f32 + dx * e, y0 as f32 + dy * e, 1.6, with_alpha(ink, 200));
+                t += 16.0;
+            }
+        }
+        // who is where: everyone but the player, by the place they are in
+        let mut here: HashMap<&str, Vec<(String, u32)>> = HashMap::new();
+        for ch in self.script.characters.iter().filter(|ch| ch.id != self.script.player) {
+            if let Some(place) = self.vm.where_is(&self.script, &ch.id) {
+                here.entry(place).or_default().push((ch.name.clone(), parse_color(&ch.color).unwrap_or(WHITE)));
+            }
+        }
+        let pulse = (self.time * 3.0).sin() * 0.5 + 0.5;
+        for (i, p) in spots.iter().enumerate() {
+            let (x, y) = map_xy(p.x, p.y);
+            let (on, current) = (i == sel, p.place == self.vm.place);
+            let (fx, fy) = (x as f32, y as f32);
+            if current {
+                c.glow(fx, fy, 30.0, GOLD, 0.5 + pulse * 0.3);
+            }
+            if on {
+                c.ellipse_aa(fx, fy, 15.5, 15.5, with_alpha(GOLD, 230));
+                c.ellipse_aa(fx, fy, 13.0, 13.0, with_alpha(OUTLINE, 160));
+            }
+            c.ellipse_aa(fx, fy, 10.0, 10.0, OUTLINE);
+            c.ellipse_aa(fx, fy, 8.0, 8.0, if p.open { rgb(176, 52, 40) } else { rgb(132, 122, 106) });
+            c.ellipse_aa(fx - 2.5, fy - 2.5, 2.5, 2.5, with_alpha(WHITE, if p.open { 150 } else { 60 }));
+            if !p.open {
+                padlock(c, x + 12, y - 18, rgb(70, 64, 58));
+            }
+            if current {
+                c.rect_blend(x - 52, y - 34, 104, 14, rgba(36, 24, 14, 210));
+                c.text_c(x, y - 31, "YOU ARE HERE", GOLD, 1);
+            }
+            // the label on a dark plate, to read over any part of the paper
+            let label = fit_text(spot_label(p), 24);
+            let w = label.chars().count() as i32 * 16 + 12;
+            c.rect_blend(x - w / 2, y + 14, w, 24, rgba(36, 24, 14, if p.open { 210 } else { 140 }));
+            let col = if on { GOLD } else if p.open { WHITE } else { rgb(178, 170, 160) };
+            c.text_c(x, y + 18, &label, col, 2);
+            // and who is there, small, underneath
+            if let Some(people) = here.get(p.place.as_str()) {
+                let width = people.iter().map(|(n, _)| n.chars().count() as i32 * 8 + 8).sum::<i32>() + (people.len() as i32 - 1) * 4;
+                let mut tx = x - width / 2;
+                for (name, col) in people {
+                    let tw = name.chars().count() as i32 * 8 + 8;
+                    c.rect_blend(tx, y + 41, tw, 14, rgba(20, 16, 30, 210));
+                    c.text_scaled(tx + 4, y + 44, name, *col, 1);
+                    tx += tw + 4;
+                }
+            }
+        }
+        // the footer: the picked place, how far it is, and why it is locked
+        let (soft, bad) = (rgb(150, 160, 220), rgb(255, 170, 120));
+        if let Some(p) = spots.get(sel) {
+            let mut head = spot_label(p).to_string();
+            if p.minutes > 0 && self.script.clock.is_some() {
+                head += &format!("  ({} min)", p.minutes);
+            }
+            c.text_c(W / 2, MAP_TOP + MAP_H + 10, &fit_text(&head, 68), GOLD, 2);
+            let (what, col) = if !p.open {
+                (if p.note.is_empty() { "Locked: it cannot be reached yet.".to_string() } else { p.note.clone() }, bad)
+            } else if p.place == self.vm.place {
+                ("You are here.".to_string(), WHITE)
+            } else {
+                let people = here.get(p.place.as_str()).map_or(String::new(), |ps| format!("   Here now: {}", ps.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
+                (format!("Enter / click: go there{}", people), WHITE)
+            };
+            c.text_c(W / 2, MAP_TOP + MAP_H + 36, &fit_text(&what, 70), col, 2);
+        }
+        let hint = if roaming { "Arrows / mouse: pick a place   Enter: go   M / Esc: close" } else { "Arrows / mouse: pick a place   Enter / click: go" };
+        c.text_c(W / 2, H - 24, hint, soft, 2);
+    }
+}
+
 impl Drop for Game {
     /// However the game ends (a closed window, a 3D presenter shutting
     /// down), what was played since the last save is kept in the auto slot.
@@ -2861,14 +3642,16 @@ end Done | .
         press(&mut g, Input { save: true, ..Input::default() });
         let saved = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
         assert!(saved.contains("var.quest.find=1") && saved.contains("quest_due.find=1080"), "{}", saved);
-        // until the map screen is drawn, a Travel block goes to the first place open
+        // a Travel block stops on the map, the first place open picked; Enter goes there
+        advance(&mut g);
+        assert_eq!(g.kind(), "map");
         advance(&mut g);
         assert_eq!(line(&g).as_deref(), Some("Looking for something? Have a look round."));
         assert_eq!(g.vm.value(&g.script, "visited.pantry"), 1);
         press(&mut g, Input { load: true, ..Input::default() });
         settle(&mut g);
         assert_eq!((g.vm.quest_status("find"), g.vm.quest_due.get("find").copied(), g.vm.value(&g.script, "visited.pantry")), (1, Some(1080), 0));
-        for _ in 0..12 {
+        for _ in 0..20 {
             if g.ending_title().is_some() {
                 break;
             }
@@ -2881,7 +3664,221 @@ end Done | .
         }
         assert_eq!(g.ending_title(), Some("Thanks"));
         assert_eq!((g.vm.quest_status("find"), g.vm.quest_status("ball")), (2, 2));
+        // the run's stats: the quests that ended, where the map went and the cutscene seen
+        let st = g.stats.clone();
+        assert_eq!((st.quests_done, st.quests_failed), (2, 0));
+        assert_eq!(st.places.iter().cloned().collect::<Vec<_>>(), ["ballroom", "pantry"]);
+        assert_eq!(st.cutscenes.iter().cloned().collect::<Vec<_>>(), ["bell"]);
+        assert_eq!(Stats::from_pairs(&save_pairs(&st.to_text("stat.")), "stat."), st);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The example adventure, begun, at the line after the event that opens the map to roaming.
+    fn adventure() -> Game {
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("The map of the house is yours now: M opens it."));
+        g
+    }
+
+    /// Where a place's marker is on screen, for the mouse.
+    fn marker(g: &Game, place: &str) -> (i32, i32) {
+        let p = g.vm.map_places(&g.script).into_iter().find(|p| p.place == place).unwrap();
+        map_xy(p.x, p.y)
+    }
+
+    fn picked(g: &Game) -> Option<String> {
+        let sel = match (&g.mode, &g.menu) {
+            (_, Some(Menu::Map { sel })) | (Mode::Map { sel }, _) => *sel,
+            _ => return None,
+        };
+        g.vm.map_places(&g.script).get(sel).map(|p| p.place.clone())
+    }
+
+    #[test]
+    fn a_travel_block_stops_on_the_map_until_an_open_place_is_picked() {
+        let dir = temp("travel");
+        let mut g = adventure();
+        g.set_save_dir(dir.clone(), None);
+        advance(&mut g);
+        assert_eq!((g.kind(), picked(&g).as_deref()), ("map", Some("pantry")), "the first place open is picked");
+        // the arrows go to the nearest place that way: right to the study, up to the ballroom
+        press(&mut g, Input { right: true, ..Input::default() });
+        assert_eq!(picked(&g).as_deref(), Some("study"));
+        press(&mut g, Input { up: true, ..Input::default() });
+        assert_eq!(picked(&g).as_deref(), Some("ballroom"));
+        press(&mut g, Input { up: true, ..Input::default() });
+        assert_eq!(picked(&g).as_deref(), Some("ballroom"), "nothing further that way: the pick stays");
+        // the ballroom is locked: Enter says why and the map stays
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert_eq!((g.kind(), g.note.as_ref().map(|n| n.0.as_str())), ("map", Some("Locked: you need the brass key.")));
+        // a save made at the map comes back to it
+        press(&mut g, Input { save: true, ..Input::default() });
+        assert!(dir.join("quick.sav").is_file(), "the map is a place to save");
+        // the mouse picks, and a click goes: the journey takes its time and is counted
+        let clock = g.vm.clock;
+        let at = marker(&g, "study");
+        press(&mut g, Input { mouse: at, mouse_moved: true, ..Input::default() });
+        assert_eq!(picked(&g).as_deref(), Some("study"));
+        press(&mut g, Input { mouse: at, click: true, ..Input::default() });
+        settle(&mut g);
+        assert!(line(&g).unwrap().starts_with("A sewing basket"));
+        assert_eq!((g.vm.clock - clock, g.vm.value(&g.script, "visited.study"), g.vm.place.as_str()), (5, 1, "study"));
+        assert!(g.stats.places.contains("study"));
+        assert!(g.backlog.iter().any(|(w, t)| w == CHOSE && t == "went to: The study"));
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!((g.kind(), g.vm.value(&g.script, "visited.study")), ("map", 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_map_opens_with_m_only_while_the_story_allows_roaming() {
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.new_game();
+        settle(&mut g);
+        // before the event that allows it, M says so and nothing opens
+        press(&mut g, Input { map: true, mute: true, ..Input::default() });
+        assert!(g.menu.is_none());
+        assert_eq!(g.note.as_ref().map(|n| n.0.as_str()), Some("The map cannot be used just now"));
+        let mut g = adventure();
+        press(&mut g, Input { map: true, mute: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Map { .. })) && !g.settings.muted, "in a story with a map, M is the map's key");
+        // M (or Esc) closes it again, and the line is still there
+        press(&mut g, Input { map: true, ..Input::default() });
+        assert!(g.menu.is_none());
+        press(&mut g, Input { map: true, ..Input::default() });
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(g.menu.is_none() && !g.confirm);
+        assert_eq!(line(&g).as_deref(), Some("The map of the house is yours now: M opens it."));
+        // roaming leaves the scene for the place picked
+        press(&mut g, Input { map: true, ..Input::default() });
+        press(&mut g, Input { right: true, ..Input::default() });
+        assert_eq!(picked(&g).as_deref(), Some("study"));
+        advance(&mut g);
+        assert!(g.menu.is_none());
+        assert!(line(&g).unwrap().starts_with("A sewing basket"));
+        // ... and opens on the place the story is in
+        press(&mut g, Input { map: true, ..Input::default() });
+        assert_eq!(picked(&g).as_deref(), Some("study"));
+        press(&mut g, Input { back: true, ..Input::default() });
+        // never during a cutscene, nor at a Travel block (the map is already open)
+        g.vm.calls.push(crate::script::Call { label: "bell".into(), scene: "bell".into(), back: g.vm.pc });
+        press(&mut g, Input { map: true, ..Input::default() });
+        assert_eq!((g.menu.is_none(), g.note.as_ref().map(|n| n.0.as_str())), (true, Some("Not during a cutscene")));
+        g.vm.calls.clear();
+        advance(&mut g);
+        assert_eq!(g.kind(), "map");
+        press(&mut g, Input { map: true, ..Input::default() });
+        assert!(g.menu.is_none());
+        // a story without a map keeps M for the sound, and opens nothing
+        let mut g = game(STORY);
+        begun(&mut g);
+        press(&mut g, Input { map: true, mute: true, ..Input::default() });
+        assert!(g.menu.is_none() && g.note.is_none());
+    }
+
+    #[test]
+    fn things_are_made_on_the_crafting_screen_from_what_the_player_holds() {
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.set_preset(&[("event.heard".to_string(), 1)], None, &[]);
+        g.start_at("study_visit");
+        settle(&mut g);
+        assert_eq!(g.vm.place, "study");
+        press(&mut g, Input { craft: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Craft { sel: 0, .. })));
+        let names = |g: &Game| g.known_recipes().iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&g), ["disguise", "pie"]);
+        let clock = g.vm.clock;
+        press(&mut g, Input { advance: true, ..Input::default() });
+        let said = |g: &Game| match &g.menu {
+            Some(Menu::Craft { said, .. }) => said.clone(),
+            _ => None,
+        };
+        assert_eq!(said(&g), Some(("Made: A disguise".to_string(), true)));
+        assert_eq!((g.vm.has(&g.script, "p", "disguise"), g.vm.has(&g.script, "p", "cloth"), g.vm.has(&g.script, "p", "needle")), (1, 0, 1));
+        assert_eq!((g.vm.clock - clock, g.vm.var("crafted.disguise"), g.stats.crafted), (30, 1, 1));
+        assert!(g.vm.objective_met("find", "dress"), "the quest's objective is ticked off");
+        assert!(g.toasts.iter().any(|t| t.0 == "Peregrine made: A disguise"), "{:?}", g.toasts);
+        // again: there is not enough left, and it says what is missing
+        advance(&mut g);
+        assert_eq!(said(&g), Some(("Cannot make it: needs 2 more cloth".to_string(), false)));
+        // the pie is made in the pantry
+        press(&mut g, Input { down: true, ..Input::default() });
+        advance(&mut g);
+        assert_eq!(said(&g), Some(("Cannot make it: must be at the pantry".to_string(), false)));
+        // the mouse picks a row, and the button makes it
+        press(&mut g, Input { mouse: (200, CRAFT_TOP + 10), mouse_moved: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Craft { sel: 0, .. })));
+        let (bx, by, ..) = CRAFT_BUTTON;
+        press(&mut g, Input { mouse: (bx + 10, by + 10), click: true, ..Input::default() });
+        assert_eq!(said(&g), Some(("Cannot make it: needs 2 more cloth".to_string(), false)));
+        // C closes it; an unknown recipe is not listed
+        press(&mut g, Input { craft: true, ..Input::default() });
+        assert!(g.menu.is_none());
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.start_at("study_visit");
+        settle(&mut g);
+        assert_eq!(names(&g), ["pie"]);
+        // a story with no recipes leaves C alone
+        let mut g = game(STORY);
+        begun(&mut g);
+        press(&mut g, Input { craft: true, ..Input::default() });
+        assert!(g.menu.is_none());
+    }
+
+    #[test]
+    fn the_journal_has_a_page_of_quests_and_one_of_others_goals() {
+        let mut g = adventure();
+        press(&mut g, Input { journal: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Journal { tab: 0, .. })), "the player's quests come first");
+        let page = |g: &Game, tab: usize| g.journal_page(tab).into_iter().map(|(_, t, _, tick)| (t, tick)).collect::<Vec<_>>();
+        let quests = page(&g, 0);
+        let texts: Vec<&str> = quests.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts[..2], ["UNDER WAY", "Find the brass key - by 18:00"]);
+        assert!(quests.contains(&("Search the pantry".to_string(), Some(false))));
+        assert!(quests.contains(&("Sew a disguise for the ball (optional)".to_string(), Some(false))));
+        assert!(!texts.contains(&"Find the key in the pantry"), "it comes after the search: hidden until then");
+        assert!(texts.contains(&"Go to the ball") && !texts.contains(&"NOT YET TAKEN UP"));
+        // Right goes to the other page: what the characters are up to
+        press(&mut g, Input { right: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Journal { tab: 1, .. })));
+        assert_eq!(page(&g, 1).len(), g.journal_lines().len());
+        // a click on a tab changes page (and does not close the journal)
+        let tab0 = (journal_tab_x(0) + 20, TAB_Y + 10);
+        press(&mut g, Input { mouse: tab0, click: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Journal { tab: 0, .. })));
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(g.menu.is_none());
+        // once the pantry is searched, that objective is ticked and the next one shows
+        advance(&mut g);
+        advance(&mut g);
+        let quests = page(&g, 0);
+        assert!(quests.contains(&("Search the pantry".to_string(), Some(true))));
+        assert!(quests.contains(&("Find the key in the pantry".to_string(), Some(false))));
+        assert_eq!(page(&g, 1)[..2], [("Cook".to_string(), None), ("Bake a pie - pursuing".to_string(), None)]);
+        // ended quests move down; one not yet taken up is listed unless hidden
+        g.vm.finish_quest(&g.script, "ball", false);
+        g.collect_goal_news();
+        let texts: Vec<String> = page(&g, 0).into_iter().map(|(t, _)| t).collect();
+        assert!(texts.iter().position(|t| t == "FAILED") > texts.iter().position(|t| t == "UNDER WAY"));
+        assert_eq!(g.stats.quests_failed, 1);
+        assert!(g.toasts.iter().any(|t| t.0 == "Quest failed: Go to the ball"));
+        let mut fresh = game(include_str!("../assets/example_adventure.txt"));
+        fresh.new_game();
+        settle(&mut fresh);
+        assert_eq!(page(&fresh, 0).into_iter().map(|(t, _)| t).collect::<Vec<_>>()[..2], ["NOT YET TAKEN UP".to_string(), "Find the brass key".to_string()]);
+        // a story with no quests keeps the one page of goals
+        let mut g = game(CHEATS);
+        g.new_game();
+        settle(&mut g);
+        press(&mut g, Input { journal: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Journal { tab: 1, .. })));
+        press(&mut g, Input { right: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Journal { tab: 1, .. })));
     }
 
     #[test]
@@ -3500,6 +4497,41 @@ end Other | Away.
         g.lifetime.endings.insert("Done".into());
         press(&mut g, Input { stats: true, ..Input::default() });
         shoot(&mut g, "stats");
+        // the player's own screens: the map at a travel block (a place locked), crafting,
+        // the journal's two pages, the map opened to roam, and the stats that count them
+        let mut g = adventure();
+        advance(&mut g);
+        shoot(&mut g, "map_travel");
+        press(&mut g, Input { right: true, ..Input::default() });
+        press(&mut g, Input { up: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        shoot(&mut g, "map_locked");
+        press(&mut g, Input { down: true, ..Input::default() });
+        advance(&mut g);
+        press(&mut g, Input { craft: true, ..Input::default() });
+        shoot(&mut g, "crafting");
+        press(&mut g, Input { advance: true, ..Input::default() });
+        press(&mut g, Input { down: true, ..Input::default() });
+        shoot(&mut g, "crafting_cannot");
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { journal: true, ..Input::default() });
+        shoot(&mut g, "journal_quests");
+        press(&mut g, Input { right: true, ..Input::default() });
+        shoot(&mut g, "journal_goals");
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { map: true, ..Input::default() });
+        shoot(&mut g, "map_roaming");
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { stats: true, ..Input::default() });
+        shoot(&mut g, "stats_adventure");
+        // a map with no painting of its own is drawn on parchment
+        let mut g = game(&include_str!("../assets/example_adventure.txt").replace("map Below Stairs | image vista |", "map Below Stairs |"));
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        shoot(&mut g, "map_parchment");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
