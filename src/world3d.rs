@@ -446,7 +446,8 @@ fn frame(
         ledger: pressed(&[KeyCode::KeyI]),
         history: pressed(&[KeyCode::KeyH]),
         scroll: if wheel.delta.y > 0.0 || pressed(&[KeyCode::PageUp]) { 1 } else if wheel.delta.y < 0.0 { -1 } else { 0 },
-        hide: keys.pressed(KeyCode::Tab),
+        // (exploring a place, Tab picks the next hotspot instead)
+        hide: keys.pressed(KeyCode::Tab) && !run.game.exploring(),
         console: pressed(&[KeyCode::Backquote, KeyCode::F8]),
         // (the letters typed this frame, as the keyboard layout makes them; only the console reads them)
         text: typing.read().filter(|k| k.state.is_pressed()).filter_map(|k| k.text.as_ref()).flat_map(|t| t.chars()).filter(|c| !c.is_control()).collect(),
@@ -457,6 +458,9 @@ fn frame(
         yes: pressed(&[KeyCode::KeyY]),
         no: pressed(&[KeyCode::KeyN]),
         back: pressed(&[KeyCode::Escape]),
+        back_held: keys.pressed(KeyCode::Escape),
+        tab: pressed(&[KeyCode::Tab]),
+        right_click: buttons.just_pressed(MouseButton::Right),
         click: buttons.just_pressed(MouseButton::Left),
         mouse,
         mouse_moved: mouse != run.last_mouse,

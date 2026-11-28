@@ -73,6 +73,10 @@ reported on stderr and left out; the game still starts.
 | F5 / F9 | quick save / quick load |
 | Shift+F5 / Shift+F9 | save screen / load screen (Auto, Quick and three slots) |
 | Esc | back to title (asking first if something would be lost); quit from title |
+| Esc (hold, in a cutscene) | skip the rest of the cutscene |
+
+In a place being explored, the mouse and Tab / Enter / I / Esc / right click
+work as [Exploring a place](#exploring-a-place) says.
 
 In the history, Up / Down or the wheel move through it, Enter plays the
 line's recording again, and Esc, H, or Down past the newest line close it.
@@ -929,6 +933,31 @@ to the first person who can be talked to, or else takes what can be taken
 and tries each use once and looks again; with nothing at all to lead on, the
 story goes straight on.
 
+### Playing it
+
+The place's painting is shown with faint corner marks on each hotspot. The
+label of what is under the pointer follows it ("The flour sack"; with an
+item in hand, "Use Brass key on The flour sack"), and a click does it: what
+is said appears above the inventory strip, what is taken goes into the
+strip, and a click that leads on reads what it said as a line, then the
+story goes on. People there with a `talk` are clicked over their portrait
+("Talk to Cook"); someone there with no room on stage gets a name tag down
+the right instead.
+
+The inventory strip along the bottom holds the player's items. Click one to
+take it in hand, then click a hotspot to use it there; click another item
+to put the two together, which makes whatever known recipe uses both (or
+says "These don't go together", or why the recipe cannot be made now).
+Clicking the item in hand again, a right click, a click on nothing or Esc
+puts it away.
+
+From the keyboard: Tab lights the next hotspot, person or item (in a place
+being explored Tab does not hide the text box), Enter clicks what is lit, I
+takes the next item in hand. A save made while exploring comes back to the
+place, and a cutscene set off by something done there plays and then comes
+back to it. In the 3D presenter a place being explored is shown as its
+painting.
+
 ## Cutscenes
 
 A scene that starts with a `cutscene` line plays by itself when its
@@ -951,7 +980,8 @@ It plays once, unless the line says `every` (then each time the condition
 holds again, but not twice in a row without a line of the story in
 between); of two due at once, the higher `priority` plays first (0 if not
 given). The game looks for one after a line has been read, after a choice,
-after arriving somewhere and after a hotspot leads on. A cutscene ends when
+after arriving somewhere, and after something done in a place being explored
+(a click, an item used, two put together). A cutscene ends when
 its scene's own lines run out (it does not run on into the next scene) or
 at a `return`. A choice inside it is allowed: the chosen scene is played as
 part of it, and comes back the same way. A `goto` (or an `if ... goto`)
@@ -971,8 +1001,22 @@ Any scene may use these blocks to stage itself:
 | `fade black \| 1` | fades to black (or `white`), or back `in`, over a second |
 | `walk q right \| 1.5` | someone on stage crosses to another position |
 
-In a cutscene, lines move on by themselves after a while to read them (or
-on a click), and holding Esc skips the rest (what it does still happens).
+None of these holds the story but `wait` and a `fade` with a time: the next
+line is shown while the camera pans or someone walks. The camera stays where
+it was put until the next `camera` block or a new place (which starts on the
+whole picture); a fade's veil stays until `fade in`, and lines can be shown
+over it. When a cutscene ends, its bars slide out and the camera comes back
+to the whole picture if its own blocks did not see to that. In the 3D
+presenter the bars, fades and walks are shown; the camera only moves over
+paintings.
+
+In a cutscene, lines move on by themselves once there has been time to read
+them (or on a click), and "HOLD ESC: SKIP" is shown: holding Esc for a
+second (the ring fills) skips the rest. Everything it does still happens, at
+once, its lines go into the history, and the story is shown again where the
+cutscene comes back to (or at a choice inside it, which still waits for the
+player). A press of Esc alone in a cutscene does not offer to go back to the
+title.
 
 `assets/example_adventure.txt` is a small story that uses the player
 character, quests, crafting, the map, a place to explore and a cutscene.
