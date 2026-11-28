@@ -115,6 +115,7 @@ impl Library {
                         label: "start".into(),
                         chapter: String::new(),
                         pos: Some((0.0, 0.0)),
+                        cutscene: None,
                         items: vec![
                             Item::Card { title: "Chapter One".into(), sub: String::new() },
                             Item::Bg { name: "vista".into() },

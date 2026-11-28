@@ -932,9 +932,24 @@ impl Game {
             self.remember(CHOSE, format!("chose: {}", lines.join(" ")));
             self.count(|s| s.choices += 1);
             self.dirty = true;
-            self.vm.jump(&self.script, &target);
-            self.run();
+            // (inside a cutscene, the option's scene is played as part of it)
+            self.vm.choose(&self.script, &target);
+            self.run_on();
         }
+    }
+
+    /// Play a cutscene if one is due now (a safe point: between commands).
+    fn play_due_cutscene(&mut self) {
+        if let Some(label) = self.vm.due_cutscene(&self.script) {
+            self.vm.call_scene(&self.script, &label);
+        }
+    }
+
+    /// Move the story on from where the player is done (a line read, a card
+    /// passed, a choice made): a cutscene that has become due plays first.
+    fn run_on(&mut self) {
+        self.play_due_cutscene();
+        self.run();
     }
 
     /// Take what the story's time did to characters' goals from the VM.
@@ -1135,6 +1150,27 @@ impl Game {
                     if let Some(spot) = self.vm.map_places(&self.script).into_iter().find(|p| p.open) {
                         let _ = self.vm.travel(&self.script, &spot.place);
                         self.collect_goal_news();
+                        self.play_due_cutscene();
+                    }
+                }
+                // (until explore mode is drawn: the first spot or person that leads on, as a headless run goes)
+                Cmd::Explore(place) => {
+                    let led = self.vm.auto_explore(&self.script, &place);
+                    let changes = std::mem::take(&mut self.vm.changes);
+                    self.tell_changes(&changes);
+                    self.collect_goal_news();
+                    if led.is_some() {
+                        self.play_due_cutscene();
+                    }
+                }
+                // (crossing at once, until walks are drawn)
+                Cmd::Walk { who, slot, .. } => {
+                    if let Some(from) = (0..3).find(|i| self.slots[*i].as_ref().map_or(false, |s| s.who == who)) {
+                        if from != slot {
+                            let walker = self.slots[from].take();
+                            self.slots[from] = self.slots[slot].take();
+                            self.slots[slot] = walker;
+                        }
                     }
                 }
                 Cmd::Card(title, sub) => {
@@ -1210,6 +1246,12 @@ impl Game {
         // (how the player's quests stand is among the properties: only their deadlines are kept apart)
         for (quest, due) in &self.vm.quest_due {
             s += &format!("quest_due.{}={}\n", quest, due);
+        }
+        // the cutscenes being played, and where each goes back to (by scene, to outlive edits)
+        for call in &self.vm.calls {
+            if let Some((label, offset)) = self.script.label_at(call.back).or(Some(("", call.back))) {
+                s += &format!("call={}|{}|{}|{}\n", call.label, call.scene, label, offset);
+            }
         }
         // what was heard of them, and what the console showed for this run
         for (who, goal, text) in &self.rumours {
@@ -1336,6 +1378,16 @@ impl Game {
                 // (a goal the story no longer has is let go)
                 if let Some(st) = crate::script::GoalState::from_save_text(v) {
                     vm.set_goal_state(&self.script, who, goal, st);
+                }
+            } else if k == "call" {
+                // (a cutscene the story no longer has is let go: the story goes on where it is)
+                let parts: Vec<&str> = v.split('|').collect();
+                if let [label, scene, back, offset] = parts[..] {
+                    let offset = offset.parse::<usize>().unwrap_or(0);
+                    let back = if back.is_empty() { Some(offset.min(self.script.cmds.len())) } else { self.script.pc_of(back, offset).or(self.script.scene_range(back).map(|r| r.start)) };
+                    if let (Some(back), true) = (back, self.script.labels.contains_key(label) && self.script.labels.contains_key(scene)) {
+                        vm.calls.push(crate::script::Call { label: label.to_string(), scene: scene.to_string(), back });
+                    }
                 }
             } else if let Some(quest) = k.strip_prefix("quest_due.") {
                 if let Ok(due) = v.parse() {
@@ -1660,7 +1712,7 @@ impl Game {
             Mode::Card { t, .. } => {
                 *t += dt;
                 if go && *t > 0.3 {
-                    self.run();
+                    self.run_on();
                 }
             }
             Mode::Say { pages, page, shown, .. } => {
@@ -1681,7 +1733,7 @@ impl Game {
                         *page += 1;
                         *shown = 0.0;
                     } else {
-                        self.run();
+                        self.run_on();
                     }
                 }
             }
@@ -2811,7 +2863,7 @@ end Done | .
         assert!(saved.contains("var.quest.find=1") && saved.contains("quest_due.find=1080"), "{}", saved);
         // until the map screen is drawn, a Travel block goes to the first place open
         advance(&mut g);
-        assert_eq!(line(&g).as_deref(), Some("Looking for this? It was in the flour."));
+        assert_eq!(line(&g).as_deref(), Some("Looking for something? Have a look round."));
         assert_eq!(g.vm.value(&g.script, "visited.pantry"), 1);
         press(&mut g, Input { load: true, ..Input::default() });
         settle(&mut g);
@@ -2829,6 +2881,54 @@ end Done | .
         }
         assert_eq!(g.ending_title(), Some("Thanks"));
         assert_eq!((g.vm.quest_status("find"), g.vm.quest_status("ball")), (2, 2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cutscene_plays_at_a_safe_point_comes_back_and_is_saved_while_playing() {
+        let story = "title Bells
+var heat | Heat
+
+*start
+n: One.
+add heat 1
+n: Two.
+n: Three.
+end Done | .
+
+*bell
+cutscene heat >= 1
+letterbox on
+n: A bell.
+n: Another bell.
+letterbox off
+";
+        let dir = temp("cutscene");
+        let mut g = game(story);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("One."));
+        advance(&mut g);
+        // (the heat rises as the story moves past it, and the bell is due after the next line)
+        assert_eq!(line(&g).as_deref(), Some("Two."));
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A bell."));
+        assert!(g.vm.in_cutscene());
+        press(&mut g, Input { save: true, ..Input::default() });
+        let saved = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
+        assert!(saved.contains("call=bell|bell|start|3") && saved.contains("var.seen.bell=1"), "{}", saved);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Three."), "back where the story was, not on past the cutscene");
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A bell."));
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Three."));
+        advance(&mut g);
+        assert_eq!(g.ending_title(), Some("Done"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

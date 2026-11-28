@@ -883,8 +883,99 @@ place on the map, as a choice does; where everyone is on the map is shown
 too. If no place is open the story goes straight on past it. Conditions
 read `visited.pantry`: how many times the player has arrived there by the
 map. Played without a window, a `travel` goes to the first open place.
+
+## Exploring a place
+
+A place can have hotspots: boxes on its painting that the player clicks.
+
+```
+spot pantry shelf | The shelf | 0.05 0.2 0.25 0.35 | look Jars of jam, and a reel of thread. | take thread 1
+spot pantry flour | The flour sack | 0.55 0.55 0.2 0.3 | look Flour, and something that glints in it.
+use pantry flour |  | when p.key == 0 | say You dig in the flour and find the brass key. | goto found_key | grant key 1
+use pantry flour | key | say It is already found.
+spot pantry door | The door to the hall | 0.85 0.1 0.14 0.8 | look The hall is beyond. | go leave_pantry
+talk c | pantry | cook_chat
+```
+
+A `spot` line names the place and the spot's id, its label (shown under the
+cursor) and its box (left, top, width and height, each from 0 to 1 of the
+frame), then any of:
+
+| Part | Means |
+|---|---|
+| `look It is still warm.` | said when it is clicked with nothing in hand |
+| `take key 1` | put in the player's inventory on that click; the spot is then gone, and `spot.pantry.shelf` reads 1 |
+| `show heat >= 1` | there only while this holds |
+| `go hall` | the story goes on from this scene on that click (a door, a path) |
+
+A `use` line, under its spot, says what using something on it does: the
+item (or nothing, for clicking it with nothing in hand), then any of `when`
+(only while this holds), `say`, `goto` (a scene to go on from), `consume`
+(the item is used up), and actions (`grant`, `add`, `set`, `event`, `note`,
+`craft`; a grant with nobody named goes to the player). The first use that
+applies is the one done; with nothing in hand, a use comes before the
+spot's look, take and go. Using anything else does nothing ("Nothing
+happens."). A `talk` line makes someone clickable while they are in that
+place (nothing between the bars: anywhere they are) and the condition, if
+any, holds: clicking them goes on to the scene.
+
+A scene's `explore` block (or `explore pantry`, for a place other than the
+one the story is in) stops the story while the player explores, until a
+`go`, a use's `goto` or a talk leads on; the story goes on from that scene.
+The checks point out a place with nothing that leads on. Taking things and
+using them needs a player character. Played without a window, an `explore`
+follows the first spot (in the story's order) that leads on, or else talks
+to the first person who can be talked to, or else takes what can be taken
+and tries each use once and looks again; with nothing at all to lead on, the
+story goes straight on.
+
+## Cutscenes
+
+A scene that starts with a `cutscene` line plays by itself when its
+condition holds, wherever the story is, and then the story comes back to
+where it was:
+
+```
+*bell
+cutscene p.key >= 1 | priority 1
+letterbox on
+camera 0.5 0.3 1.5 | 2
+shake 0.6 | 5
+n: Somewhere upstairs, a bell rings for the ball.
+wait 1
+camera 0.5 0.5 1 | 1
+letterbox off
+```
+
+It plays once, unless the line says `every` (then each time the condition
+holds again, but not twice in a row without a line of the story in
+between); of two due at once, the higher `priority` plays first (0 if not
+given). The game looks for one after a line has been read, after a choice,
+after arriving somewhere and after a hotspot leads on. A cutscene ends when
+its scene's own lines run out (it does not run on into the next scene) or
+at a `return`. A choice inside it is allowed: the chosen scene is played as
+part of it, and comes back the same way. A `goto` (or an `if ... goto`)
+leaves it for good, and the story goes on from there. Conditions read
+`seen.bell`: how many times it has played. The checks point out an `every`
+cutscene that would play over and over because nothing in it changes what
+it tests, or because what it does keeps its own condition true.
+
+Any scene may use these blocks to stage itself:
+
+| Block | Does |
+|---|---|
+| `camera 0.3 0.5 1.4 \| 2` | pans and zooms the painting to that point (0 to 1 across and down) at that zoom (1: the whole picture) over two seconds (left out: at once) |
+| `shake 0.5 \| 6` | shakes the picture for half a second, six pixels each way |
+| `letterbox on` / `letterbox off` | black bars slide in above and below, or out |
+| `wait 1.5` | a pause of a second and a half (not time on the story's clock) |
+| `fade black \| 1` | fades to black (or `white`), or back `in`, over a second |
+| `walk q right \| 1.5` | someone on stage crosses to another position |
+
+In a cutscene, lines move on by themselves after a while to read them (or
+on a click), and holding Esc skips the rest (what it does still happens).
+
 `assets/example_adventure.txt` is a small story that uses the player
-character, quests, crafting and the map.
+character, quests, crafting, the map, a place to explore and a cutscene.
 
 ## Walking through the story in 3D
 
@@ -1345,8 +1436,8 @@ The tests validate the story, play every possible combination of choices to
 check that each one reaches an ending and that all five endings are
 reachable, and check that the story file survives a round trip through the
 editor's formats unchanged. The example stories in `assets` are checked the
-same way; `assets/example_adventure.txt` also plays its quests, crafting
-and map (`--story assets/example_adventure.txt --autoplay 0`).
+same way; `assets/example_adventure.txt` also plays its quests, crafting,
+map, hotspots and cutscene (`--story assets/example_adventure.txt --autoplay 0`).
 
 The editor has a browser test (needs Node with Playwright):
 

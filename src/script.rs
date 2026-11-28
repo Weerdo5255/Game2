@@ -401,6 +401,124 @@ pub struct MapSpot {
 /// What a scene's Quest block can do to a quest.
 pub const QUEST_ACTS: [&str; 4] = ["start", "done", "fail", "meet"];
 
+/// What using something on a hotspot can do besides what it says (a grant
+/// with nobody named goes to the player, who also makes what a craft makes).
+pub const SPOT_ACTIONS: [&str; 6] = ["grant", "add", "set", "event", "note", "craft"];
+
+/// Something in a place the player can click while exploring it: a box on
+/// the painting, with what is said on looking at it, what can be taken from
+/// it, where it leads, and what using things on it does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpotDef {
+    /// The place (a background name) it is in.
+    pub place: String,
+    /// Unique within its place; conditions read `spot.<place>.<id>` (1 once taken).
+    pub id: String,
+    /// What the cursor shows over it.
+    #[serde(default)]
+    pub label: String,
+    /// The box, 0..1 across and down the frame: its top left corner, width and height.
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub w: f32,
+    #[serde(default)]
+    pub h: f32,
+    /// There only while this holds; none: always (until taken).
+    #[serde(default)]
+    pub show: Option<Cond>,
+    /// Said when it is looked at, or clicked with nothing in hand.
+    #[serde(default)]
+    pub look: String,
+    /// Put in the player's inventory when it is clicked; the spot is gone afterwards.
+    #[serde(default)]
+    pub take: Option<Amount>,
+    /// A scene the story goes on from when it is clicked (a door, a path).
+    #[serde(default)]
+    pub go: String,
+    /// What using things on it does, first match first.
+    #[serde(default)]
+    pub uses: Vec<SpotUse>,
+}
+
+/// Using something on a hotspot (or, with no thing, clicking it).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpotUse {
+    /// An item the player uses on it; "" for clicking it with nothing in hand.
+    #[serde(default)]
+    pub thing: String,
+    /// Only while this holds; none: always.
+    #[serde(default)]
+    pub when: Option<Cond>,
+    /// What is said.
+    #[serde(default)]
+    pub say: String,
+    #[serde(default)]
+    pub effects: Vec<Action>,
+    /// A scene the story goes on from afterwards ("" stays exploring).
+    #[serde(default)]
+    pub goto: String,
+    /// The item is used up.
+    #[serde(default)]
+    pub consume: bool,
+}
+
+/// Someone the player can click while exploring, to talk to them: while
+/// they are in the place being explored (and the condition holds), clicking
+/// them goes on to a scene.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TalkDef {
+    pub who: String,
+    /// Where ("" anywhere they are found).
+    #[serde(default)]
+    pub place: String,
+    pub scene: String,
+    #[serde(default)]
+    pub when: Option<Cond>,
+}
+
+/// What clicking a hotspot did (see `Vm::click_spot`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpotOutcome {
+    /// What to say (the spot's look, or what the use says).
+    pub say: String,
+    /// The scene the story has gone on to: the Explore is over.
+    pub goto: Option<String>,
+    /// What went into the player's inventory.
+    pub took: Option<Amount>,
+    /// Nothing came of it ("Nothing happens.", which is also what `say` holds).
+    pub nothing: bool,
+}
+
+/// A scene that plays by itself when its condition holds: the story leaves
+/// what it is doing, plays the scene, and comes back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CutsceneDef {
+    pub when: Cond,
+    /// Played once only (else every time the condition holds again).
+    #[serde(default = "yes")]
+    pub once: bool,
+    /// Of two due at once, the higher plays first.
+    #[serde(default)]
+    pub priority: i32,
+}
+
+/// What a Fade block fades to: black, white, or back in from either.
+pub const FADES: [&str; 3] = ["black", "white", "in"];
+
+/// A cutscene being played: where the story goes back to when it is over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    /// The cutscene's scene.
+    pub label: String,
+    /// The scene its flow is in now (another, after a choice in it); when that runs out, it returns.
+    pub scene: String,
+    /// The command the story comes back to.
+    pub back: usize,
+}
+
 /// The story's clock: when the day starts, and how long a line of dialogue takes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClockDef {
@@ -433,8 +551,10 @@ pub fn time_text(minutes: i32) -> String {
 /// `goal.<who>.<id>` (how a character's goal went: 0 not yet, 1 done, -1 failed),
 /// `quest.<id>` (the player's quest: 0 not taken up, 1 under way, 2 succeeded,
 /// -1 failed), `quest.<id>.<objective>` (1 once met), `crafted.<recipe>` (how
-/// many times it was made) and `visited.<place>` (arrivals there by the map).
-/// The second part returned is the character, quest, recipe or place named.
+/// many times it was made), `visited.<place>` (arrivals there by the map),
+/// `spot.<place>.<id>` (1 once that hotspot's thing was taken) and
+/// `seen.<scene>` (how many times that cutscene has played). The second part
+/// returned is the character, quest, recipe, place or scene named.
 pub fn special_var(name: &str) -> Option<(&str, &str)> {
     if name == "clock" || name == "day" {
         return Some((name, ""));
@@ -443,10 +563,13 @@ pub fn special_var(name: &str) -> Option<(&str, &str)> {
         let (quest, objective) = rest.split_once('.').unwrap_or((rest, ""));
         return (valid_id(quest) && (objective.is_empty() || valid_id(objective))).then_some(("quest", quest));
     }
-    for kind in ["crafted", "visited"] {
+    for kind in ["crafted", "visited", "seen"] {
         if let Some(id) = name.strip_prefix(kind).and_then(|r| r.strip_prefix('.')) {
             return valid_id(id).then_some((kind, id));
         }
+    }
+    if let Some((place, id)) = name.strip_prefix("spot.").and_then(|rest| rest.split_once('.')) {
+        return (valid_id(place) && valid_id(id)).then_some(("spot", place));
     }
     // (`goal.key` is what a character called "goal" holds: a goal's name has two parts after it)
     if let Some((who, id)) = name.strip_prefix("goal.").and_then(|rest| rest.split_once('.')) {
@@ -532,6 +655,27 @@ pub enum Item {
     },
     /// The story stops and the player picks somewhere to go on the map.
     Travel {},
+    /// The story stops and the player explores a place ("" the one the story
+    /// is in), clicking its hotspots and people, until something leads on.
+    Explore {
+        #[serde(default)]
+        place: String,
+    },
+    /// A cutscene ends here, and the story goes back to where it was.
+    Return {},
+    /// Pan and zoom the background to a point (0..1 across and down) over
+    /// `secs`; zoom 1 shows the whole frame.
+    Camera { x: f32, y: f32, zoom: f32, secs: f32 },
+    /// Shake the picture for `secs`, by `strength` pixels.
+    Shake { secs: f32, strength: f32 },
+    /// Black bars above and below slide in (or out).
+    Letterbox { on: bool },
+    /// A pause, in seconds (not time on the story's clock).
+    Wait { secs: f32 },
+    /// Fade to black or white, or back in, over `secs`.
+    Fade { to: String, secs: f32 },
+    /// Someone on stage crosses to another position.
+    Walk { who: String, slot: String, secs: f32 },
     Comment { text: String },
 }
 
@@ -574,6 +718,9 @@ pub struct Scene {
     /// Position on the editor's canvas (the chapter's own, if it is in one).
     #[serde(default)]
     pub pos: Option<(f32, f32)>,
+    /// Played by itself, as a cutscene, when its condition holds.
+    #[serde(default)]
+    pub cutscene: Option<CutsceneDef>,
     #[serde(default)]
     pub items: Vec<Item>,
 }
@@ -623,6 +770,12 @@ pub struct Doc {
     /// The places the player can travel between, if the story has a map.
     #[serde(default)]
     pub map: Option<MapDef>,
+    /// What can be clicked in places the player explores.
+    #[serde(default)]
+    pub spots: Vec<SpotDef>,
+    /// Who can be talked to there, and what that leads to.
+    #[serde(default)]
+    pub talks: Vec<TalkDef>,
     #[serde(default)]
     pub scenes: Vec<Scene>,
 }
@@ -760,6 +913,16 @@ fn parse_fraction(text: &str) -> Result<f32, String> {
     text.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("bad position '{}' (a number from 0 to 1)", text))
 }
 
+/// A number from the editor kept within its range, to three places (nothing usable: the least).
+fn tidy_number(v: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_finite() { (v.clamp(lo, hi) * 1000.0).round() / 1000.0 } else { lo }
+}
+
+/// A number of seconds (or another measure that is a plain number) in a cutscene block.
+fn parse_number(text: &str) -> Result<f32, String> {
+    text.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("bad number '{}'", text.trim()))
+}
+
 /// The `key value` parts after the first ones of a header line, each
 /// split into its key and the rest.
 fn keyed<'a>(parts: &[&'a str]) -> Vec<(&'a str, &'a str)> {
@@ -806,6 +969,13 @@ enum Line {
     Map(MapDef),
     MapPlace(MapPlace),
     MapPath(String, String),
+    /// `spot place id | label | x y w h | parts`
+    Spot(SpotDef),
+    /// `use place id | thing | parts`: (place, spot, the use)
+    Use(String, String, SpotUse),
+    Talk(TalkDef),
+    /// `cutscene <condition> | every | priority N`, the first line of a scene
+    Cutscene(CutsceneDef),
     /// `render 3d` for the whole story, `render <place> 3d` for one place.
     Render(Option<String>, String),
     Chapter(ChapterDef),
@@ -1191,6 +1361,147 @@ fn parse_line(line: &str) -> Result<Line, String> {
         "map_path" if toks.len() == 3 => return Ok(Line::MapPath(toks[1].to_string(), toks[2].to_string())),
         "map_path" => return Err("map_path needs two places: map_path pantry axis".into()),
         "travel" if toks.len() == 1 => Item::Travel {},
+        "spot" => {
+            // spot pantry kettle | The kettle | 0.40 0.30 0.10 0.12 | look It is still warm. | take kettle 1 | show ... | go hall
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let head: Vec<&str> = parts[0].split_whitespace().collect();
+            let bounds: Vec<&str> = parts.get(2).map_or(Vec::new(), |p| p.split_whitespace().collect());
+            let usage = "spot needs: place id | label | x y width height | look ... | take ... | show ... | go ...";
+            let [place, id] = head[..] else { return Err(usage.into()) };
+            if bounds.len() != 4 {
+                return Err(usage.into());
+            }
+            let mut sp = SpotDef { place: place.into(), id: id.into(), label: parts[1].to_string(), ..SpotDef::default() };
+            sp.x = parse_fraction(bounds[0])?;
+            sp.y = parse_fraction(bounds[1])?;
+            sp.w = parse_fraction(bounds[2])?;
+            sp.h = parse_fraction(bounds[3])?;
+            for (key, value) in keyed(&parts[3..]) {
+                let once = |had: bool| if had { Err(format!("a spot has one '{}' part", key)) } else { Ok(()) };
+                match key {
+                    "look" => {
+                        once(!sp.look.is_empty())?;
+                        sp.look = value.to_string();
+                    }
+                    "take" => {
+                        once(sp.take.is_some())?;
+                        let mut amounts = parse_amounts(value)?;
+                        if amounts.len() != 1 {
+                            return Err("a spot's take is one thing and an amount (take key 1)".into());
+                        }
+                        sp.take = amounts.pop();
+                    }
+                    "show" => {
+                        once(sp.show.is_some())?;
+                        sp.show = Some(parse_goal_cond(value)?);
+                    }
+                    "go" => {
+                        once(!sp.go.is_empty())?;
+                        sp.go = value.to_string();
+                    }
+                    _ => return Err(format!("a spot's '{} {}' should start with look, take, show or go", key, value)),
+                }
+            }
+            return Ok(Line::Spot(sp));
+        }
+        "use" => {
+            // use pantry kettle | key | when ... | say The lid opens. | goto found | add trust 1 | consume
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let [place, id] = parts[0].split_whitespace().collect::<Vec<_>>()[..] else {
+                return Err("use needs: place spot | item (or nothing, for clicking it) | when ... | say ... | goto ... | actions | consume".into());
+            };
+            let thing = parts.get(1).copied().unwrap_or("");
+            if thing.contains(char::is_whitespace) {
+                return Err(format!("the second part of a use is the item used on the spot (or nothing, for clicking it), not '{}'", thing));
+            }
+            let mut u = SpotUse { thing: thing.to_string(), ..SpotUse::default() };
+            for (key, value) in keyed(parts.get(2..).unwrap_or(&[])) {
+                let once = |had: bool| if had { Err(format!("a use has one '{}' part", key)) } else { Ok(()) };
+                match key {
+                    "when" => {
+                        once(u.when.is_some())?;
+                        u.when = Some(parse_goal_cond(value)?);
+                    }
+                    "say" => {
+                        once(!u.say.is_empty())?;
+                        u.say = value.to_string();
+                    }
+                    "goto" => {
+                        once(!u.goto.is_empty())?;
+                        u.goto = value.to_string();
+                    }
+                    "consume" if value.is_empty() => u.consume = true,
+                    _ => u.effects.push(parse_action(&format!("{} {}", key, value))?),
+                }
+            }
+            return Ok(Line::Use(place.to_string(), id.to_string(), u));
+        }
+        "talk" => {
+            // talk q | pantry | q_chat | when ...      (no place: wherever they are)
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            if parts.len() < 3 || parts[0].split_whitespace().count() != 1 || parts[1].contains(char::is_whitespace) {
+                return Err("talk needs: who | place (or nothing, for anywhere) | scene | when ...".into());
+            }
+            let mut t = TalkDef { who: parts[0].into(), place: parts[1].into(), scene: parts[2].into(), when: None };
+            for (key, value) in keyed(&parts[3..]) {
+                match key {
+                    "when" if t.when.is_none() => t.when = Some(parse_goal_cond(value)?),
+                    _ => return Err(format!("a talk's '{} {}' should be when ... (once)", key, value)),
+                }
+            }
+            return Ok(Line::Talk(t));
+        }
+        "cutscene" => {
+            // cutscene heat >= 3 | every | priority 2
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            if parts[0].is_empty() {
+                return Err("cutscene needs: a condition | every | priority N".into());
+            }
+            let mut c = CutsceneDef { when: parse_goal_cond(parts[0])?, once: true, priority: 0 };
+            let mut prioritised = false;
+            for (key, value) in keyed(&parts[1..]) {
+                match key {
+                    "every" if value.is_empty() => c.once = false,
+                    "once" if value.is_empty() => c.once = true,
+                    "priority" if !std::mem::replace(&mut prioritised, true) => c.priority = number(value)?,
+                    _ => return Err(format!("a cutscene's '{} {}' should be every, once or priority N", key, value)),
+                }
+            }
+            return Ok(Line::Cutscene(c));
+        }
+        "explore" if toks.len() <= 2 => Item::Explore { place: toks.get(1).unwrap_or(&"").to_string() },
+        "return" if toks.len() == 1 => Item::Return {},
+        "camera" => {
+            // camera 0.3 0.5 1.4 | 2      to that point, at that zoom, over two seconds
+            let (head, secs) = split_pair(rest);
+            let nums = head.split_whitespace().map(parse_number).collect::<Result<Vec<_>, _>>()?;
+            let [x, y, zoom] = nums[..] else { return Err("camera needs: x y zoom | seconds (camera 0.3 0.5 1.4 | 2)".into()) };
+            Item::Camera { x, y, zoom, secs: if secs.is_empty() { 0.0 } else { parse_number(&secs)? } }
+        }
+        "shake" => {
+            // shake 0.5 | 6      half a second, six pixels
+            let (secs, strength) = split_pair(rest);
+            if strength.is_empty() {
+                return Err("shake needs: seconds | strength (shake 0.5 | 6)".into());
+            }
+            Item::Shake { secs: parse_number(&secs)?, strength: parse_number(&strength)? }
+        }
+        "letterbox" if toks.len() == 2 && (toks[1] == "on" || toks[1] == "off") => Item::Letterbox { on: toks[1] == "on" },
+        "wait" if toks.len() == 2 => Item::Wait { secs: parse_number(toks[1])? },
+        "fade" => {
+            // fade black | 1
+            let (to, secs) = split_pair(rest);
+            if !FADES.contains(&to.as_str()) {
+                return Err(format!("fade is to black, white or in, not '{}'", to));
+            }
+            Item::Fade { to, secs: if secs.is_empty() { 0.0 } else { parse_number(&secs)? } }
+        }
+        "walk" => {
+            // walk q right | 1.5
+            let (head, secs) = split_pair(rest);
+            let [who, slot] = head.split_whitespace().collect::<Vec<_>>()[..] else { return Err("walk needs: who position | seconds (walk q right | 1.5)".into()) };
+            Item::Walk { who: who.into(), slot: slot.into(), secs: if secs.is_empty() { 0.0 } else { parse_number(&secs)? } }
+        }
         "render" => {
             // render 2d|3d            - the whole story
             // render <place> 2d|3d    - one place
@@ -1286,9 +1597,17 @@ impl Doc {
                 Line::Step(who, id, _) | Line::On(who, id, _, _) if !doc.characters.iter().any(|c| c.id == *who && c.goals.iter().any(|g| g.id == *id)) => Some(format!("goal '{}' of '{}', which is not", id, who)),
                 // ... and a quest's description, objectives and outcomes to a quest
                 Line::About(id, _) | Line::Objective(id, _) | Line::QuestOn(id, _, _) if !doc.quests.iter().any(|q| q.id == *id) => Some(format!("quest '{}', which is not", id)),
+                // ... and a use to a spot
+                Line::Use(place, id, _) if !doc.spots.iter().any(|sp| sp.place == *place && sp.id == *id) => Some(format!("spot '{} {}', which is not", place, id)),
                 _ => None,
             };
+            // a scene's cutscene line is the first thing in it
+            let misplaced = matches!(parsed, Line::Cutscene(_)) && !doc.scenes.last().map_or(false, |sc| sc.items.is_empty() && sc.cutscene.is_none() && !sc.label.is_empty());
+            if misplaced {
+                errors.push(format!("story line {}: a cutscene line goes straight under a scene's label, once", n + 1));
+            }
             let parsed = match orphan {
+                _ if misplaced => Line::Item(Item::Comment { text: format!("UNPARSED: {}", line) }),
                 Some(who) => {
                     errors.push(format!("story line {}: this is for {} declared above it", n + 1, who));
                     Line::Item(Item::Comment { text: format!("UNPARSED: {}", line) })
@@ -1378,6 +1697,19 @@ impl Doc {
                 }
                 Line::MapPlace(p) => doc.map.get_or_insert_with(MapDef::default).places.push(p),
                 Line::MapPath(a, b) => doc.map.get_or_insert_with(MapDef::default).paths.push([a, b]),
+                Line::Spot(sp) => doc.spots.push(sp),
+                // (to the latest spot of that name, as with goals)
+                Line::Use(place, id, u) => {
+                    if let Some(sp) = doc.spots.iter_mut().rev().find(|sp| sp.place == place && sp.id == id) {
+                        sp.uses.push(u);
+                    }
+                }
+                Line::Talk(t) => doc.talks.push(t),
+                Line::Cutscene(c) => {
+                    if let Some(scene) = doc.scenes.last_mut() {
+                        scene.cutscene = Some(c);
+                    }
+                }
                 Line::Render(None, mode) => doc.render = mode,
                 Line::Render(Some(place), mode) => {
                     doc.locales.insert(place, mode);
@@ -1544,6 +1876,39 @@ impl Doc {
             m.paths.iter_mut().flatten().for_each(id);
             m.paths.retain(|[a, b]| !a.is_empty() && !b.is_empty());
         }
+        // hotspots: boxes within the frame, kept to three places like the map's positions
+        let fraction = |v: &mut f32| *v = if v.is_finite() { (v.clamp(0.0, 1.0) * 1000.0).round() / 1000.0 } else { 0.0 };
+        for sp in &mut self.spots {
+            id(&mut sp.place);
+            id(&mut sp.id);
+            pipe_free(&mut sp.label);
+            [&mut sp.x, &mut sp.y, &mut sp.w, &mut sp.h].into_iter().for_each(fraction);
+            sp.show.iter_mut().for_each(tidy_cond);
+            pipe_free(&mut sp.look);
+            // (a comma would start another thing, and the take is one thing)
+            if let Some(t) = &mut sp.take {
+                t.thing = t.thing.trim().replace([',', ' '], "");
+            }
+            id(&mut sp.go);
+            for u in &mut sp.uses {
+                id(&mut u.thing);
+                u.when.iter_mut().for_each(tidy_cond);
+                pipe_free(&mut u.say);
+                u.effects.iter_mut().for_each(Action::tidy);
+                id(&mut u.goto);
+            }
+        }
+        for t in &mut self.talks {
+            id(&mut t.who);
+            id(&mut t.place);
+            id(&mut t.scene);
+            t.when.iter_mut().for_each(tidy_cond);
+        }
+        for scene in &mut self.scenes {
+            if let Some(c) = &mut scene.cutscene {
+                tidy_cond(&mut c.when);
+            }
+        }
         for t in &mut self.things {
             id(&mut t.id);
             id(&mut t.kind);
@@ -1660,7 +2025,29 @@ impl Doc {
                             objective.clear();
                         }
                     }
-                    Item::Travel {} => {}
+                    Item::Travel {} | Item::Return {} | Item::Letterbox { .. } => {}
+                    Item::Explore { place } => id(place),
+                    // (seconds and the like to three places, never less than none)
+                    Item::Camera { x, y, zoom, secs } => {
+                        *x = tidy_number(*x, 0.0, 1.0);
+                        *y = tidy_number(*y, 0.0, 1.0);
+                        *zoom = tidy_number(*zoom, 1.0, 20.0);
+                        *secs = tidy_number(*secs, 0.0, 600.0);
+                    }
+                    Item::Shake { secs, strength } => {
+                        *secs = tidy_number(*secs, 0.0, 600.0);
+                        *strength = tidy_number(*strength, 0.0, 200.0);
+                    }
+                    Item::Wait { secs } => *secs = tidy_number(*secs, 0.0, 600.0),
+                    Item::Fade { to, secs } => {
+                        id(to);
+                        *secs = tidy_number(*secs, 0.0, 600.0);
+                    }
+                    Item::Walk { who, slot, secs } => {
+                        id(who);
+                        id(slot);
+                        *secs = tidy_number(*secs, 0.0, 600.0);
+                    }
                     Item::Comment { text } => {
                         *text = comment_line(text);
                         if text.starts_with("@pos ") || text.starts_with("@chapter ") {
@@ -1675,6 +2062,8 @@ impl Doc {
     /// Write the document in the story text format.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
+        // how long a cutscene block takes, left out when it is at once
+        let seconds = |secs: f32| if secs == 0.0 { String::new() } else { format!(" | {}", secs) };
         let comment = |out: &mut String, text: &str| {
             out.push_str(if text.is_empty() { "#" } else { "# " });
             out.push_str(text);
@@ -1848,6 +2237,41 @@ impl Doc {
                 out.push_str(&format!("map_path {} {}\n", a, b));
             }
         }
+        if !self.spots.is_empty() || !self.talks.is_empty() {
+            out.push('\n');
+        }
+        for sp in &self.spots {
+            let mut parts = vec![format!("spot {} {}", sp.place, sp.id), sp.label.clone(), format!("{} {} {} {}", sp.x, sp.y, sp.w, sp.h)];
+            if !sp.look.is_empty() {
+                parts.push(format!("look {}", sp.look));
+            }
+            parts.extend(sp.take.iter().map(|t| format!("take {} {}", t.thing, t.n)));
+            parts.extend(sp.show.iter().map(|c| format!("show {}", cond_text(c))));
+            if !sp.go.is_empty() {
+                parts.push(format!("go {}", sp.go));
+            }
+            line(&mut out, parts);
+            for u in &sp.uses {
+                let mut parts = vec![format!("use {} {}", sp.place, sp.id), u.thing.clone()];
+                parts.extend(u.when.iter().map(|c| format!("when {}", cond_text(c))));
+                if !u.say.is_empty() {
+                    parts.push(format!("say {}", u.say));
+                }
+                if !u.goto.is_empty() {
+                    parts.push(format!("goto {}", u.goto));
+                }
+                parts.extend(u.effects.iter().map(action_text));
+                if u.consume {
+                    parts.push("consume".into());
+                }
+                line(&mut out, parts);
+            }
+        }
+        for t in &self.talks {
+            let mut parts = vec![format!("talk {}", t.who), t.place.clone(), t.scene.clone()];
+            parts.extend(t.when.iter().map(|c| format!("when {}", cond_text(c))));
+            line(&mut out, parts);
+        }
         if !self.vars.is_empty() {
             out.push('\n');
         }
@@ -1908,6 +2332,17 @@ impl Doc {
                 if let Some((x, y)) = scene.pos {
                     out.push_str(&format!("# @pos {} {}\n", x.round(), y.round()));
                 }
+                if let Some(c) = &scene.cutscene {
+                    let mut parts = vec![format!("cutscene {}", cond_text(&c.when))];
+                    if !c.once {
+                        parts.push("every".into());
+                    }
+                    if c.priority != 0 {
+                        parts.push(format!("priority {}", c.priority));
+                    }
+                    out.push_str(&parts.join(" | "));
+                    out.push('\n');
+                }
             }
             for item in &scene.items {
                 match item {
@@ -1938,6 +2373,14 @@ impl Doc {
                     }
                     Item::Quest { act, quest, objective } => out.push_str(&format!("{}\n", format!("quest {} {} {}", act, quest, objective).trim_end())),
                     Item::Travel {} => out.push_str("travel\n"),
+                    Item::Explore { place } => out.push_str(&format!("{}\n", format!("explore {}", place).trim_end())),
+                    Item::Return {} => out.push_str("return\n"),
+                    Item::Camera { x, y, zoom, secs } => out.push_str(&format!("camera {} {} {}{}\n", x, y, zoom, seconds(*secs))),
+                    Item::Shake { secs, strength } => out.push_str(&format!("shake {} | {}\n", secs, strength)),
+                    Item::Letterbox { on } => out.push_str(&format!("letterbox {}\n", if *on { "on" } else { "off" })),
+                    Item::Wait { secs } => out.push_str(&format!("wait {}\n", secs)),
+                    Item::Fade { to, secs } => out.push_str(&format!("fade {}{}\n", to, seconds(*secs))),
+                    Item::Walk { who, slot, secs } => out.push_str(&format!("walk {} {}{}\n", who, slot, seconds(*secs))),
                     Item::Comment { text } => comment(&mut out, text),
                 }
             }
@@ -1948,8 +2391,9 @@ impl Doc {
     /// Where a scene's flow can go next: (target label, falls-through?).
     fn exits(&self, i: usize) -> Vec<String> {
         let mut out = Vec::new();
-        let mut open = true; // can flow run off the end of this scene?
-        for item in &self.scenes[i].items {
+        // can flow run off the end of this scene? (a cutscene goes back to where it was instead)
+        let mut open = self.scenes[i].cutscene.is_none();
+        for (ii, item) in self.scenes[i].items.iter().enumerate() {
             match item {
                 Item::If { target, .. } => out.push(target.clone()),
                 Item::Goto { target } => {
@@ -1974,6 +2418,18 @@ impl Doc {
                         break;
                     }
                 }
+                Item::Explore { .. } => {
+                    let (targets, settled) = self.explore_exits(self.explore_place(i, ii).as_deref());
+                    out.extend(targets);
+                    if settled {
+                        open = false;
+                        break;
+                    }
+                }
+                Item::Return {} if self.scenes[i].cutscene.is_some() => {
+                    open = false;
+                    break;
+                }
                 _ => {}
             }
         }
@@ -1994,12 +2450,93 @@ impl Doc {
                     out.push(target.clone());
                     return out;
                 }
-                Item::Say { .. } | Item::Choice { .. } | Item::Card { .. } | Item::End { .. } | Item::Travel {} => return out,
+                Item::Say { .. } | Item::Choice { .. } | Item::Card { .. } | Item::End { .. } | Item::Travel {} | Item::Explore { .. } => return out,
+                // (a cutscene goes back to where it was, which was showing something)
+                Item::Return {} if self.scenes[i].cutscene.is_some() => return out,
                 _ => {}
             }
         }
-        out.push(self.scenes.get(i + 1).map(|s| s.label.clone()).unwrap_or_default());
+        if self.scenes[i].cutscene.is_none() {
+            out.push(self.scenes.get(i + 1).map(|s| s.label.clone()).unwrap_or_default());
+        }
         out
+    }
+
+    /// The place an Explore block (item `ii` of scene `si`) explores: the one
+    /// it names, else the last background set before it in its scene (none:
+    /// wherever the story was when it came there, which cannot be told here).
+    fn explore_place(&self, si: usize, ii: usize) -> Option<String> {
+        let items = &self.scenes[si].items;
+        match items.get(ii) {
+            Some(Item::Explore { place }) if !place.is_empty() => Some(place.clone()),
+            _ => items[..ii.min(items.len())].iter().rev().find_map(|it| if let Item::Bg { name } = it { Some(name.clone()) } else { None }),
+        }
+    }
+
+    /// Where exploring a place (none: anywhere) can lead: the scenes its
+    /// hotspots go to and the people there can be talked into, and whether
+    /// the story surely stops there (a spot that leads on is always there to
+    /// click; with nothing that leads on, the story would go straight on).
+    fn explore_exits(&self, place: Option<&str>) -> (Vec<String>, bool) {
+        let here = |p: &str| place.map_or(true, |at| at == p);
+        let mut targets = Vec::new();
+        let mut settled = false;
+        for sp in self.spots.iter().filter(|sp| here(&sp.place)) {
+            if !sp.go.is_empty() {
+                targets.push(sp.go.clone());
+                settled |= sp.show.is_none();
+            }
+            for u in sp.uses.iter().filter(|u| !u.goto.is_empty()) {
+                targets.push(u.goto.clone());
+                settled |= sp.show.is_none() && u.when.is_none() && u.thing.is_empty();
+            }
+        }
+        // (whether someone is there to talk to depends on the time and their goals)
+        targets.extend(self.talks.iter().filter(|t| t.place.is_empty() || here(&t.place)).map(|t| t.scene.clone()));
+        (targets, settled)
+    }
+
+    /// Whether an 'every' cutscene would play again and again: `Some(true)`
+    /// if what it does leaves its own condition holding, `Some(false)` if
+    /// nothing in it changes what the condition tests, `None` if it changes
+    /// it some other way (or leaves for good by a jump).
+    fn cutscene_loop(&self, scene: &Scene, when: &Cond) -> Option<bool> {
+        let holds = |v: i32| match when.op.as_str() {
+            "==" => v == when.val,
+            "!=" => v != when.val,
+            ">=" => v >= when.val,
+            "<=" => v <= when.val,
+            ">" => v > when.val,
+            _ => v < when.val,
+        };
+        // the last change it makes to what is tested: Some(stays true?), or None when that cannot be told
+        let mut last: Option<Option<bool>> = None;
+        let (who, thing) = when.var.split_once('.').unwrap_or(("", ""));
+        for item in &scene.items {
+            let change = match item {
+                // (where it may go, and what that changes, cannot be told from here)
+                Item::Goto { .. } | Item::If { .. } | Item::Choice { .. } | Item::Travel {} | Item::Explore { .. } => return None,
+                Item::Set { var, n } if *var == when.var => Some(holds(*n)),
+                Item::Add { var, n } if *var == when.var && *n != 0 => match when.op.as_str() {
+                    ">=" | ">" => Some(*n > 0),
+                    "<=" | "<" => Some(*n < 0),
+                    _ => None,
+                },
+                Item::Event { name, on } if when.var == format!("event.{}", name) => Some(holds(*on as i32)),
+                Item::Give { from, to, thing: t, .. } | Item::Copy { from, to, thing: t, .. } if t == thing && (from == who || to == who) => None,
+                Item::Grant { who: w, thing: t, .. } if t == thing && w == who => None,
+                Item::Trade { a, b, thing: t, thing2: t2, .. } if (t == thing || t2 == thing) && (a == who || b == who) => None,
+                Item::Quest { quest, .. } if when.var.starts_with(&format!("quest.{}", quest)) => None,
+                Item::Time { .. } | Item::Pass { .. } if matches!(when.var.as_str(), "clock" | "day") => None,
+                _ => continue,
+            };
+            last = Some(change);
+        }
+        match last {
+            None => Some(false),
+            Some(Some(true)) => Some(true),
+            Some(_) => None,
+        }
     }
 
     /// Where a Travel block can lead: every map place's scene, and whether
@@ -2178,6 +2715,7 @@ impl Doc {
             }
         }
         self.adventure_problems(&push, &vars, &labels, bgs);
+        self.spot_problems(&push, &vars, &labels, bgs);
         for c in self.characters.iter().filter(|c| !c.model.is_empty() && c.model != "figure" && !crate::places::model_file(&c.model)) {
             push("error", "", None, format!("{}'s 3D model '{}' should be 'figure' or a .glb/.gltf file name", c.id, c.model));
         }
@@ -2370,6 +2908,76 @@ impl Doc {
                             _ => {}
                         }
                     }
+                    Item::Explore { place } => {
+                        if !place.is_empty() && !bgs.contains(&place.as_str()) {
+                            err(format!("explores a place that does not exist: '{}'", place));
+                        } else if let Some(at) = self.explore_place(si, i) {
+                            let (targets, settled) = self.explore_exits(Some(&at));
+                            let clickable = self.spots.iter().any(|sp| sp.place == at) || self.talks.iter().any(|t| t.place.is_empty() || t.place == at);
+                            if !clickable {
+                                err(format!("there is nothing to click in '{}': give it hotspots in the hotspot editor", at));
+                            } else if targets.is_empty() {
+                                err(format!("nothing in '{}' leads on (a spot that goes somewhere, a use with a goto, or someone to talk to), so the player would be stuck there", at));
+                            } else if settled {
+                                ended = true;
+                            } else {
+                                push("warning", s, Some(i), format!("everything that leads on from '{}' has a condition or needs someone there: if none does, the story goes straight on past this", at));
+                            }
+                        }
+                    }
+                    Item::Return {} => {
+                        if scene.cutscene.is_some() {
+                            ended = true;
+                        } else if self.scenes.iter().all(|sc| sc.cutscene.is_none()) {
+                            push("warning", s, Some(i), "a return ends a cutscene, and the story has none: it does nothing".into());
+                        }
+                    }
+                    Item::Camera { x, y, zoom, secs } => {
+                        if !((0.0..=1.0).contains(x) && (0.0..=1.0).contains(y)) {
+                            err(format!("the camera's point must be from 0 to 1 across and down ({} {})", x, y));
+                        }
+                        if !(1.0..=20.0).contains(zoom) {
+                            err(format!("the camera's zoom must be from 1 (the whole picture) to 20, not {}", zoom));
+                        }
+                        if !(0.0..=600.0).contains(secs) {
+                            err("the camera's move must take from 0 to 600 seconds".into());
+                        }
+                    }
+                    Item::Shake { secs, strength } => {
+                        if !(*secs > 0.0 && *secs <= 600.0) {
+                            err("a shake needs to last a while (up to 600 seconds)".into());
+                        }
+                        if !(*strength > 0.0 && *strength <= 200.0) {
+                            err("a shake needs a strength, in pixels (up to 200)".into());
+                        }
+                    }
+                    Item::Wait { secs } => {
+                        if !(*secs > 0.0 && *secs <= 600.0) {
+                            err("a wait needs a number of seconds (up to 600)".into());
+                        }
+                    }
+                    Item::Fade { to, secs } => {
+                        if !FADES.contains(&to.as_str()) {
+                            err(format!("a fade is to black, white or in, not '{}'", to));
+                        }
+                        if !(0.0..=600.0).contains(secs) {
+                            err("a fade must take from 0 to 600 seconds".into());
+                        }
+                    }
+                    Item::Walk { who, slot, secs } => {
+                        match chars.get(who.as_str()) {
+                            None => err(format!("unknown character '{}'", who)),
+                            Some(c) if c.sprite.is_empty() => err(format!("'{}' has no portrait to walk across the stage", who)),
+                            _ => {}
+                        }
+                        if !SLOTS.contains(&slot.as_str()) {
+                            err(format!("unknown position '{}'", slot));
+                        }
+                        if !(0.0..=600.0).contains(secs) {
+                            err("a walk must take from 0 to 600 seconds".into());
+                        }
+                    }
+                    Item::Letterbox { .. } => {}
                     Item::Travel {} => match &self.map {
                         None => err("the story has no map to travel on: make one in the Map view".into()),
                         Some(m) if m.places.is_empty() => err("the map has no places to travel to".into()),
@@ -2389,7 +2997,18 @@ impl Doc {
                     }
                 }
             }
-            if !ended && si + 1 == self.scenes.len() {
+            if let Some(c) = &scene.cutscene {
+                if let Some(msg) = self.goal_cond_problem(&c.when, &vars, bgs) {
+                    push("error", s, None, format!("the cutscene's condition: {}", msg));
+                } else if !c.once {
+                    match self.cutscene_loop(scene, &c.when) {
+                        Some(true) => push("error", s, None, format!("the cutscene keeps its own condition ('{}') true, so with 'every' it would play again and again: make it change that, or play it once", c.when.var)),
+                        Some(false) => push("warning", s, None, format!("nothing in the cutscene changes what it tests ('{}'): with 'every', it plays again after every line while that holds", c.when.var)),
+                        None => {}
+                    }
+                }
+            }
+            if !ended && si + 1 == self.scenes.len() && scene.cutscene.is_none() {
                 push("warning", s, None, "the story runs off the end here; finish with an ending or a jump".into());
             }
         }
@@ -2422,6 +3041,8 @@ impl Doc {
         // scenes nothing leads to
         let mut reached = vec![false; self.scenes.len()];
         let mut stack: Vec<usize> = index.get("start").copied().into_iter().collect();
+        // (a cutscene plays by itself, when its condition holds)
+        stack.extend(self.scenes.iter().enumerate().filter(|(_, sc)| sc.cutscene.is_some()).map(|(i, _)| i));
         // (a map the player may open at any time leads to all its places' scenes)
         if let Some(m) = self.map.as_ref().filter(|m| m.roam.is_some()) {
             stack.extend(m.places.iter().filter_map(|p| index.get(p.scene.as_str()).copied()));
@@ -2471,6 +3092,28 @@ pub enum Cmd {
     Quest { act: String, quest: String, objective: String },
     /// The player picks a place on the map: the game shows `Vm::map_places` and calls `Vm::travel`.
     Travel,
+    /// The player explores this place (worked out already: never ""): the game
+    /// shows `Vm::spots_here` and `Vm::talkers_here`, and calls `Vm::click_spot`
+    /// or `Vm::talk_to` until one leads on.
+    Explore(String),
+    /// The end of a cutscene (carried out by the VM; never handed to the game).
+    Return,
+    /// Pan and zoom the background (see `Item::Camera`).
+    #[allow(dead_code)] // (the presentation blocks are passed by until the game draws them)
+    Camera { x: f32, y: f32, zoom: f32, secs: f32 },
+    #[allow(dead_code)]
+    Shake { secs: f32, strength: f32 },
+    #[allow(dead_code)]
+    Letterbox(bool),
+    /// A pause, in seconds.
+    #[allow(dead_code)]
+    Wait(f32),
+    /// To "black", "white" or "in".
+    #[allow(dead_code)]
+    Fade { to: String, secs: f32 },
+    /// Someone on stage crosses to another position.
+    #[allow(dead_code)]
+    Walk { who: String, slot: usize, secs: f32 },
 }
 
 pub struct Script {
@@ -2493,6 +3136,10 @@ pub struct Script {
     pub quests: Vec<QuestDef>,
     pub recipes: Vec<RecipeDef>,
     pub map: Option<MapDef>,
+    pub spots: Vec<SpotDef>,
+    pub talks: Vec<TalkDef>,
+    /// The scenes that play by themselves, and when, in the order the story lists them.
+    pub cutscenes: Vec<(String, CutsceneDef)>,
 }
 
 /// A 64-bit FNV-1a hash: a cheap, stable fingerprint for saves and read lines.
@@ -2549,6 +3196,15 @@ impl Doc {
             }
             Some(("crafted", id)) if !self.recipes.iter().any(|r| r.id == id) => Some(format!("'{}' counts a recipe that the story does not have", name)),
             Some(("visited", place)) if !bgs.contains(&place) => Some(format!("'{}' names a place that does not exist", name)),
+            Some(("spot", place)) => {
+                let id = name.rsplit_once('.').map_or("", |(_, id)| id);
+                (!self.spots.iter().any(|sp| sp.place == place && sp.id == id)).then(|| format!("'{}' names a spot that the story does not have", name))
+            }
+            Some(("seen", label)) => match self.scenes.iter().find(|sc| sc.label == label) {
+                None => Some(format!("'{}' counts the plays of a scene that does not exist", name)),
+                Some(sc) if sc.cutscene.is_none() => Some(format!("'{}' counts the plays of a cutscene, and '{}' is not one", name, label)),
+                _ => None,
+            },
             Some(("clock" | "day", _)) if self.clock.is_none() => Some(format!("'{}' is tested but the story keeps no clock", name)),
             Some(_) => None,
             None => Some(format!("unknown property '{}'", name)),
@@ -2849,6 +3505,127 @@ impl Doc {
         }
     }
 
+    /// What is wrong with the hotspots, what using things on them does, and who can be talked to.
+    fn spot_problems(&self, push: &dyn Fn(&'static str, &str, Option<usize>, String), vars: &HashSet<&str>, labels: &HashSet<&str>, bgs: &[&str]) {
+        let error = |msg: String| push("error", "", None, msg);
+        let warn = |msg: String| push("warning", "", None, msg);
+        let cond = |at: &str, c: &Cond| {
+            if let Some(msg) = self.goal_cond_problem(c, vars, bgs) {
+                error(format!("{}: {}", at, msg));
+            }
+        };
+        let scene = |at: &str, label: &str| {
+            if !labels.contains(label) {
+                error(format!("{} goes to '{}', which does not exist", at, label));
+            }
+        };
+        let item = |at: &str, id: &str| {
+            if !self.things.iter().any(|t| t.id == id) {
+                error(format!("{}: unknown attribute, item or information '{}'", at, id));
+            }
+        };
+        let player = Some(self.player.as_str()).filter(|p| !p.is_empty());
+        for (word, used) in [("spot", !self.spots.is_empty()), ("seen", self.scenes.iter().any(|sc| sc.cutscene.is_some()))] {
+            if used && self.characters.iter().any(|c| c.id == word) {
+                error(format!("a character cannot have the id '{}' here: '{}.x' means something else", word, word));
+            }
+        }
+        let mut ids = HashSet::new();
+        for sp in &self.spots {
+            let at = format!("spot '{} {}'", sp.place, sp.id);
+            if !bgs.contains(&sp.place.as_str()) {
+                error(format!("{} is in a place that does not exist: '{}'", at, sp.place));
+            }
+            if !valid_id(&sp.id) {
+                error(format!("a spot's id '{}' is not usable (letters, digits and _ only)", sp.id));
+            }
+            if !ids.insert((sp.place.as_str(), sp.id.as_str())) {
+                error(format!("'{}' has two spots called '{}'", sp.place, sp.id));
+            }
+            if sp.label.is_empty() {
+                warn(format!("{} has no label to show under the cursor", at));
+            }
+            let inside = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
+            if ![sp.x, sp.y, sp.w, sp.h].into_iter().all(inside) || sp.w <= 0.0 || sp.h <= 0.0 || sp.x + sp.w > 1.0001 || sp.y + sp.h > 1.0001 {
+                error(format!("{} must be a box with some width and height inside the picture (0 to 1 across and down): {} {} {} {}", at, sp.x, sp.y, sp.w, sp.h));
+            }
+            if let Some(c) = &sp.show {
+                cond(&format!("{}, when it is there", at), c);
+            }
+            if let Some(t) = &sp.take {
+                item(&at, &t.thing);
+                if t.n < 1 {
+                    error(format!("{}: what is taken needs an amount of at least 1", at));
+                }
+                if player.is_none() {
+                    error(format!("{} is taken into the inventory, and the story has no player character: choose one under Scenes > This story", at));
+                }
+            }
+            if !sp.go.is_empty() {
+                scene(&at, &sp.go);
+            }
+            if sp.look.is_empty() && sp.take.is_none() && sp.go.is_empty() && sp.uses.is_empty() {
+                warn(format!("{} does nothing when it is clicked: give it something to say, to take, somewhere to go or a use", at));
+            }
+            let mut always = HashSet::new();
+            for (i, u) in sp.uses.iter().enumerate() {
+                let here = format!("{}, use {}", at, i + 1);
+                if !u.thing.is_empty() {
+                    item(&here, &u.thing);
+                    if player.is_none() {
+                        error(format!("{} is of something from the inventory, and the story has no player character", here));
+                    }
+                } else if u.consume {
+                    warn(format!("{} uses nothing up: it is for clicking the spot with nothing in hand", here));
+                }
+                if let Some(c) = &u.when {
+                    cond(&here, c);
+                }
+                if !u.goto.is_empty() {
+                    scene(&here, &u.goto);
+                }
+                for (j, a) in u.effects.iter().enumerate() {
+                    for msg in self.action_problems(a, player, &SPOT_ACTIONS, vars, bgs) {
+                        error(format!("{}, effect {}: {}", here, j + 1, msg));
+                    }
+                }
+                if u.say.is_empty() && u.effects.is_empty() && u.goto.is_empty() && !u.consume {
+                    warn(format!("{} does nothing", here));
+                }
+                if !always.insert(u.thing.as_str()) {
+                    warn(format!("{} is never used: one before it, with no condition, is for the same {}", here, if u.thing.is_empty() { "click".to_string() } else { format!("'{}'", u.thing) }));
+                } else if u.when.is_some() {
+                    always.remove(u.thing.as_str());
+                }
+            }
+        }
+        for t in &self.talks {
+            let at = format!("talking to {}", t.who);
+            match self.characters.iter().find(|c| c.id == t.who) {
+                None => error(format!("{} names someone who is not a character", at)),
+                Some(c) if c.sprite.is_empty() => warn(format!("{}: they have no portrait to click", at)),
+                Some(c) if c.schedule.is_empty() && c.interrupts.is_empty() && c.goals.iter().all(|g| !g.steps.iter().any(|a| a.act == "go")) => {
+                    warn(format!("{}: they keep no schedule, so are never found anywhere to be talked to", at))
+                }
+                _ => {}
+            }
+            if t.who == self.player && !t.who.is_empty() {
+                error(format!("{}: that is the player character", at));
+            }
+            if !t.place.is_empty() && !bgs.contains(&t.place.as_str()) {
+                error(format!("{} names a place that does not exist: '{}'", at, t.place));
+            }
+            if t.scene.is_empty() {
+                error(format!("{} goes to no scene", at));
+            } else {
+                scene(&at, &t.scene);
+            }
+            if let Some(c) = &t.when {
+                cond(&at, c);
+            }
+        }
+    }
+
     /// Is this place shown as a 3D world to walk through?
     pub fn is_3d(&self, place: &str) -> bool {
         self.locales.get(place).map_or(self.render == "3d", |mode| mode == "3d")
@@ -2892,6 +3669,17 @@ impl Script {
                     Item::Choice { options } => Cmd::Choice(options),
                     Item::Quest { act, quest, objective } => Cmd::Quest { act, quest, objective },
                     Item::Travel {} => Cmd::Travel,
+                    Item::Explore { place } => Cmd::Explore(place),
+                    Item::Return {} => Cmd::Return,
+                    Item::Camera { x, y, zoom, secs } => Cmd::Camera { x, y, zoom, secs },
+                    Item::Shake { secs, strength } => Cmd::Shake { secs, strength },
+                    Item::Letterbox { on } => Cmd::Letterbox(on),
+                    Item::Wait { secs } => Cmd::Wait(secs),
+                    Item::Fade { to, secs } => Cmd::Fade { to, secs },
+                    Item::Walk { who, slot: s, secs } => match slot(&s) {
+                        Some(slot) => Cmd::Walk { who, slot, secs },
+                        None => continue,
+                    },
                     Item::Comment { .. } => continue,
                 });
             }
@@ -2918,6 +3706,9 @@ impl Script {
             quests: doc.quests.clone(),
             recipes: doc.recipes.clone(),
             map: doc.map.clone(),
+            spots: doc.spots.clone(),
+            talks: doc.talks.clone(),
+            cutscenes: doc.scenes.iter().filter_map(|sc| sc.cutscene.clone().map(|c| (sc.label.clone(), c))).collect(),
         }
     }
 
@@ -2985,10 +3776,15 @@ impl Script {
         if let Some(m) = &self.map {
             m.roam.iter().chain(m.places.iter().flat_map(|p| p.show.iter().chain(&p.open))).for_each(&mut tested);
         }
+        for sp in &self.spots {
+            sp.show.iter().chain(sp.uses.iter().filter_map(|u| u.when.as_ref())).for_each(&mut tested);
+        }
+        self.talks.iter().filter_map(|t| t.when.as_ref()).chain(self.cutscenes.iter().map(|(_, c)| &c.when)).for_each(&mut tested);
         names.extend(self.cmds.iter().filter_map(|c| if let Cmd::Event(name, _) = c { Some(name.clone()) } else { None }));
         // ... and those that goals and cheat codes start or end
         let actions = self.characters.iter().flat_map(|c| &c.goals).flat_map(|g| g.steps.iter().chain(&g.on_done).chain(&g.on_fail)).chain(self.cheats.iter().flat_map(|c| &c.effects));
         let actions = actions.chain(self.quests.iter().flat_map(|q| q.on_done.iter().chain(&q.on_fail))).chain(self.recipes.iter().flat_map(|r| &r.effects));
+        let actions = actions.chain(self.spots.iter().flat_map(|sp| &sp.uses).flat_map(|u| &u.effects));
         names.extend(actions.filter(|a| a.act == "event" && !a.var.is_empty()).map(|a| a.var.clone()));
         names
     }
@@ -3120,6 +3916,11 @@ pub struct Vm {
     /// When each of the player's quests under way with a deadline falls, on the running clock.
     /// (How the quests stand is kept with the properties, as `quest.<id>` and `quest.<id>.<objective>`.)
     pub quest_due: BTreeMap<String, i32>,
+    /// The cutscenes being played, innermost last: where each goes back to.
+    pub calls: Vec<Call>,
+    /// Cutscenes that have just ended: not due again until the story has shown a line
+    /// since, so that one whose condition still holds cannot play over and over at one spot.
+    quiet: BTreeSet<String>,
 }
 
 impl Vm {
@@ -3139,6 +3940,8 @@ impl Vm {
             goals_begun: false,
             news: Vec::new(),
             quest_due: BTreeMap::new(),
+            calls: Vec::new(),
+            quiet: BTreeSet::new(),
         }
     }
 
@@ -3895,13 +4698,211 @@ impl Vm {
         let n = self.var(&format!("visited.{}", place)).saturating_add(1);
         self.vars.insert(format!("visited.{}", place), n);
         self.place = place.to_string();
+        // (a journey from inside a cutscene leaves it for good, like a goto)
+        self.calls.clear();
         self.jump(s, scene);
         self.check_quests(s);
         Ok(())
     }
 
+    // ------------------------------------------------- exploring a place
+
+    /// The hotspots in a place that are there now (their condition holds,
+    /// and what could be taken from them has not been), in the story's order.
+    pub fn spots_here<'a>(&self, s: &'a Script, place: &str) -> Vec<&'a SpotDef> {
+        s.spots
+            .iter()
+            .filter(|sp| sp.place == place && sp.show.as_ref().map_or(true, |c| self.test(s, c)))
+            .filter(|sp| sp.take.is_none() || self.var(&format!("spot.{}.{}", sp.place, sp.id)) != 1)
+            .collect()
+    }
+
+    /// The use of a spot that applies to clicking it with this thing (or with
+    /// nothing): the first whose condition holds, of a thing the player has.
+    fn spot_use<'a>(&self, s: &Script, sp: &'a SpotDef, with: Option<&str>) -> Option<&'a SpotUse> {
+        let thing = with.unwrap_or("");
+        if !thing.is_empty() && self.has(s, &s.player, thing) < 1 {
+            return None;
+        }
+        sp.uses.iter().find(|u| u.thing == thing && u.when.as_ref().map_or(true, |c| self.test(s, c)))
+    }
+
+    /// Click a hotspot of a place, with an item of the player's in hand or
+    /// with nothing. With an item: the first use of it that applies is carried
+    /// out (or "Nothing happens."). With nothing: a use for clicking, if one
+    /// applies; else the spot is looked at, what it holds is taken into the
+    /// inventory (and the spot is gone), and its door is gone through. A goto
+    /// moves the story on at once (leaving a cutscene for good): the Explore is
+    /// over. What changed hands is left in `changes`.
+    pub fn click_spot(&mut self, s: &Script, place: &str, id: &str, with: Option<&str>) -> SpotOutcome {
+        let nothing = SpotOutcome { say: "Nothing happens.".into(), nothing: true, ..SpotOutcome::default() };
+        self.changes.clear();
+        let Some(sp) = self.spots_here(s, place).into_iter().find(|sp| sp.id == id) else { return nothing };
+        let with = with.filter(|t| !t.is_empty());
+        let mut out = SpotOutcome::default();
+        let goto = match self.spot_use(s, sp, with) {
+            Some(u) => {
+                out.say = u.say.clone();
+                for a in &u.effects {
+                    match a.act.as_str() {
+                        "note" => self.tell("", "", "note", &a.text),
+                        // (with nobody named, a grant goes to the player, who also makes what a craft makes)
+                        _ => {
+                            self.act(s, &s.player, "", a);
+                        }
+                    }
+                }
+                if let (true, Some(thing)) = (u.consume, with) {
+                    self.alter(s, &s.player, thing, -1);
+                }
+                u.goto.as_str()
+            }
+            None if with.is_some() => return nothing,
+            None => {
+                out.say = sp.look.clone();
+                if let Some(t) = sp.take.as_ref().filter(|_| s.character(&s.player).is_some()) {
+                    self.alter(s, &s.player, &t.thing, t.n.max(1));
+                    self.vars.insert(format!("spot.{}.{}", sp.place, sp.id), 1);
+                    out.took = Some(t.clone());
+                }
+                if out.say.is_empty() && out.took.is_none() && sp.go.is_empty() {
+                    return nothing;
+                }
+                sp.go.as_str()
+            }
+        };
+        if s.labels.contains_key(goto) {
+            out.goto = Some(goto.to_string());
+            self.calls.clear();
+            self.jump(s, goto);
+        }
+        let kept = std::mem::take(&mut self.changes);
+        self.check_quests(s);
+        self.changes = kept;
+        out
+    }
+
+    /// Who can be clicked to talk to in a place now, and the scene each leads
+    /// to: those there (not the player), with a talk for there whose condition holds.
+    pub fn talkers_here(&self, s: &Script, place: &str) -> Vec<(String, String)> {
+        s.characters
+            .iter()
+            .filter(|c| c.id != s.player && !place.is_empty() && self.where_is(s, &c.id) == Some(place))
+            .filter_map(|c| {
+                let t = s.talks.iter().find(|t| t.who == c.id && (t.place.is_empty() || t.place == place) && t.when.as_ref().map_or(true, |w| self.test(s, w)) && s.labels.contains_key(&t.scene))?;
+                Some((c.id.clone(), t.scene.clone()))
+            })
+            .collect()
+    }
+
+    /// Talk to someone found in a place: the story goes on from their talk's
+    /// scene (leaving a cutscene for good). The scene, or `None` if they cannot be talked to there now.
+    pub fn talk_to(&mut self, s: &Script, place: &str, who: &str) -> Option<String> {
+        let (_, scene) = self.talkers_here(s, place).into_iter().find(|(w, _)| w == who)?;
+        self.calls.clear();
+        self.jump(s, &scene);
+        Some(scene)
+    }
+
+    /// Explore a place as a headless run does: follow the first spot (in the
+    /// story's order) that leads on, clicked with nothing or with something
+    /// the player holds, else talk to the first person there who can be;
+    /// failing both, take what can be taken and try each use once, and look
+    /// again. The scene it led to, or `None` if nothing did (the story then
+    /// goes straight on past the Explore).
+    pub fn auto_explore(&mut self, s: &Script, place: &str) -> Option<String> {
+        let mut tried: HashSet<(String, String)> = HashSet::new();
+        for _ in 0..64 {
+            let spots = self.spots_here(s, place);
+            let lead = spots.iter().find_map(|sp| {
+                if self.spot_use(s, sp, None).map_or(!sp.go.is_empty(), |u| !u.goto.is_empty()) {
+                    return Some((sp.id.clone(), None));
+                }
+                sp.uses.iter().find(|u| !u.thing.is_empty() && !u.goto.is_empty() && self.spot_use(s, sp, Some(&u.thing)) == Some(u)).map(|u| (sp.id.clone(), Some(u.thing.clone())))
+            });
+            if let Some((id, with)) = lead {
+                return self.click_spot(s, place, &id, with.as_deref()).goto;
+            }
+            if let Some((who, _)) = self.talkers_here(s, place).into_iter().next() {
+                return self.talk_to(s, place, &who);
+            }
+            let untried = |sp: &SpotDef, thing: &str| !tried.contains(&(sp.id.clone(), thing.to_string()));
+            let next = spots.iter().find_map(|sp| {
+                if (sp.take.is_some() || self.spot_use(s, sp, None).is_some()) && untried(sp, "") {
+                    return Some((sp.id.clone(), String::new()));
+                }
+                sp.uses.iter().find(|u| !u.thing.is_empty() && untried(sp, &u.thing) && self.spot_use(s, sp, Some(&u.thing)) == Some(u)).map(|u| (sp.id.clone(), u.thing.clone()))
+            });
+            let (id, thing) = next?;
+            self.click_spot(s, place, &id, Some(thing.as_str()));
+            tried.insert((id, thing));
+        }
+        None
+    }
+
+    // ------------------------------------------------- cutscenes
+
+    /// The cutscene to play now, if any: of the scenes whose cutscene
+    /// condition holds, not playing already, not just ended, and (if they play
+    /// once) never played, the one of highest priority (the first listed, of equals).
+    pub fn due_cutscene(&self, s: &Script) -> Option<String> {
+        let mut best: Option<&(String, CutsceneDef)> = None;
+        for c in &s.cutscenes {
+            let (label, def) = c;
+            let playing = self.calls.iter().any(|k| k.label == *label) || self.quiet.contains(label);
+            if playing || (def.once && self.var(&format!("seen.{}", label)) > 0) || !self.test(s, &def.when) {
+                continue;
+            }
+            if best.map_or(true, |(_, b)| def.priority > b.priority) {
+                best = Some(c);
+            }
+        }
+        best.map(|(label, _)| label.clone())
+    }
+
+    /// Play a scene as a cutscene now: where the story is is remembered, and
+    /// it comes back there when the scene's own commands run out (it does not
+    /// fall through into the next scene) or at a `return`. `seen.<label>`
+    /// counts the plays. False if there is no such scene.
+    pub fn call_scene(&mut self, s: &Script, label: &str) -> bool {
+        if !s.labels.contains_key(label) {
+            return false;
+        }
+        self.calls.push(Call { label: label.to_string(), scene: label.to_string(), back: self.pc });
+        let n = self.var(&format!("seen.{}", label)).saturating_add(1);
+        self.vars.insert(format!("seen.{}", label), n);
+        self.jump(s, label);
+        true
+    }
+
+    /// Whether a cutscene is playing (its lines move on by themselves, and it can be skipped).
+    #[allow(dead_code)] // (for the game's cutscene presentation)
+    pub fn in_cutscene(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
+    /// Go on from an option the player chose. Inside a cutscene the option's
+    /// scene is played as part of it (it comes back when that runs out, or
+    /// at a `return`); anywhere else this is a plain jump.
+    pub fn choose(&mut self, s: &Script, target: &str) {
+        if let Some(call) = self.calls.last_mut() {
+            call.scene = target.to_string();
+        }
+        self.jump(s, target);
+    }
+
+    /// Go to a scene (the start of a run, a save's resume point). A cutscene
+    /// being played is left as it is: see `choose` and `call_scene`.
     pub fn jump(&mut self, s: &Script, label: &str) {
         self.pc = s.labels.get(label).copied().unwrap_or(s.cmds.len());
+    }
+
+    /// The innermost cutscene ends: back to where the story was.
+    fn end_call(&mut self) {
+        if let Some(call) = self.calls.pop() {
+            self.pc = call.back;
+            self.quiet.insert(call.label);
+        }
     }
 
     /// Run control flow and return the next command the presentation layer
@@ -3923,6 +4924,13 @@ impl Vm {
             self.check_quests(s);
         }
         for _ in 0..100_000 {
+            // a cutscene whose scene has run out goes back to where the story was
+            if let Some(call) = self.calls.last() {
+                if !s.scene_range(&call.scene).map_or(false, |r| r.contains(&self.pc)) {
+                    self.end_call();
+                    continue;
+                }
+            }
             let i = self.pc;
             let cmd = s.cmds.get(i)?.clone();
             self.pc += 1;
@@ -3955,14 +4963,34 @@ impl Vm {
                 }
                 Cmd::Say { .. } => {
                     self.spoke = true;
+                    // (a cutscene that has ended may play again once the story has moved on)
+                    if self.calls.is_empty() {
+                        self.quiet.clear();
+                    }
                     return Some((i, cmd));
                 }
+                // a jump from inside a cutscene leaves it for good
                 Cmd::If(c, l) => {
                     if self.test(s, c) {
+                        self.calls.clear();
                         self.jump(s, l);
                     }
                 }
-                Cmd::Goto(l) => self.jump(s, l),
+                Cmd::Goto(l) => {
+                    self.calls.clear();
+                    self.jump(s, l);
+                }
+                Cmd::Return => {
+                    if !self.calls.is_empty() {
+                        self.end_call();
+                    }
+                }
+                // exploring a place: the story is there now
+                Cmd::Explore(place) => {
+                    let place = if place.is_empty() { self.place.clone() } else { place.clone() };
+                    self.place = place.clone();
+                    return Some((i, Cmd::Explore(place)));
+                }
                 Cmd::Quest { act, quest, objective } => {
                     match act.as_str() {
                         "start" => self.start_quest(s, quest),
@@ -4003,6 +5031,10 @@ mod tests {
 
     fn explore(s: &Script, mut vm: Vm, endings: &mut BTreeSet<String>, paths: &mut usize) {
         for _ in 0..5000 {
+            // as the game does: a cutscene that has become due plays at a safe point
+            if let Some(label) = vm.due_cutscene(s) {
+                vm.call_scene(s, &label);
+            }
             match vm.next(s) {
                 None => panic!("script ran off the end without an ending"),
                 Some((_, Cmd::End(title, _))) => {
@@ -4013,7 +5045,7 @@ mod tests {
                 Some((_, Cmd::Choice(opts))) => {
                     for o in opts.iter().filter(|o| o.cond.as_ref().map_or(true, |c| vm.test(s, c))) {
                         let mut branch = vm.clone();
-                        branch.jump(s, &o.target);
+                        branch.choose(s, &o.target);
                         explore(s, branch, endings, paths);
                     }
                     return;
@@ -4023,6 +5055,10 @@ mod tests {
                     if let Some(spot) = vm.map_places(s).into_iter().find(|p| p.open) {
                         vm.travel(s, &spot.place).unwrap();
                     }
+                }
+                // ... and the first spot or person that leads on
+                Some((_, Cmd::Explore(place))) => {
+                    vm.auto_explore(s, &place);
                 }
                 _ => {}
             }
@@ -4926,7 +5962,7 @@ mod tests {
         assert_eq!((find.id.as_str(), find.title.as_str(), find.by, find.hidden), ("find", "Find the brass key", Some(18 * 60), false));
         assert_eq!(find.about, "Quince lost the brass key somewhere below stairs. Cook may know.");
         assert_eq!(find.when, Some(Cond { var: "event.heard".into(), op: "==".into(), val: 1 }));
-        assert_eq!(find.objectives[1], Objective { id: "get_key".into(), text: "Get the key from Cook".into(), done: Some(Cond { var: "p.key".into(), op: ">=".into(), val: 1 }), after: true, optional: false });
+        assert_eq!(find.objectives[1], Objective { id: "get_key".into(), text: "Find the key in the pantry".into(), done: Some(Cond { var: "p.key".into(), op: ">=".into(), val: 1 }), after: true, optional: false });
         assert!(find.objectives[2].optional);
         assert_eq!(find.on_done[1], Action { act: "note".into(), text: "Quince will be pleased.".into(), ..Action::default() });
         assert_eq!((doc.quests[1].hidden, doc.quests[1].objectives[1].done.is_none()), (true, true));
@@ -5351,10 +6387,14 @@ mod tests {
         let (mut endings, mut paths) = (BTreeSet::new(), 0);
         explore(&s, vm, &mut endings, &mut paths);
         assert_eq!(endings.into_iter().collect::<Vec<_>>(), ["Kept", "Thanks"]);
-        // one way through, with what was said about the quests and the pie
+        // one way through, with what was said about the quests and the pie, and what the cutscene showed
         let mut vm = Vm::new(&s);
-        let mut news = Vec::new();
-        loop {
+        let (mut news, mut shown) = (Vec::new(), Vec::new());
+        for _ in 0..1000 {
+            if let Some(label) = vm.due_cutscene(&s) {
+                shown.push(format!("cutscene {}", label));
+                vm.call_scene(&s, &label);
+            }
             let next = vm.next(&s);
             news.extend(vm.take_goal_news());
             match next {
@@ -5362,11 +6402,14 @@ mod tests {
                     let first = vm.map_places(&s).into_iter().find(|p| p.open).unwrap();
                     vm.travel(&s, &first.place).unwrap();
                 }
-                Some((_, Cmd::Choice(opts))) => vm.jump(&s, &opts[0].target),
+                Some((_, Cmd::Explore(place))) => shown.push(format!("explore {} -> {}", place, vm.auto_explore(&s, &place).unwrap_or_default())),
+                Some((_, Cmd::Choice(opts))) => vm.choose(&s, &opts[0].target),
                 Some((_, Cmd::End(title, _))) => {
                     assert_eq!(title, "Thanks");
                     break;
                 }
+                Some((_, cmd @ (Cmd::Camera { .. } | Cmd::Shake { .. } | Cmd::Letterbox(_) | Cmd::Wait(_) | Cmd::Fade { .. } | Cmd::Walk { .. }))) => shown.push(format!("{:?}", cmd)),
+                Some((_, Cmd::Say { text, .. })) if vm.in_cutscene() => shown.push(text),
                 Some(_) => {}
                 None => panic!("ran off the end"),
             }
@@ -5375,11 +6418,397 @@ mod tests {
             news.iter().map(|n| format!("{} {}", n.kind, n.goal)).collect::<Vec<_>>(),
             ["quest_taken ball", "quest_taken find", "taken bake", "crafted pie", "objective find", "objective find", "note find", "quest_done find", "note bake", "done bake", "objective ball", "objective ball", "quest_done ball"]
         );
+        assert_eq!(shown, [
+            "Walk { who: \"q\", slot: 0, secs: 1.0 }",
+            "explore pantry -> found_key",
+            "cutscene bell",
+            "Letterbox(true)",
+            "Camera { x: 0.5, y: 0.3, zoom: 1.5, secs: 2.0 }",
+            "Shake { secs: 0.6, strength: 5.0 }",
+            "Somewhere upstairs, a bell rings for the ball.",
+            "Wait(1.0)",
+            "Camera { x: 0.5, y: 0.5, zoom: 1.0, secs: 1.0 }",
+            "Letterbox(false)",
+            "Fade { to: \"black\", secs: 1.0 }",
+            "Fade { to: \"in\", secs: 1.0 }",
+        ]);
+        assert_eq!((vm.value(&s, "seen.bell"), vm.value(&s, "spot.pantry.shelf"), vm.has(&s, "p", "key")), (1, 0, 1));
         assert_eq!((vm.quest_status("find"), vm.quest_status("ball"), vm.var("trust"), vm.has(&s, "c", "pie")), (2, 2, 2, 1));
         assert_eq!((vm.value(&s, "visited.pantry"), vm.value(&s, "visited.ballroom"), vm.value(&s, "visited.study")), (1, 1, 0));
         // the disguise can be made in the study, and is counted
         vm.place = "study".into();
         vm.craft(&s, "p", "disguise").unwrap();
         assert_eq!((vm.has(&s, "p", "disguise"), vm.value(&s, "crafted.disguise")), (1, 1));
+    }
+
+
+    // ------------------------------------------- exploring places, and cutscenes
+
+    #[test]
+    fn spots_talks_and_cutscenes_round_trip_through_text_and_json() {
+        let src = "character p | P | #ffffff | p\ncharacter c | Cook | #ffb070 | c\nplayer p\nitem key | Key\nschedule c | 05:00 pantry\nclock 08:00 | 1\nvar heat | Heat\n\
+                   spot pantry kettle | The kettle | 0.4 0.3 0.1 0.12 | look It is still warm. | take key 2 | show heat >= 0 | go hall\n\
+                   use pantry kettle | key | when heat >= 1 | say The lid opens. | goto hall | add heat 1 | note Hot. | consume\n\
+                   use pantry kettle\n\
+                   spot pantry door |  | 0.8 0 0.2 1\n\
+                   talk c | pantry | hall | when heat >= 0\ntalk c |  | hall\n\
+                   *start\nbg pantry\nexplore\nexplore pantry\nend X\n\
+                   *hall\ncutscene heat >= 3 | every | priority 2\nletterbox on\ncamera 0.3 0.5 1.4 | 2\ncamera 0.5 0.5 1\nshake 0.5 | 6\nwait 1.5\nfade black | 1\nfade in\n\
+                   walk c right | 1.5\nwalk c left\nletterbox off\nreturn\n*calm\ncutscene event.calm == 1\nn: Calm.\n";
+        let (doc, errors) = Doc::parse(src);
+        assert!(errors.is_empty(), "{:?}", errors);
+        let k = &doc.spots[0];
+        assert_eq!((k.place.as_str(), k.id.as_str(), k.label.as_str(), k.x, k.y, k.w, k.h), ("pantry", "kettle", "The kettle", 0.4, 0.3, 0.1, 0.12));
+        assert_eq!((k.look.as_str(), k.take.clone(), k.go.as_str()), ("It is still warm.", Some(Amount { thing: "key".into(), n: 2 }), "hall"));
+        assert_eq!(k.uses[0], SpotUse {
+            thing: "key".into(),
+            when: Some(Cond { var: "heat".into(), op: ">=".into(), val: 1 }),
+            say: "The lid opens.".into(),
+            effects: vec![Action { act: "add".into(), var: "heat".into(), n: 1, ..Action::default() }, Action { act: "note".into(), text: "Hot.".into(), ..Action::default() }],
+            goto: "hall".into(),
+            consume: true,
+        });
+        assert_eq!(k.uses[1], SpotUse::default());
+        assert_eq!(doc.talks[1], TalkDef { who: "c".into(), place: String::new(), scene: "hall".into(), when: None });
+        assert_eq!(doc.scenes[0].items[1..3], [Item::Explore { place: String::new() }, Item::Explore { place: "pantry".into() }]);
+        assert_eq!(doc.scenes[1].cutscene, Some(CutsceneDef { when: Cond { var: "heat".into(), op: ">=".into(), val: 3 }, once: false, priority: 2 }));
+        assert_eq!(doc.scenes[2].cutscene, Some(CutsceneDef { when: Cond { var: "event.calm".into(), op: "==".into(), val: 1 }, once: true, priority: 0 }));
+        assert_eq!(doc.scenes[1].items[1..4], [Item::Camera { x: 0.3, y: 0.5, zoom: 1.4, secs: 2.0 }, Item::Camera { x: 0.5, y: 0.5, zoom: 1.0, secs: 0.0 }, Item::Shake { secs: 0.5, strength: 6.0 }]);
+        assert_eq!(doc.scenes[1].items[7], Item::Walk { who: "c".into(), slot: "right".into(), secs: 1.5 });
+        assert_eq!(doc.scenes[1].items.last(), Some(&Item::Return {}));
+        // through text and back, and through the editor's JSON
+        let (again, errors) = Doc::parse(&doc.to_text());
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert_eq!(again, doc);
+        assert_eq!(again.to_text(), doc.to_text());
+        doc.survives_text().unwrap();
+        let json = serde_json::to_string(&doc).unwrap();
+        for key in [r#""t":"explore","place":"""#, r#""t":"return""#, r#""t":"camera","x":0.3"#, r#""cutscene":{"when""#, r#""cutscene":null"#, r#""consume":true"#] {
+            assert!(json.contains(key), "{} in {}", key, json);
+        }
+        let mut back: Doc = serde_json::from_str(&json).unwrap();
+        back.sanitize();
+        assert_eq!(back, doc);
+        // a story without any of it still writes the fields
+        let plain = serde_json::to_string(&story()).unwrap();
+        assert!(plain.contains(r#""spots":[]"#) && plain.contains(r#""talks":[]"#), "{}", plain);
+        // a cutscene written with only a condition plays once
+        let old: CutsceneDef = serde_json::from_str(r#"{"when":{"var":"heat","op":">=","val":1}}"#).unwrap();
+        assert!(old.once && old.priority == 0);
+        // what the editor leaves behind is tidied into something the file can hold
+        let mut messy = doc.clone();
+        messy.spots[0].x = 1.7;
+        messy.spots[0].look = "two\nlines | here".into();
+        messy.spots[0].uses[0].say = "a | b".into();
+        messy.scenes[1].items[1] = Item::Camera { x: f32::NAN, y: 0.12345, zoom: 0.5, secs: -1.0 };
+        messy.sanitize();
+        assert_eq!((messy.spots[0].x, messy.spots[0].look.as_str(), messy.spots[0].uses[0].say.as_str()), (1.0, "two lines / here", "a / b"));
+        assert_eq!(messy.scenes[1].items[1], Item::Camera { x: 0.0, y: 0.123, zoom: 1.0, secs: 0.0 });
+        messy.survives_text().unwrap();
+    }
+
+    #[test]
+    fn explore_and_cutscene_lines_written_badly_are_reported() {
+        for (line, want) in [
+            ("spot pantry | K | 0.1 0.1 0.1 0.1", "spot needs"),
+            ("spot pantry k | K | 0.1 0.1 0.1", "spot needs"),
+            ("spot pantry k | K | 0.1 0.1 0.1 x", "bad position 'x'"),
+            ("spot pantry k | K | 0.1 0.1 0.1 0.1 | take key 1, coat 1", "one thing and an amount"),
+            ("spot pantry k | K | 0.1 0.1 0.1 0.1 | look A | look B", "a spot has one 'look' part"),
+            ("spot pantry k | K | 0.1 0.1 0.1 0.1 | smell A", "should start with look, take, show or go"),
+            ("use pantry nothing | key", "spot 'pantry nothing', which is not"),
+            ("talk c | pantry", "talk needs"),
+            ("camera 0.5 0.5", "camera needs"),
+            ("shake 0.5", "shake needs"),
+            ("fade grey | 1", "fade is to black, white or in"),
+            ("walk c | 1", "walk needs"),
+            ("wait soon", "bad number 'soon'"),
+        ] {
+            let (_, errors) = Doc::parse(&format!("character c | C\nitem key | Key\nspot pantry k | K | 0.1 0.1 0.1 0.1\n{}\n*start\nend X\n", line));
+            assert!(errors.iter().any(|e| e.contains(want)), "'{}': wanted '{}' in {:?}", line, want, errors);
+        }
+        // a use whose second part is not one item
+        let (_, errors) = Doc::parse("spot pantry k | K | 0.1 0.1 0.1 0.1\nuse pantry k | say Hello\n*start\nend X\n");
+        assert!(errors.iter().any(|e| e.contains("the second part of a use is the item")), "{:?}", errors);
+        // a cutscene line comes straight under its scene's label, once
+        for src in ["*start\nn: Hi.\ncutscene heat >= 1\nend X\n", "*start\ncutscene heat >= 1\ncutscene heat >= 2\nend X\n", "cutscene heat >= 1\n*start\nend X\n"] {
+            let (doc, errors) = Doc::parse(src);
+            assert!(errors.iter().any(|e| e.contains("a cutscene line goes straight under a scene's label")), "{}: {:?}", src, errors);
+            assert!(doc.scenes.iter().flat_map(|s| &s.items).chain(doc.header.iter().map(|_| &Item::Return {})).count() > 0);
+        }
+        let (doc, errors) = Doc::parse("*start\n# @chapter One\n# @pos 10 20\ncutscene heat >= 1 | priority -1\nend X\n");
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert_eq!((doc.scenes[0].chapter.as_str(), doc.scenes[0].pos, doc.scenes[0].cutscene.as_ref().map(|c| c.priority)), ("One", Some((10.0, 20.0)), Some(-1)));
+    }
+
+    #[test]
+    fn explore_and_cutscene_problems_are_found() {
+        let src = "character p | P | #ffffff | p\ncharacter spot | S\ncharacter seen | Z\ncharacter g | Ghost\nitem key | Key\nvar heat | Heat\n\
+                   spot pantry k | | 0.9 0.5 0.3 0.1 | take key 0 | go nowhere | show nope >= 1\nspot pantry k | K | 0.1 0.1 0.1 0.1\nspot attic a | A | 0.1 0.1 0.1 0.1 | look Dusty.\n\
+                   use pantry k | crown | goto gone | go pantry\nuse pantry k | | consume\nuse pantry k |\n\
+                   spot pantry bare | Bare | 0.5 0.5 0.1 0.1\ntalk nobody | attic | nowhere\ntalk g | pantry | start\ntalk p | pantry | start\n\
+                   *start\nbg pantry\nn: Look.\nexplore cellar_z\nexplore axis\nif seen.start == 1 goto start\nif spot.pantry.zz == 1 goto start\nexplore\nend X\n\
+                   *loop\ncutscene heat >= 1 | every\nadd heat 1\nn: Hotter.\n\
+                   *still\ncutscene event.x == 1 | every\nn: Again.\n\
+                   *fine\ncutscene heat == 2 | every\nset heat 0\nn: Cooled.\n\
+                   *shots\ncamera 1.5 0.5 0.5 | -1\nshake 0 | 0\nwait 0\nfade grey\nwalk g middle\nwalk nobody left\n";
+        let (mut doc, errors) = Doc::parse(src);
+        assert!(errors.iter().all(|e| e.contains("fade is to")), "{:?}", errors);
+        doc.scenes[4].items[3] = Item::Fade { to: "grey".into(), secs: 0.0 };
+        let found: Vec<String> = problems(&doc).into_iter().map(|p| p.msg).collect();
+        for want in [
+            "a character cannot have the id 'spot' here",
+            "a character cannot have the id 'seen' here",
+            "spot 'pantry k' must be a box with some width and height inside the picture",
+            "spot 'pantry k': what is taken needs an amount of at least 1",
+            "spot 'pantry k' is taken into the inventory, and the story has no player character",
+            "spot 'pantry k' goes to 'nowhere', which does not exist",
+            "spot 'pantry k', when it is there: unknown property 'nope'",
+            "spot 'pantry k' has no label",
+            "'pantry' has two spots called 'k'",
+            "spot 'attic a' is in a place that does not exist: 'attic'",
+            "use 1: unknown attribute, item or information 'crown'",
+            "use 1 is of something from the inventory, and the story has no player character",
+            "use 1 goes to 'gone', which does not exist",
+            "use 1, effect 1: 'go' cannot be done here",
+            "use 2 uses nothing up",
+            "use 3 does nothing",
+            "use 3 is never used: one before it, with no condition, is for the same click",
+            "spot 'pantry bare' does nothing when it is clicked",
+            "talking to nobody names someone who is not a character",
+            "talking to nobody names a place that does not exist: 'attic'",
+            "talking to nobody goes to 'nowhere', which does not exist",
+            "talking to g: they have no portrait to click",
+            "explores a place that does not exist: 'cellar_z'",
+            "there is nothing to click in 'axis'",
+            "'seen.start' counts the plays of a cutscene, and 'start' is not one",
+            "'spot.pantry.zz' names a spot that the story does not have",
+            "the cutscene keeps its own condition ('heat') true",
+            "nothing in the cutscene changes what it tests ('event.x')",
+            "the camera's point must be from 0 to 1",
+            "the camera's zoom must be from 1",
+            "the camera's move must take from 0 to 600 seconds",
+            "a shake needs to last a while",
+            "a shake needs a strength",
+            "a wait needs a number of seconds",
+            "a fade is to black, white or in, not 'grey'",
+            "unknown position 'middle'",
+            "'g' has no portrait to walk across the stage",
+            "unknown character 'nobody'",
+        ] {
+            assert!(found.iter().any(|f| f.contains(want)), "missing '{}' in {:#?}", want, found);
+        }
+        // a cutscene that cools down its own condition is fine, and plays by itself: it is reached, and does not run off the end
+        let p = problems(&doc);
+        assert!(!p.iter().any(|p| p.scene == "fine"), "{:#?}", p);
+        assert!(!p.iter().any(|p| p.scene == "still" && p.msg.contains("nothing leads")), "{:#?}", p);
+        // with the player, exploring a place whose ways on all have conditions may be passed straight by
+        let (doc, _) = Doc::parse("character p | P | #ffffff | p\nplayer p\nvar heat | Heat\nspot pantry d | Door | 0.1 0.1 0.1 0.1 | go start | show heat >= 1\n*start\nbg pantry\nexplore\nend X\n");
+        assert!(problems(&doc).iter().any(|p| p.level == "warning" && p.msg.contains("everything that leads on from 'pantry' has a condition")), "{:#?}", problems(&doc));
+        // ... and a place where nothing leads on at all is a dead end
+        let (doc, _) = Doc::parse("spot pantry d | Door | 0.1 0.1 0.1 0.1 | look Shut.\n*start\nexplore pantry\nend X\n");
+        assert!(problems(&doc).iter().any(|p| p.level == "error" && p.msg.contains("nothing in 'pantry' leads on")), "{:#?}", problems(&doc));
+        // a return with no cutscene in the story does nothing
+        let (doc, _) = Doc::parse("*start\nreturn\nend X\n");
+        assert!(problems(&doc).iter().any(|p| p.msg.contains("a return ends a cutscene, and the story has none")), "{:#?}", problems(&doc));
+        // scenes reached only from a hotspot or a talk are reached
+        let (doc, _) = Doc::parse("character p | P | #ffffff | p\ncharacter c | C | #ffffff | c\nschedule c | 05:00 pantry\nclock 08:00 | 0\nplayer p\nspot pantry d | Door | 0.1 0.1 0.1 0.1 | go far\ntalk c | pantry | chat\n*start\nexplore pantry\n*far\nend Y\n*chat\nend Z\n");
+        let p = problems(&doc);
+        assert!(p.iter().all(|p| p.level != "error" && !p.msg.contains("nothing leads")), "{:#?}", p);
+    }
+
+    /// The pantry to explore: a jar to take a key from, a chest the key
+    /// opens, a door out, and Cook to talk to.
+    fn pantry() -> (Doc, Script) {
+        manor(
+            "item gem | Gem\nvar opened | Opened\n\
+             spot pantry jar | The jar | 0.1 0.1 0.1 0.1 | look A jar. | take key 1\n\
+             spot pantry chest | The chest | 0.3 0.3 0.2 0.2 | look Locked.\n\
+             use pantry chest | key | when opened == 0 | say It opens. | set opened 1 | grant gem 1 | note Shiny. | consume\n\
+             use pantry chest | | when opened == 1 | say Empty now.\n\
+             spot pantry door | The door | 0.8 0 0.2 1 | go out | show opened == 1\n\
+             spot pantry rug | The rug | 0.5 0.8 0.3 0.1\n\
+             talk c | pantry | chat | when opened == 1\ntalk c | study | start",
+            "*look\nexplore pantry\nend Nowhere\n*out\nend Out\n*chat\nc: Well done.\nend Chat\n",
+        )
+    }
+
+    #[test]
+    fn clicking_hotspots_looks_takes_uses_and_leads_on() {
+        let (_, s) = pantry();
+        let mut vm = begun(&s);
+        let ids = |vm: &Vm| vm.spots_here(&s, "pantry").iter().map(|sp| sp.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&vm), ["jar", "chest", "rug"]);
+        assert!(vm.spots_here(&s, "study").is_empty());
+        // looking with nothing in hand; a spot with nothing to say; one not there
+        let looked = vm.click_spot(&s, "pantry", "chest", None);
+        assert_eq!(looked, SpotOutcome { say: "Locked.".into(), ..SpotOutcome::default() });
+        let nothing = SpotOutcome { say: "Nothing happens.".into(), nothing: true, ..SpotOutcome::default() };
+        assert_eq!(vm.click_spot(&s, "pantry", "rug", None), nothing);
+        assert_eq!(vm.click_spot(&s, "pantry", "door", None), nothing, "not there yet");
+        // something not held cannot be used
+        assert_eq!(vm.click_spot(&s, "pantry", "chest", Some("key")), nothing);
+        // taking: into the inventory, and the spot is gone
+        let took = vm.click_spot(&s, "pantry", "jar", None);
+        assert_eq!((took.say.as_str(), took.took.clone(), vm.has(&s, "p", "key"), vm.value(&s, "spot.pantry.jar")), ("A jar.", Some(Amount { thing: "key".into(), n: 1 }), 1, 1));
+        assert_eq!(vm.changes, [("p".to_string(), "key".to_string(), 1)]);
+        assert_eq!(ids(&vm), ["chest", "rug"]);
+        // using the key on the chest: its effects, and the key is used up
+        let used = vm.click_spot(&s, "pantry", "chest", Some("key"));
+        assert_eq!((used.say.as_str(), used.goto.clone(), used.nothing), ("It opens.", None, false));
+        assert_eq!((vm.var("opened"), vm.has(&s, "p", "gem"), vm.has(&s, "p", "key")), (1, 1, 0));
+        assert_eq!(vm.take_goal_news().iter().map(|n| (n.kind, n.text.clone())).collect::<Vec<_>>(), [("note", "Shiny.".to_string())]);
+        // clicking it now uses the click's own use; the door is there
+        assert_eq!(vm.click_spot(&s, "pantry", "chest", None).say, "Empty now.");
+        assert_eq!(ids(&vm), ["chest", "door", "rug"]);
+        // the door leads on: the story goes there at once
+        let out = vm.click_spot(&s, "pantry", "door", None);
+        assert_eq!(out.goto.as_deref(), Some("out"));
+        assert_eq!(s.label_at(vm.pc).map(|(l, _)| l), Some("out"));
+    }
+
+    #[test]
+    fn people_found_while_exploring_can_be_talked_to() {
+        let (_, s) = pantry();
+        let mut vm = begun(&s);
+        // Cook is in the pantry, but has nothing to say until the chest is opened
+        assert!(vm.talkers_here(&s, "pantry").is_empty());
+        assert_eq!(vm.talk_to(&s, "pantry", "c"), None);
+        vm.vars.insert("opened".into(), 1);
+        assert_eq!(vm.talkers_here(&s, "pantry"), [("c".to_string(), "chat".to_string())]);
+        // a talk for another place does not count where she is not
+        assert!(vm.talkers_here(&s, "study").is_empty());
+        assert_eq!(vm.talk_to(&s, "pantry", "c").as_deref(), Some("chat"));
+        assert!(matches!(vm.next(&s), Some((_, Cmd::Say { text, .. })) if text == "Well done."));
+    }
+
+    #[test]
+    fn a_headless_run_explores_until_something_leads_on() {
+        let (_, s) = pantry();
+        let mut vm = begun(&s);
+        vm.jump(&s, "look");
+        let Some((_, Cmd::Explore(place))) = vm.next(&s) else { panic!("an explore") };
+        assert_eq!((place.as_str(), vm.place.as_str()), ("pantry", "pantry"));
+        // nothing leads on at first: the key is taken, tried on the chest, and then the door is open
+        assert_eq!(vm.auto_explore(&s, "pantry").as_deref(), Some("out"));
+        assert_eq!((vm.var("opened"), vm.has(&s, "p", "gem")), (1, 1));
+        assert!(matches!(vm.next(&s), Some((_, Cmd::End(t, _))) if t == "Out"));
+        // a place with nothing at all: nowhere to go, and the story goes straight on
+        let mut vm = begun(&s);
+        assert_eq!(vm.auto_explore(&s, "study"), None);
+        // an explore with no place named explores where the story is
+        let (_, s) = manor("spot pantry d | D | 0.1 0.1 0.1 0.1 | go out", "*out\nend Out\n*here\nexplore\n");
+        let mut vm = begun(&s);
+        vm.place = "pantry".into();
+        vm.jump(&s, "here");
+        assert!(matches!(vm.next(&s), Some((_, Cmd::Explore(p))) if p == "pantry"));
+    }
+
+    /// A house with cutscenes: `alarm` plays once when the heat is up, `knock`
+    /// every time the knocker is on (and turns it off), `chat` has a choice.
+    fn staged() -> Script {
+        let (_, s) = manor(
+            "var heat | Heat",
+            "*alarm\ncutscene heat >= 1 | priority 1\nn: Alarm!\nset heat 5\n\
+             *knock\ncutscene event.knock == 1 | every | priority 3\nn: Knock knock.\nevent knock off\nreturn\nn: Never said.\n\
+             *chat\ncutscene heat >= 5 | priority 2\nn: Shall we?\nchoice\n- Yes => yes\n- No => no\n\
+             *yes\nn: Yes then.\n*no\nn: No then.\ngoto away\n*away\nend Away\n",
+        );
+        s
+    }
+
+    /// The lines a run shows from where it is until it stops at a choice or ending (at most `n`).
+    fn lines(s: &Script, vm: &mut Vm, n: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        while out.len() < n {
+            if let Some(label) = vm.due_cutscene(s) {
+                vm.call_scene(s, &label);
+            }
+            match vm.next(s) {
+                Some((_, Cmd::Say { text, .. })) => out.push(text),
+                Some((_, Cmd::Choice(_))) => {
+                    out.push("?".into());
+                    break;
+                }
+                Some((_, Cmd::End(t, _))) => {
+                    out.push(format!("end {}", t));
+                    break;
+                }
+                None => break,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn cutscenes_play_when_due_and_come_back() {
+        let s = staged();
+        assert_eq!(s.cutscenes.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["alarm", "knock", "chat"]);
+        let mut vm = begun(&s);
+        vm.jump(&s, "start");
+        assert_eq!(vm.due_cutscene(&s), None);
+        assert_eq!(lines(&s, &mut vm, 1), ["One."]);
+        // the heat rises: the alarm plays, and the story comes back to the next line (not on into 'knock')
+        vm.vars.insert("heat".into(), 1);
+        assert_eq!(vm.due_cutscene(&s).as_deref(), Some("alarm"));
+        assert_eq!(lines(&s, &mut vm, 1), ["Alarm!"]);
+        assert!(vm.in_cutscene());
+        assert_eq!(vm.calls[0], Call { label: "alarm".into(), scene: "alarm".into(), back: s.pc_of("start", 2).unwrap() });
+        // it runs out and the story comes back (not on into 'knock'); its own change brings 'chat' due after that line
+        assert_eq!(lines(&s, &mut vm, 1), ["Two."]);
+        assert!(!vm.in_cutscene());
+        assert_eq!(lines(&s, &mut vm, 3), ["Shall we?", "?"]);
+        assert_eq!(vm.calls.len(), 1);
+        // a choice inside a cutscene plays the option's scene as part of it, and comes back when that runs out
+        vm.choose(&s, "yes");
+        assert_eq!(lines(&s, &mut vm, 2), ["Yes then.", "Three."]);
+        assert!(!vm.in_cutscene());
+        assert_eq!((vm.value(&s, "seen.alarm"), vm.value(&s, "seen.chat")), (1, 1));
+        // played once: not again, though their conditions hold
+        assert_eq!(vm.due_cutscene(&s), None);
+        // 'every': each time the knocker goes on, highest priority first, ending at its return
+        vm.events.insert("knock".into());
+        vm.vars.insert("seen.alarm".into(), 0);
+        assert_eq!(vm.due_cutscene(&s).as_deref(), Some("knock"));
+        assert_eq!(lines(&s, &mut vm, 3), ["Knock knock.", "Alarm!", "end Done"], "after its return, the alarm (due again) plays, then the story");
+        vm.jump(&s, "start");
+        assert_eq!(lines(&s, &mut vm, 1), ["One."]);
+        vm.events.insert("knock".into());
+        assert_eq!(lines(&s, &mut vm, 2), ["Knock knock.", "Two."]);
+        assert_eq!(vm.value(&s, "seen.knock"), 2);
+    }
+
+    #[test]
+    fn a_jump_leaves_a_cutscene_for_good_and_an_ended_one_waits_for_a_line() {
+        let s = staged();
+        let mut vm = begun(&s);
+        vm.jump(&s, "start");
+        lines(&s, &mut vm, 1);
+        vm.call_scene(&s, "chat");
+        assert_eq!(lines(&s, &mut vm, 3), ["Shall we?", "?"]);
+        vm.choose(&s, "no");
+        assert_eq!(lines(&s, &mut vm, 3), ["No then.", "end Away"], "the goto left the cutscene");
+        assert!(vm.calls.is_empty());
+        // a cutscene whose condition still holds when it ends is not played again until a line has been shown
+        // (the checks call this one an error; the run copes all the same)
+        let (doc, _) = Doc::parse("var heat | Heat | 1\n*start\nbg pantry\nn: One.\nend X\n*hot\ncutscene heat >= 1 | every\nset heat 1\n");
+        assert!(problems(&doc).iter().any(|p| p.scene == "hot" && p.level == "error"));
+        let s = Script::compile(&doc);
+        let mut vm = begun(&s);
+        vm.jump(&s, "start");
+        assert_eq!(vm.due_cutscene(&s).as_deref(), Some("hot"));
+        vm.call_scene(&s, "hot");
+        assert!(matches!(vm.next(&s), Some((_, Cmd::Bg(_)))), "it ran out and came back");
+        assert_eq!(vm.due_cutscene(&s), None);
+        assert!(matches!(vm.next(&s), Some((_, Cmd::Say { .. }))));
+        assert_eq!(vm.due_cutscene(&s).as_deref(), Some("hot"));
+        // no such scene
+        assert!(!vm.call_scene(&s, "nowhere"));
+        // a return outside a cutscene does nothing
+        let (_, s) = manor("", "*r\nreturn\nn: After.\n");
+        let mut vm = begun(&s);
+        vm.jump(&s, "r");
+        assert!(matches!(vm.next(&s), Some((_, Cmd::Say { text, .. })) if text == "After."));
     }
 }

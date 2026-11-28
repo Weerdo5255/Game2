@@ -1,4 +1,4 @@
-# A small adventure: the player's quests, crafting and a map.
+# A small adventure: the player's quests, crafting, a map, a place to explore and a cutscene.
 
 title The Brass Key | an adventure below stairs
 
@@ -15,7 +15,7 @@ item disguise | Disguise | 0
 item flour | Flour | 0
 item pie | Pie | 0
 holds p | cloth 2 | needle 1 | thread 1
-holds c | flour 1 | key 1
+holds c | flour 1
 
 clock 08:00 | 2
 schedule q | 06:00 axis
@@ -28,7 +28,7 @@ step c bake | note Cook has a pie in the oven.
 quest find | Find the brass key | when event.heard == 1 | by 18:00
 about find | Quince lost the brass key somewhere below stairs. Cook may know.
 objective find search | Search the pantry | done visited.pantry >= 1
-objective find get_key | Get the key from Cook | done p.key >= 1 | after
+objective find get_key | Find the key in the pantry | done p.key >= 1 | after
 objective find dress | Sew a disguise for the ball | done crafted.disguise >= 1 | optional
 on quest find done | add trust 2 | note Quince will be pleased.
 on quest find fail | add trust -1
@@ -46,11 +46,19 @@ map_place study | The study | 0.75 0.45 | scene study_visit | minutes 5
 map_path pantry study
 map_path study ballroom
 
+spot pantry shelf | The shelf | 0.05 0.2 0.25 0.35 | look Jars of jam, and a reel of thread. | take thread 1
+spot pantry flour | The flour sack | 0.55 0.55 0.2 0.3 | look Flour, and something that glints in it.
+use pantry flour |  | when p.key == 0 | say You dig in the flour and find the brass key. | goto found_key | grant key 1
+use pantry flour | key | say It is already found.
+spot pantry door | The door to the hall | 0.85 0.1 0.14 0.8 | look The hall is beyond. | go leave_pantry
+talk c | pantry | cook_chat
+
 var trust | Trust | 0 | meter=5 good
 
 *start
 bg axis
 show q worried center
+walk q left | 1
 q: I have lost the brass key, and the ball is tonight.
 q: Cook may have seen it. Will you look?
 event heard
@@ -61,10 +69,30 @@ travel
 *pantry_visit
 bg pantry
 show c neutral center
-c: Looking for this? It was in the flour.
-give c p key 1
+c: Looking for something? Have a look round.
+explore
+
+*cook_chat
+c: The key? Try the flour sack.
+explore pantry
+
+*found_key
 n: The key is cold in your hand.
 travel
+
+*leave_pantry
+n: You leave the pantry for now.
+travel
+
+*bell
+cutscene p.key >= 1 | priority 1
+letterbox on
+camera 0.5 0.3 1.5 | 2
+shake 0.6 | 5
+n: Somewhere upstairs, a bell rings for the ball.
+wait 1
+camera 0.5 0.5 1 | 1
+letterbox off
 
 *study_visit
 bg study
@@ -76,6 +104,8 @@ bg ballroom
 n: The doors of the ballroom open to the brass key.
 quest meet ball dance
 n: You dance until the candles gutter.
+fade black | 1
+fade in | 1
 choice
 - [quest.find == 2] Give Quince back the key => thanks
 - Keep the key => keep
