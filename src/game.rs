@@ -5,7 +5,7 @@ use crate::art;
 use crate::audio::Audio;
 use crate::gfx::*;
 use crate::script::{fnv, parse_color, Cmd, Script, Vm, NARRATOR};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// Where saves went before each story had its own: still read if it is there.
@@ -54,6 +54,17 @@ pub struct Input {
     pub scroll: i32,
     /// The text box and HUD are hidden while this is set (the presenter decides: held or toggled).
     pub hide: bool,
+    /// Open (or close) the cheat console.
+    pub console: bool,
+    /// What was typed this frame, for the console (letters, digits, spaces and the like).
+    pub text: String,
+    /// Enter: run what is typed in the console.
+    pub submit: bool,
+    /// Backspace: rub out the last letter typed in the console.
+    pub erase: bool,
+    /// Open the Stats screen, and the Journal.
+    pub stats: bool,
+    pub journal: bool,
     /// Answers to "are you sure?".
     pub yes: bool,
     pub no: bool,
@@ -131,6 +142,124 @@ impl Settings {
     }
 }
 
+/// The file (in the save folder) of what every playthrough of the story has added up to.
+const STATS_FILE: &str = "stats.txt";
+
+/// What a playthrough added up to, or (with `runs` counted) all of them together.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Stats {
+    /// Seconds spent playing (not on the title screen).
+    pub secs: f64,
+    pub lines: u64,
+    pub words: u64,
+    pub choices: u64,
+    /// Scenes a line or a choice was shown in, by name.
+    pub scenes: BTreeSet<String>,
+    /// Endings reached, by title (for one run, the one it came to).
+    pub endings: BTreeSet<String>,
+    /// Characters' goals that came to an end, hidden ones too.
+    pub goals_done: u64,
+    pub goals_failed: u64,
+    /// News of goals and rumours that went into the player's journal.
+    pub journal: u64,
+    /// Cheat codes and console commands used.
+    pub cheats: u64,
+    /// One run: whether it was cheated at all.
+    pub cheated: bool,
+    /// Saves the player made (not the game's own auto-saves), and loads.
+    pub saves: u64,
+    pub loads: u64,
+    /// All runs: how many were begun, and how many of those were cheated.
+    pub runs: u64,
+    pub cheated_runs: u64,
+}
+
+impl Stats {
+    /// As `key=value` lines, each key after `prefix` (a save file keeps a run's under "stat.").
+    pub fn to_text(&self, prefix: &str) -> String {
+        let mut s = format!("{}time={:.1}\n", prefix, self.secs);
+        let counts = [
+            ("lines", self.lines),
+            ("words", self.words),
+            ("choices", self.choices),
+            ("goals_done", self.goals_done),
+            ("goals_failed", self.goals_failed),
+            ("journal", self.journal),
+            ("cheats", self.cheats),
+            ("cheated", self.cheated as u64),
+            ("saves", self.saves),
+            ("loads", self.loads),
+            ("runs", self.runs),
+            ("cheated_runs", self.cheated_runs),
+        ];
+        for (k, v) in counts.iter().filter(|(_, v)| *v > 0) {
+            s += &format!("{}{}={}\n", prefix, k, v);
+        }
+        for scene in &self.scenes {
+            s += &format!("{}scene={}\n", prefix, scene);
+        }
+        for ending in &self.endings {
+            s += &format!("{}ending={}\n", prefix, ending);
+        }
+        s
+    }
+
+    /// Read what `to_text` wrote; other keys (the rest of a save) are passed over.
+    pub fn from_pairs(pairs: &[(&str, &str)], prefix: &str) -> Stats {
+        let mut st = Stats::default();
+        for (k, v) in pairs {
+            let Some(k) = k.strip_prefix(prefix) else { continue };
+            let n = v.trim().parse::<u64>().unwrap_or(0);
+            match k {
+                "time" => st.secs = v.trim().parse::<f64>().ok().filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(0.0),
+                "lines" => st.lines = n,
+                "words" => st.words = n,
+                "choices" => st.choices = n,
+                "goals_done" => st.goals_done = n,
+                "goals_failed" => st.goals_failed = n,
+                "journal" => st.journal = n,
+                "cheats" => st.cheats = n,
+                "cheated" => st.cheated = n != 0,
+                "saves" => st.saves = n,
+                "loads" => st.loads = n,
+                "runs" => st.runs = n,
+                "cheated_runs" => st.cheated_runs = n,
+                "scene" => {
+                    st.scenes.insert(v.to_string());
+                }
+                "ending" => {
+                    st.endings.insert(v.to_string());
+                }
+                _ => {}
+            }
+        }
+        st
+    }
+}
+
+/// Time played, said briefly: "45s", "12m 05s", "3h 05m".
+fn played(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    match s {
+        0..=59 => format!("{}s", s),
+        60..=3599 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s / 60 % 60),
+    }
+}
+
+/// What the console's help says (each line fits the console panel).
+const CONSOLE_HELP: [&str; 5] = [
+    "help | set <property> <n> | add <property> <n>",
+    "give <who> <thing> <n> | time <HH:MM> | goto <scene>",
+    "goals (the journal, hidden goals too) | reveal (all in the ledger)",
+    "finish <who> <goal> | fail <who> <goal>",
+    "... or one of the story's cheat codes.",
+];
+/// How many of the console's replies stay on screen above the line being typed.
+const CONSOLE_KEPT: usize = 6;
+/// How many lines of the journal fit on its page.
+const JOURNAL_ROWS: usize = 20;
+
 /// The rows of the settings screen.
 const SETTING_ROWS: [&str; 9] = ["Text speed", "Auto-advance", "Auto delay", "Music volume", "Voice volume", "Sound", "Fullscreen", "Skip", "Back"];
 
@@ -151,6 +280,10 @@ enum Menu {
     Settings { sel: usize },
     /// The save or load screen, with a line about what each slot holds.
     Slots { sel: usize, saving: bool, info: Vec<Option<String>> },
+    /// This run's numbers beside every run's, and the endings found.
+    Stats,
+    /// What the player knows of the characters' goals, scrolled this many lines down.
+    Journal { scroll: usize },
 }
 
 /// What a save file holds, read but not yet put in place.
@@ -163,6 +296,11 @@ struct Loaded {
     dismissed: HashSet<String>,
     /// Said once the game is back: how the save was fitted to an edited story.
     note: Option<String>,
+    /// The run's numbers, rumours heard, and what the console revealed.
+    stats: Stats,
+    rumours: Vec<(String, String, String)>,
+    reveal_goals: bool,
+    reveal: bool,
 }
 
 struct Slot {
@@ -259,12 +397,31 @@ pub struct Game {
     auto_t: f32,
     /// A starting state applied to every fresh run.
     preset: Option<Preset>,
+    /// The cheat console is open, with this typed so far.
+    console: Option<String>,
+    /// What the console said back, oldest first (the last few are shown).
+    console_said: Vec<String>,
+    /// This playthrough's numbers (kept in its saves), and every playthrough's (kept in the save folder).
+    pub stats: Stats,
+    pub lifetime: Stats,
+    /// Rumours heard of the characters' goals, in order: (who, goal, what was heard).
+    /// A cheat code's note has no who or goal.
+    rumours: Vec<(String, String, String)>,
+    /// The console's "goals": the journal shows hidden goals too, for this run.
+    reveal_goals: bool,
+    /// The console's "reveal": the ledger shows hidden things and properties, for this run.
+    reveal: bool,
 }
 
 impl Game {
     /// Open or close the "who has what" panel.
     pub fn show_ledger(&mut self, open: bool) {
-        self.ledger = open && !self.script.things.is_empty();
+        self.ledger = open && self.ledger_has_rows();
+    }
+
+    /// The ledger has something to list: things, or (revealed) properties.
+    fn ledger_has_rows(&self) -> bool {
+        !self.script.things.is_empty() || (self.reveal && !self.script.vars.is_empty())
     }
 }
 
@@ -295,6 +452,14 @@ fn wrap(text: &str, cols: usize) -> Vec<String> {
     lines
 }
 
+/// Text cut to at most `cols` characters, with a "~" where it was cut.
+fn fit_text(text: &str, cols: usize) -> String {
+    if text.chars().count() <= cols {
+        return text.to_string();
+    }
+    text.chars().take(cols.saturating_sub(1)).collect::<String>() + "~"
+}
+
 /// Vertical layout of the choice menu: (top of box, [(y, height) per option]).
 fn choice_layout(opts: &[(Vec<String>, String)]) -> (i32, i32, Vec<(i32, i32)>) {
     let total: i32 = opts.iter().map(|o| o.0.len() as i32 * 24 + 22).sum::<i32>() + 24;
@@ -311,10 +476,10 @@ fn choice_layout(opts: &[(Vec<String>, String)]) -> (i32, i32, Vec<(i32, i32)>) 
     (top, total, rows)
 }
 
-const TITLE_ITEMS: [&str; 5] = ["New Game", "Continue", "Load", "Settings", "Quit"];
+const TITLE_ITEMS: [&str; 6] = ["New Game", "Continue", "Load", "Stats", "Settings", "Quit"];
 
 fn title_item_y(i: usize) -> i32 {
-    362 + i as i32 * 36
+    330 + i as i32 * 34
 }
 
 /// Rows of a centred menu panel: (top of panel, height, y of each row).
@@ -403,6 +568,13 @@ impl Game {
             skip_on: false,
             auto_t: 0.0,
             preset: None,
+            console: None,
+            console_said: Vec::new(),
+            stats: Stats::default(),
+            lifetime: Stats::default(),
+            rumours: Vec::new(),
+            reveal_goals: false,
+            reveal: false,
         }
     }
 
@@ -435,6 +607,7 @@ impl Game {
         self.read = std::fs::read_to_string(dir.join(READ_FILE))
             .map(|t| t.lines().filter_map(|l| u64::from_str_radix(l.trim(), 16).ok()).collect())
             .unwrap_or_default();
+        self.lifetime = std::fs::read_to_string(dir.join(STATS_FILE)).map(|t| Stats::from_pairs(&save_pairs(&t), "")).unwrap_or_default();
         self.save_dir = Some(dir);
         self.legacy_save = legacy;
         self.refresh_saves();
@@ -515,7 +688,7 @@ impl Game {
     /// Something over the game has the keys: a menu, the history, a question.
     #[cfg_attr(not(feature = "world3d"), allow(dead_code))]
     pub fn menu_open(&self) -> bool {
-        self.confirm || self.menu.is_some() || self.history.is_some()
+        self.confirm || self.menu.is_some() || self.history.is_some() || self.console.is_some()
     }
 
     fn slot_path(&self, slot: &str) -> Option<PathBuf> {
@@ -550,12 +723,20 @@ impl Game {
         let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(READ_FILE), lines.join("\n") + "\n"));
     }
 
+    /// Write what every playthrough has added up to (only where saves are kept:
+    /// a headless run keeps no stats, as it keeps no saves).
+    fn persist_stats(&self) {
+        let Some(dir) = &self.save_dir else { return };
+        let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(STATS_FILE), self.lifetime.to_text("")));
+    }
+
     /// The window is closing: keep what was played since the last save in the auto slot.
     pub fn on_close(&mut self) {
         if self.dirty && self.save_dir.is_some() {
             self.save_to("auto", true);
         }
         self.persist_read();
+        self.persist_stats();
         // settings changed on a screen that was still open are kept too
         self.store_settings();
     }
@@ -631,6 +812,13 @@ impl Game {
         self.backlog.clear();
         self.skip_on = false;
         self.vm = Vm::new(&self.script);
+        // a new playthrough: its own numbers, journal and cheats
+        self.stats = Stats::default();
+        self.lifetime.runs += 1;
+        self.rumours.clear();
+        self.reveal_goals = false;
+        self.reveal = false;
+        self.console = None;
         self.apply_preset();
         self.vm.jump(&self.script, label);
         self.run();
@@ -648,7 +836,9 @@ impl Game {
     fn to_title(&mut self) {
         self.reset_scene();
         self.persist_read();
+        self.persist_stats();
         self.refresh_saves();
+        self.console = None;
         self.backlog.clear();
         self.history = None;
         self.confirm = false;
@@ -732,6 +922,7 @@ impl Game {
         if let Mode::Choice { opts, .. } = &self.mode {
             let (lines, target) = opts[i.min(opts.len() - 1)].clone();
             self.remember(CHOSE, format!("chose: {}", lines.join(" ")));
+            self.count(|s| s.choices += 1);
             self.dirty = true;
             self.vm.jump(&self.script, &target);
             self.run();
@@ -739,12 +930,74 @@ impl Game {
     }
 
     /// Take what the story's time did to characters' goals from the VM.
+    /// Everything goes into the log; what the player may know goes into the
+    /// journal and is said in a toast; hidden goals stay quiet.
     fn collect_goal_news(&mut self) {
         let stamp = crate::script::time_text(self.vm.clock);
         for n in self.vm.take_goal_news() {
             let when = if self.script.clock.is_some() { format!("{} ", stamp) } else { String::new() };
-            self.goal_log.push(format!("{}{} {} {}", when, n.who, n.goal, n.kind));
+            // (a cheat code's note belongs to nobody's goal)
+            if n.who.is_empty() {
+                self.goal_log.push(format!("{}note {}", when, n.text));
+            } else {
+                self.goal_log.push(format!("{}{} {} {}", when, n.who, n.goal, n.kind));
+            }
+            match n.kind {
+                "done" => self.count(|s| s.goals_done += 1),
+                "failed" => self.count(|s| s.goals_failed += 1),
+                _ => {}
+            }
+            if n.kind == "note" {
+                // kept even for a hidden goal: the console's "goals" shows those too
+                self.rumours.push((n.who.clone(), n.goal.clone(), n.text.clone()));
+            }
+            let hidden = !n.who.is_empty() && self.script.goal(&n.who, &n.goal).map_or(true, |g| g.hidden);
+            if hidden {
+                continue;
+            }
+            self.count(|s| s.journal += 1);
+            let name = self.script.character(&n.who).map_or(String::new(), |c| c.name.clone());
+            let label = if n.text.is_empty() { n.goal.clone() } else { n.text.clone() };
+            let (text, col) = match n.kind {
+                "taken" => (format!("{} sets out: {}", name, label), rgb(170, 200, 255)),
+                "done" => (format!("{} succeeded: {}", name, label), rgb(150, 240, 160)),
+                "failed" => (format!("{} failed: {}", name, label), rgb(255, 170, 120)),
+                _ => (format!("Heard: {}", n.text), rgb(230, 220, 190)),
+            };
+            self.toasts.push((fit_text(&text, 68), col, 4.0));
         }
+    }
+
+    /// Say what changed hands (a gift, a trade, a cheat code), leaving out
+    /// what the player is not to see; all of it goes into the exchanges record.
+    fn tell_changes(&mut self, changes: &[(String, String, i32)]) {
+        for (who, thing, by) in changes {
+            self.exchanges.push(format!("{} {} {}{}", who, thing, if *by > 0 { "+" } else { "" }, by));
+            let Some(def) = self.script.things.iter().find(|t| t.id == *thing).filter(|t| !t.hidden) else { continue };
+            let name = self.script.character(who).map_or(who.to_string(), |c| c.name.clone());
+            let label = if def.label.is_empty() { &def.id } else { &def.label };
+            let text = match (def.kind == "info", *by > 0) {
+                (true, true) => format!("{} learns: {}", name, label),
+                (true, false) => format!("{} forgets: {}", name, label),
+                (false, _) => format!("{}: {} {}{}", name, label, if *by > 0 { "+" } else { "" }, by),
+            };
+            self.toasts.push((text, if *by > 0 { rgb(150, 240, 160) } else { rgb(255, 190, 120) }, 3.5));
+        }
+    }
+
+    /// The scene of the command at `pc` has been seen.
+    fn visited(&mut self, pc: usize) {
+        if let Some((label, _)) = self.script.label_at(pc) {
+            let label = label.to_string();
+            self.stats.scenes.insert(label.clone());
+            self.lifetime.scenes.insert(label);
+        }
+    }
+
+    /// Count something in this run's stats and in every run's.
+    fn count(&mut self, f: impl Fn(&mut Stats)) {
+        f(&mut self.stats);
+        f(&mut self.lifetime);
     }
 
     /// Execute script commands until something needs to be shown.
@@ -799,6 +1052,12 @@ impl Game {
                     self.sync_presence();
                     self.cur_pc = i;
                     self.lines_begun += 1;
+                    let words = text.split_whitespace().count() as u64;
+                    self.count(|s| {
+                        s.lines += 1;
+                        s.words += words;
+                    });
+                    self.visited(i);
                     self.audio.say(&who, &text);
                     // whether it was read before is decided now, before it counts as read
                     let print = line_print(&who, &text);
@@ -820,6 +1079,7 @@ impl Game {
                     }
                     self.sync_presence();
                     self.cur_pc = i;
+                    self.visited(i);
                     let opts = opts
                         .iter()
                         .filter(|o| o.cond.as_ref().map_or(true, |c| self.vm.test(&self.script, c)))
@@ -840,10 +1100,6 @@ impl Game {
                 cmd @ (Cmd::Give { .. } | Cmd::Copy { .. } | Cmd::Grant { .. } | Cmd::Trade { .. }) => {
                     // say what changed hands, leaving out what the player is not to see
                     let changes = std::mem::take(&mut self.vm.changes);
-                    let said = |g: &Game, who: &str, thing: &str| -> Option<(String, String)> {
-                        let def = g.script.things.iter().find(|t| t.id == thing).filter(|t| !t.hidden)?;
-                        Some((g.script.character(who).map_or(who.to_string(), |c| c.name.clone()), if def.label.is_empty() { def.id.clone() } else { def.label.clone() }))
-                    };
                     if !self.vm.done {
                         // (a refused trade in things kept from the player is kept from them too)
                         let open = |g: &Game, t: &str| g.script.things.iter().any(|d| d.id == t && !d.hidden);
@@ -855,17 +1111,7 @@ impl Game {
                             self.toasts.push((format!("{} and {}: no trade", names[0], names[1]), rgb(200, 200, 215), 3.0));
                         }
                     }
-                    for (who, thing, by) in &changes {
-                        self.exchanges.push(format!("{} {} {}{}", who, thing, if *by > 0 { "+" } else { "" }, by));
-                        let Some((name, label)) = said(self, who, thing) else { continue };
-                        let info = self.script.things.iter().any(|t| t.id == *thing && t.kind == "info");
-                        let text = match (info, *by > 0) {
-                            (true, true) => format!("{} learns: {}", name, label),
-                            (true, false) => format!("{} forgets: {}", name, label),
-                            (false, _) => format!("{}: {} {}{}", name, label, if *by > 0 { "+" } else { "" }, by),
-                        };
-                        self.toasts.push((text, if *by > 0 { rgb(150, 240, 160) } else { rgb(255, 190, 120) }, 3.5));
-                    }
+                    self.tell_changes(&changes);
                 }
                 Cmd::Card(title, sub) => {
                     self.reset_scene();
@@ -877,6 +1123,10 @@ impl Game {
                 }
                 Cmd::End(title, text) => {
                     self.toasts.clear();
+                    // this run came to this ending; every run has now found it
+                    self.stats.endings = BTreeSet::from([title.clone()]);
+                    self.lifetime.endings.insert(title.clone());
+                    self.persist_stats();
                     self.mode = Mode::Ending { title, lines: wrap(&text, COLS), t: 0.0 };
                     return;
                 }
@@ -933,6 +1183,18 @@ impl Game {
                 s += &format!("goal.{}.{}={}\n", c.id, g.id, self.vm.goal_state(&self.script, &c.id, &g.id).save_text());
             }
         }
+        // what was heard of them, and what the console showed for this run
+        for (who, goal, text) in &self.rumours {
+            s += &format!("rumour={}|{}|{}\n", who, goal, text.replace('\n', " "));
+        }
+        if self.reveal_goals {
+            s += "reveal_goals=1\n";
+        }
+        if self.reveal {
+            s += "reveal=1\n";
+        }
+        // this run's numbers, cheated or not, go where it goes
+        s += &self.stats.to_text("stat.");
         Some(s)
     }
 
@@ -945,18 +1207,24 @@ impl Game {
             }
             return;
         };
-        let Some(text) = self.save_text() else {
+        if self.save_text().is_none() {
             if !quiet {
                 self.note = Some(("Cannot save here".into(), 2.0));
             }
             return;
-        };
+        }
+        // (the player's own saves are counted, in the save itself too; the game's auto-saves are not)
+        if !quiet {
+            self.count(|s| s.saves += 1);
+        }
+        let text = self.save_text().unwrap_or_default();
         let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, text));
         match written {
             Ok(()) => {
                 self.dirty = false;
                 self.newest = Some(path);
                 self.persist_read();
+                self.persist_stats();
                 if !quiet {
                     let name = SAVE_SLOTS.iter().find(|(s, _)| *s == slot).map_or(slot, |(_, n)| n);
                     self.note = Some((format!("Saved ({})", name), 2.5));
@@ -1007,10 +1275,22 @@ impl Game {
     fn read_save(&self, text: &str) -> Result<Loaded, String> {
         let keys = save_pairs(text);
         let (pc, note) = self.resume_point(&keys)?;
-        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note };
+        let stats = Stats::from_pairs(&keys, "stat.");
+        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false };
         let vm = &mut l.vm;
         for (k, v) in keys {
-            if k == "bg" {
+            if k.starts_with("stat.") {
+                // (read above)
+            } else if k == "rumour" {
+                let mut parts = v.splitn(3, '|');
+                if let (Some(who), Some(goal), Some(text)) = (parts.next(), parts.next(), parts.next()) {
+                    l.rumours.push((who.to_string(), goal.to_string(), text.to_string()));
+                }
+            } else if k == "reveal_goals" {
+                l.reveal_goals = v == "1";
+            } else if k == "reveal" {
+                l.reveal = v == "1";
+            } else if k == "bg" {
                 l.bg = v.to_string();
             } else if k == "music" {
                 l.music = v.to_string();
@@ -1072,8 +1352,17 @@ impl Game {
         self.dismissed = l.dismissed;
         self.bg = l.bg;
         self.slots = l.slots;
+        self.rumours = l.rumours;
+        self.reveal_goals = l.reveal_goals;
+        self.reveal = l.reveal;
+        self.console = None;
         self.audio.play_music(&l.music);
+        // (the line it resumes at was counted when it was first read: it is not counted again)
+        let lifetime = self.lifetime.clone();
         self.run();
+        self.stats = l.stats;
+        self.lifetime = lifetime;
+        self.count(|s| s.loads += 1);
         self.dirty = false;
         let secs = if l.note.is_some() { 4.0 } else { 2.5 };
         self.note = Some((l.note.unwrap_or_else(|| "Game loaded".into()), secs));
@@ -1133,7 +1422,16 @@ impl Game {
             s.appear = (s.appear + dt * 4.0).min(1.0);
         }
         let title = matches!(self.mode, Mode::Title { .. });
+        if !title {
+            let secs = dt as f64;
+            self.count(|s| s.secs += secs);
+        }
 
+        // the console has every key while it is open
+        if self.console.is_some() {
+            self.update_console(inp);
+            return;
+        }
         if inp.fullscreen {
             self.settings.fullscreen = !self.settings.fullscreen;
             self.store_settings();
@@ -1156,8 +1454,25 @@ impl Game {
             return;
         }
 
-        if inp.ledger && !self.script.things.is_empty() {
+        if inp.ledger && self.ledger_has_rows() {
             self.ledger = !self.ledger;
+        }
+        if inp.console {
+            if title {
+                self.note = Some(("Start a story first, then open the console".into(), 2.0));
+            } else {
+                self.console = Some(String::new());
+                self.audio.stop_voice();
+            }
+            return;
+        }
+        if inp.stats {
+            self.menu = Some(Menu::Stats);
+            return;
+        }
+        if inp.journal && !title {
+            self.menu = Some(Menu::Journal { scroll: 0 });
+            return;
         }
         if inp.mute && self.audio.available() {
             self.settings.muted = !self.settings.muted;
@@ -1296,7 +1611,8 @@ impl Game {
                         0 => self.new_game(),
                         1 => self.load_newest(),
                         2 => self.open_slots(false),
-                        3 => self.menu = Some(Menu::Settings { sel: 0 }),
+                        3 => self.menu = Some(Menu::Stats),
+                        4 => self.menu = Some(Menu::Settings { sel: 0 }),
                         _ => self.quit = true,
                     }
                 }
@@ -1365,13 +1681,33 @@ impl Game {
         let rows = match &self.menu {
             Some(Menu::Settings { .. }) => SETTING_ROWS.len(),
             Some(Menu::Slots { .. }) => SAVE_SLOTS.len() + 1,
+            // pages to read: closed by their own key, Esc, Enter or a click
+            Some(Menu::Stats) => {
+                if inp.back || inp.stats || inp.advance || inp.click {
+                    self.menu = None;
+                }
+                return;
+            }
+            Some(Menu::Journal { .. }) => {
+                let most = self.journal_lines().len().saturating_sub(JOURNAL_ROWS);
+                if inp.back || inp.journal || inp.advance || inp.click {
+                    self.menu = None;
+                } else if let Some(Menu::Journal { scroll }) = &mut self.menu {
+                    if inp.up || inp.scroll > 0 {
+                        *scroll = scroll.saturating_sub(1);
+                    } else if inp.down || inp.scroll < 0 {
+                        *scroll = (*scroll + 1).min(most);
+                    }
+                }
+                return;
+            }
             None => return,
         };
         let hit = menu_hit(inp, rows);
         let (sel, saving) = match &mut self.menu {
             Some(Menu::Settings { sel }) => (sel, None),
             Some(Menu::Slots { sel, saving, .. }) => (sel, Some(*saving)),
-            None => return,
+            _ => return,
         };
         if inp.down {
             *sel = (*sel + 1) % rows;
@@ -1468,6 +1804,323 @@ impl Game {
         }
     }
 
+    /// The console: typing, rubbing out, Enter to run it, Esc (or its own key) to close.
+    fn update_console(&mut self, inp: &Input) {
+        let Some(line) = &mut self.console else { return };
+        if inp.back || inp.console {
+            self.console = None;
+            return;
+        }
+        if inp.erase {
+            line.pop();
+        }
+        // (the key that opens the console is not something to type)
+        for ch in inp.text.chars().filter(|c| (' '..='~').contains(c) && *c != '`') {
+            if line.chars().count() < 60 {
+                line.push(ch);
+            }
+        }
+        if !inp.submit {
+            return;
+        }
+        let typed = std::mem::take(line).trim().to_string();
+        if typed.is_empty() {
+            return;
+        }
+        let mut said = vec![format!("> {}", typed)];
+        said.extend(self.run_console(&typed));
+        self.console_said.extend(said);
+        let extra = self.console_said.len().saturating_sub(40);
+        self.console_said.drain(..extra);
+    }
+
+    /// Carry out what was typed in the console: a story's cheat code, else
+    /// one of the built-in commands. Returns what to say back.
+    pub fn run_console(&mut self, typed: &str) -> Vec<String> {
+        if let Some(label) = self.vm.apply_cheat(&self.script, typed) {
+            let changes = std::mem::take(&mut self.vm.changes);
+            self.tell_changes(&changes);
+            self.after_cheat();
+            self.toasts.push((fit_text(&format!("Cheat: {}", label), 68), GOLD, 4.0));
+            return vec![format!("Cheat: {}", label)];
+        }
+        let words: Vec<&str> = typed.split_whitespace().collect();
+        let cmd = words.first().map_or(String::new(), |w| w.to_lowercase());
+        let arg = |i: usize| words.get(i).copied().unwrap_or("");
+        let num = |i: usize| words.get(i).and_then(|w| w.parse::<i32>().ok());
+        let usage = |text: &str| Err(format!("Usage: {}", text));
+        let reply: Result<String, String> = match cmd.as_str() {
+            "help" => return CONSOLE_HELP.iter().map(|s| s.to_string()).collect(),
+            "set" | "add" => match (words.len(), num(2)) {
+                (3, Some(n)) => self.console_change(arg(1), n, cmd == "add"),
+                _ => usage(&format!("{} <property> <n>", cmd)),
+            },
+            "give" => match (words.len(), num(3)) {
+                (4, Some(n)) => self.console_give(arg(1), arg(2), n),
+                _ => usage("give <who> <thing> <n>"),
+            },
+            "time" => match (words.len(), crate::script::parse_time(arg(1))) {
+                _ if self.script.clock.is_none() => Err("The story keeps no clock".into()),
+                (2, Some(at)) => {
+                    self.vm.time_to(&self.script, at);
+                    Ok(format!("The time is now {}", crate::script::time_text(self.vm.clock)))
+                }
+                _ => usage("time <HH:MM>"),
+            },
+            "goto" => match words.len() {
+                2 if self.script.scenes.iter().any(|(l, _)| l == arg(1)) => {
+                    // the console closes and the story goes on from there, as it stands
+                    self.console = None;
+                    self.fade = None;
+                    self.vm.jump(&self.script, arg(1));
+                    self.run();
+                    Ok(format!("Gone to scene '{}'", arg(1)))
+                }
+                2 => Err(format!("The story has no scene called '{}'", arg(1))),
+                _ => usage("goto <scene>"),
+            },
+            "goals" if words.len() == 1 => {
+                self.reveal_goals = true;
+                self.console = None;
+                self.menu = Some(Menu::Journal { scroll: 0 });
+                Ok("The journal shows every goal, hidden ones too, for this run".into())
+            }
+            "finish" | "fail" => match words.len() {
+                3 if self.script.goal(arg(1), arg(2)).is_none() => Err(format!("{} has no goal called '{}'", arg(1), arg(2))),
+                3 if self.vm.finish_goal(&self.script, arg(1), arg(2), cmd == "finish") => {
+                    Ok(format!("{}'s goal '{}' {}", arg(1), arg(2), if cmd == "finish" { "succeeded" } else { "failed" }))
+                }
+                3 => Err(format!("{}'s goal '{}' has already ended", arg(1), arg(2))),
+                _ => usage(&format!("{} <who> <goal>", cmd)),
+            },
+            "reveal" if words.len() == 1 => {
+                self.reveal = true;
+                Ok("The ledger (I) shows hidden things and properties, for this run".into())
+            }
+            _ => Err(format!("Not a command or a code: '{}' (type help)", typed)),
+        };
+        match reply {
+            Ok(text) => {
+                self.after_cheat();
+                vec![text]
+            }
+            Err(text) => vec![text],
+        }
+    }
+
+    /// The console's set and add: a property, or an event (`event.alarm 1`).
+    fn console_change(&mut self, id: &str, n: i32, add: bool) -> Result<String, String> {
+        if self.script.var_def(id).is_some() {
+            let now = if add { self.vm.var(id).saturating_add(n) } else { n };
+            self.vm.vars.insert(id.to_string(), now);
+            return Ok(format!("{} is now {}", id, now));
+        }
+        let event = id.strip_prefix("event.").unwrap_or(id);
+        if self.script.event_names().contains(event) {
+            let on = if add { n > 0 || self.vm.events.contains(event) } else { n != 0 };
+            if on {
+                self.vm.events.insert(event.to_string());
+            } else {
+                self.vm.events.remove(event);
+            }
+            return Ok(format!("Event {} is {}", event, if on { "on" } else { "off" }));
+        }
+        Err(format!("The story has no property or event called '{}'", id))
+    }
+
+    /// The console's give: something for a character (taken away, for a negative number).
+    fn console_give(&mut self, who: &str, thing: &str, n: i32) -> Result<String, String> {
+        if self.script.character(who).is_none() {
+            return Err(format!("The story has no character called '{}'", who));
+        }
+        let Some(def) = self.script.things.iter().find(|t| t.id == thing) else {
+            return Err(format!("The story has no attribute, item or information called '{}'", thing));
+        };
+        let before = self.vm.has(&self.script, who, thing);
+        let after = def.fit(before.saturating_add(n));
+        self.vm.holdings.insert((who.to_string(), thing.to_string()), after);
+        if after != before {
+            self.tell_changes(&[(who.to_string(), thing.to_string(), after - before)]);
+        }
+        Ok(format!("{} has {} {}", who, after, thing))
+    }
+
+    /// After a cheat or a command: the run is a cheated one, and what it set going is shown.
+    fn after_cheat(&mut self) {
+        self.count(|s| s.cheats += 1);
+        if !std::mem::replace(&mut self.stats.cheated, true) {
+            self.lifetime.cheated_runs += 1;
+        }
+        self.dirty = true;
+        self.collect_goal_news();
+        // (a goto has already moved on, and its place may still be fading in)
+        if self.fade.is_none() && !self.bg.is_empty() {
+            self.sync_presence();
+        }
+    }
+
+    /// What the journal lists: (indent, text, colour) per line. Each character
+    /// with a goal the player knows of, its standing, and the rumours heard.
+    fn journal_lines(&self) -> Vec<(i32, String, u32)> {
+        let mut out = Vec::new();
+        let all = self.reveal_goals;
+        let rumour_col = rgb(230, 220, 190);
+        for c in &self.script.characters {
+            let mut mine = Vec::new();
+            for g in c.goals.iter().filter(|g| all || !g.hidden) {
+                let st = self.vm.goal_state(&self.script, &c.id, &g.id);
+                // (a goal not yet taken up is not known of, unless the console shows them all)
+                if !all && !st.taken && st.status == 0 {
+                    continue;
+                }
+                let (status, col) = match (st.status, st.taken) {
+                    (1, _) => ("succeeded", rgb(150, 240, 160)),
+                    (-1, _) => ("failed", rgb(255, 170, 120)),
+                    (_, true) => ("pursuing", WHITE),
+                    _ => ("not taken up", rgb(150, 156, 200)),
+                };
+                let label = if g.label.is_empty() { g.id.clone() } else { g.label.clone() };
+                let hidden = if g.hidden { " (hidden)" } else { "" };
+                for (i, l) in wrap(&format!("{}{} - {}", label, hidden, status), 60).into_iter().enumerate() {
+                    mine.push((if i == 0 { 24 } else { 40 }, l, col));
+                }
+                for (_, _, text) in self.rumours.iter().filter(|(w, gl, _)| *w == c.id && *gl == g.id) {
+                    for l in wrap(&format!("\"{}\"", text), 57) {
+                        mine.push((56, l, rumour_col));
+                    }
+                }
+            }
+            if !mine.is_empty() {
+                out.push((0, c.name.clone(), parse_color(&c.color).unwrap_or(WHITE)));
+                out.extend(mine);
+            }
+        }
+        // what a cheat code let slip belongs to nobody's goal
+        let heard: Vec<&String> = self.rumours.iter().filter(|(w, _, _)| w.is_empty()).map(|(_, _, t)| t).collect();
+        if !heard.is_empty() {
+            out.push((0, "Heard".into(), GOLD));
+            for text in heard {
+                for l in wrap(&format!("\"{}\"", text), 57) {
+                    out.push((56, l, rumour_col));
+                }
+            }
+        }
+        out
+    }
+
+    fn render_journal(&self, c: &mut Canvas, scroll: usize) {
+        c.clear(rgb(8, 8, 24));
+        c.text_c(W / 2, 18, if self.reveal_goals { "JOURNAL (EVERY GOAL)" } else { "JOURNAL" }, GOLD, 3);
+        c.rect(W / 2 - 300, 52, 600, 2, rgb(112, 128, 208));
+        c.text_c(W / 2, H - 30, "Up / Down / wheel: scroll   J / Esc: close", rgb(150, 160, 220), 2);
+        let lines = self.journal_lines();
+        if lines.is_empty() {
+            c.text_c(W / 2, 200, "Nothing yet.", WHITE, 2);
+            c.text_c(W / 2, 236, "What people set out to do, and what you hear of it,", rgb(200, 210, 255), 2);
+            c.text_c(W / 2, 260, "is kept here as you learn of it.", rgb(200, 210, 255), 2);
+            return;
+        }
+        let scroll = scroll.min(lines.len().saturating_sub(1));
+        for (i, (indent, text, col)) in lines.iter().skip(scroll).take(JOURNAL_ROWS).enumerate() {
+            c.text_sh(80 + indent, 72 + i as i32 * 26, text, *col, 2);
+        }
+        // more above or below is said, not hidden
+        if scroll > 0 {
+            c.text_sh(W - 120, 72, "more ^", rgb(150, 160, 220), 2);
+        }
+        if lines.len() > scroll + JOURNAL_ROWS {
+            c.text_sh(W - 120, 72 + (JOURNAL_ROWS as i32 - 1) * 26, "more v", rgb(150, 160, 220), 2);
+        }
+    }
+
+    /// Every ending the story has, by title, in the order the story gives them.
+    fn ending_titles(&self) -> Vec<String> {
+        let mut seen = Vec::new();
+        for cmd in &self.script.cmds {
+            if let Cmd::End(title, _) = cmd {
+                if !seen.contains(title) {
+                    seen.push(title.clone());
+                }
+            }
+        }
+        seen
+    }
+
+    fn render_stats(&self, c: &mut Canvas) {
+        c.clear(rgb(8, 8, 24));
+        c.text_c(W / 2, 18, "STATS", GOLD, 3);
+        c.rect(W / 2 - 300, 52, 600, 2, rgb(112, 128, 208));
+        c.text_c(W / 2, H - 30, "T / Esc / Enter: close", rgb(150, 160, 220), 2);
+        let (run, all) = (&self.stats, &self.lifetime);
+        let endings = self.ending_titles();
+        let scenes = self.script.scenes.len();
+        let found = endings.iter().filter(|e| all.endings.contains(*e)).count();
+        let yes_no = |b: bool| if b { "yes" } else { "no" }.to_string();
+        let rows: [(&str, String, String); 12] = [
+            ("Time played", played(run.secs), played(all.secs)),
+            ("Lines read", run.lines.to_string(), all.lines.to_string()),
+            ("Words read", run.words.to_string(), all.words.to_string()),
+            ("Choices made", run.choices.to_string(), all.choices.to_string()),
+            ("Scenes visited", format!("{} / {}", run.scenes.len(), scenes), format!("{} / {}", all.scenes.len(), scenes)),
+            ("Ending", run.endings.iter().next().map_or("none yet".to_string(), |e| fit_text(e, 22)), format!("{} / {}", found, endings.len())),
+            ("Goals succeeded", run.goals_done.to_string(), all.goals_done.to_string()),
+            ("Goals failed", run.goals_failed.to_string(), all.goals_failed.to_string()),
+            ("Journal entries", run.journal.to_string(), all.journal.to_string()),
+            ("Cheats used", run.cheats.to_string(), all.cheats.to_string()),
+            ("Cheated", yes_no(run.cheated), format!("{} of {} runs", all.cheated_runs, all.runs)),
+            ("Saves / loads", format!("{} / {}", run.saves, run.loads), format!("{} / {}", all.saves, all.loads)),
+        ];
+        let (label_x, run_x, all_x) = (96, 736, W - 96);
+        let right = |c: &mut Canvas, x: i32, y: i32, text: &str, col: u32| c.text_sh(x - text.chars().count() as i32 * 16, y, text, col, 2);
+        right(c, run_x, 70, "THIS RUN", GOLD);
+        right(c, all_x, 70, "ALL RUNS", GOLD);
+        for (i, (label, a, b)) in rows.iter().enumerate() {
+            let y = 100 + i as i32 * 24;
+            if i % 2 == 0 {
+                c.rect_blend(label_x - 16, y - 4, all_x - label_x + 32, 24, rgba(70, 92, 200, 40));
+            }
+            c.text_sh(label_x, y, label, rgb(200, 210, 255), 2);
+            right(c, run_x, y, a, WHITE);
+            right(c, all_x, y, b, WHITE);
+        }
+        // the endings: those found by name, the rest a mystery
+        let top = 100 + rows.len() as i32 * 24 + 14;
+        c.text_sh(label_x, top, &format!("ENDINGS FOUND: {} OF {}", found, endings.len()), GOLD, 2);
+        let per_col = ((H - 48 - (top + 30)) / 24).max(1) as usize;
+        let shown = per_col * 2;
+        for (i, e) in endings.iter().take(shown).enumerate() {
+            let more = endings.len() > shown && i == shown - 1;
+            let (text, col) = if more {
+                (format!("... and {} more", endings.len() - shown + 1), rgb(150, 160, 220))
+            } else if all.endings.contains(e) {
+                (fit_text(e, 26), if run.endings.contains(e) { GOLD } else { WHITE })
+            } else {
+                ("???".to_string(), rgb(110, 116, 160))
+            };
+            let (col_i, row) = (i / per_col, i % per_col);
+            c.text_sh(label_x + 16 + col_i as i32 * 480, top + 30 + row as i32 * 24, &format!("- {}", text), col, 2);
+        }
+        if endings.is_empty() {
+            c.text_sh(label_x + 16, top + 30, "This story has no endings yet.", rgb(150, 160, 220), 2);
+        }
+    }
+
+    /// The console: a line to type in at the bottom, what it said back above it.
+    fn render_console(&self, c: &mut Canvas, line: &str) {
+        let said: Vec<&String> = self.console_said.iter().rev().take(CONSOLE_KEPT).rev().collect();
+        let h = 64 + said.len() as i32 * 24;
+        let top = H - 12 - h;
+        c.rect_blend(16, top, W - 32, h, rgba(4, 4, 16, 245));
+        c.frame(16, top, W - 32, h, rgb(112, 128, 208));
+        c.text_sh(32, top + 10, "CONSOLE  (help: commands   Esc: close)", rgb(150, 160, 220), 2);
+        for (i, s) in said.iter().enumerate() {
+            let col = if s.starts_with("> ") { rgb(150, 160, 220) } else { WHITE };
+            c.text_sh(32, top + 36 + i as i32 * 24, &fit_text(s, 68), col, 2);
+        }
+        let cursor = if (self.time * 2.0) as i32 % 2 == 0 { "_" } else { " " };
+        c.text_sh(32, top + h - 28, &format!("> {}{}", line, cursor), GOLD, 2);
+    }
+
     /// Draw the current background (cached static painting plus overlay).
     fn draw_bg(&mut self, c: &mut Canvas, name: &str) {
         if name.is_empty() {
@@ -1507,7 +2160,7 @@ impl Game {
                 for (i, line) in wrap(&self.script.subtitle, 66).iter().take(2).enumerate() {
                     c.text_c(W / 2, y.max(196) + i as i32 * 22, line, rgb(200, 210, 255), 2);
                 }
-                c.panel(W / 2 - 170, 348, 340, 200);
+                c.panel(W / 2 - 170, 316, 340, 222);
                 for (i, item) in TITLE_ITEMS.iter().enumerate() {
                     let enabled = !(i == 1 || i == 2) || self.has_save();
                     let col = if !enabled {
@@ -1522,10 +2175,11 @@ impl Game {
                         c.text_sh(W / 2 - 150, title_item_y(i), ">", GOLD, 3);
                     }
                 }
-                c.rect_blend(0, 556, W, 92, rgba(8, 8, 28, 150));
-                c.text_c(W / 2, 564, "Enter / Space / Click: advance    Arrows: choose", rgb(200, 210, 255), 2);
-                c.text_c(W / 2, 592, "Ctrl: skip  K: skip on/off  A: auto  H: history  Tab: hide", rgb(200, 210, 255), 2);
-                c.text_c(W / 2, 620, "F5/F9: quick save/load (+Shift: slots)  O: settings  Esc: title", rgb(200, 210, 255), 2);
+                c.rect_blend(0, 544, W, H - 544, rgba(8, 8, 28, 150));
+                c.text_c(W / 2, 552, "Enter / Space / Click: advance    Arrows: choose", rgb(200, 210, 255), 2);
+                c.text_c(W / 2, 576, "Ctrl: skip  K: skip on/off  A: auto  H: history  Tab: hide", rgb(200, 210, 255), 2);
+                c.text_c(W / 2, 600, "F5/F9: quick save/load (+Shift: slots)  O: settings  Esc: title", rgb(200, 210, 255), 2);
+                c.text_c(W / 2, 624, "I: who has what  J: journal  T: stats  ` or F8: console", rgb(200, 210, 255), 2);
             }
             Mode::Card { title, sub, t } => {
                 c.clear(rgb(8, 8, 24));
@@ -1550,7 +2204,12 @@ impl Game {
         match &self.menu {
             Some(Menu::Settings { sel }) => self.render_settings(c, *sel),
             Some(Menu::Slots { sel, saving, info }) => self.render_slots(c, *sel, *saving, info),
+            Some(Menu::Stats) => self.render_stats(c),
+            Some(Menu::Journal { scroll }) => self.render_journal(c, *scroll),
             None => {}
+        }
+        if let Some(line) = &self.console {
+            self.render_console(c, line);
         }
         if self.confirm {
             c.fade(120);
@@ -1761,13 +2420,18 @@ impl Game {
 
     /// Who has what: every character with something the player may see.
     fn render_ledger(&self, c: &mut Canvas) {
-        let shown: Vec<&crate::script::ThingDef> = self.script.things.iter().filter(|t| !t.hidden).collect();
+        // (the console's "reveal" shows what is hidden too, marked with a star)
+        let shown: Vec<&crate::script::ThingDef> = self.script.things.iter().filter(|t| !t.hidden || self.reveal).collect();
         let mut rows: Vec<(String, u32, Vec<String>)> = Vec::new();
+        if self.reveal && !self.script.vars.is_empty() {
+            let props = self.script.vars.iter().map(|v| format!("{}{} {}", if v.label.is_empty() { &v.id } else { &v.label }, if v.hidden { "*" } else { "" }, self.vm.var(&v.id))).collect();
+            rows.push(("Properties".into(), GOLD, props));
+        }
         for ch in &self.script.characters {
             let mut has = Vec::new();
             for t in &shown {
                 let n = self.vm.has(&self.script, &ch.id, &t.id);
-                let label = if t.label.is_empty() { &t.id } else { &t.label };
+                let label = format!("{}{}", if t.label.is_empty() { &t.id } else { &t.label }, if t.hidden { "*" } else { "" });
                 match (t.kind.as_str(), n) {
                     ("attribute", _) => has.push(format!("{} {}", label, n)),
                     (_, 0) => {}
@@ -2289,6 +2953,239 @@ end Done | .
         assert_eq!(g.kind(), "choice");
     }
 
+    /// A story with goals (one hidden), a hidden property and thing, and a cheat code.
+    const CHEATS: &str = "title Cheats
+clock 07:00 | 1
+character q | Quince | #aac8e6 | q
+character p | Pip | #ffb070 | p
+var favor | Favor | 0
+var secret | Secret | 0 | hidden
+item key | Brass key | 0
+item map | Old map | 0 | hidden
+goal q find | Find the brass key
+step q find | note Quince was seen in the pantry.
+step q find | wait 30
+goal q plot | A secret plot | hidden
+step q plot | note Shh.
+step q plot | wait 500
+cheat ROSEBUD | All the keys | grant key 5 to p | add favor 3
+
+*start
+bg pantry
+n: One.
+n: Two.
+n: Three.
+end Done | Fine.
+
+*other
+n: Elsewhere.
+end Other | Away.
+";
+
+    /// Type a line into the open console and press Enter.
+    fn type_in(g: &mut Game, text: &str) {
+        press(g, Input { text: text.to_string(), submit: true, ..Input::default() });
+    }
+
+    #[test]
+    fn the_console_runs_codes_and_commands_and_marks_the_run_cheated() {
+        let dir = temp("console");
+        let mut g = game(CHEATS);
+        g.set_save_dir(dir.clone(), None);
+        // not on the title: there is nothing to cheat at yet
+        press(&mut g, Input { console: true, ..Input::default() });
+        assert!(g.console.is_none());
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("One."));
+        press(&mut g, Input { console: true, ..Input::default() });
+        assert!(g.console.is_some() && g.menu_open());
+        // while it is open, other keys are only letters: nothing else happens
+        press(&mut g, Input { text: "rose".into(), advance: true, skip_toggle: true, ..Input::default() });
+        assert_eq!((line(&g).as_deref(), g.skip_on, g.console.as_deref()), (Some("One."), false, Some("rose")));
+        press(&mut g, Input { text: "`buD".into(), erase: true, ..Input::default() });
+        assert_eq!(g.console.as_deref(), Some("rosbuD"));
+        press(&mut g, Input { erase: true, ..Input::default() });
+        press(&mut g, Input { erase: true, ..Input::default() });
+        press(&mut g, Input { erase: true, ..Input::default() });
+        // a story's code, in any case and with spaces
+        type_in(&mut g, "ebud");
+        assert_eq!(g.console_said.last().map(String::as_str), Some("Cheat: All the keys"));
+        assert_eq!((g.vm.has(&g.script, "p", "key"), g.var("favor")), (5, 3));
+        assert!(g.toasts.iter().any(|t| t.0 == "Cheat: All the keys") && g.toasts.iter().any(|t| t.0 == "Pip: Brass key +5"), "{:?}", g.toasts);
+        assert!(g.stats.cheated && g.stats.cheats == 1 && g.lifetime.cheated_runs == 1);
+        type_in(&mut g, "ROSE BUD");
+        assert_eq!((g.stats.cheats, g.lifetime.cheated_runs), (2, 1), "one cheated run, however many cheats");
+        // the built-in commands
+        type_in(&mut g, "help");
+        assert!(g.console_said.iter().any(|s| s.contains("give <who> <thing> <n>")));
+        type_in(&mut g, "set secret 7");
+        type_in(&mut g, "add favor -1");
+        type_in(&mut g, "give q map 2");
+        type_in(&mut g, "time 09:30");
+        assert_eq!((g.var("secret"), g.var("favor"), g.vm.has(&g.script, "q", "map"), g.vm.clock), (7, 5, 2, 9 * 60 + 30));
+        // Quince's goal (a 30 minute wait) has run its course in that time
+        assert_eq!(g.vm.goal_status(&g.script, "q", "find"), 1);
+        type_in(&mut g, "finish q plot");
+        assert_eq!(g.vm.goal_status(&g.script, "q", "plot"), 1);
+        type_in(&mut g, "fail q plot");
+        assert!(g.console_said.last().unwrap().contains("already ended"));
+        type_in(&mut g, "give z key 1");
+        assert!(g.console_said.last().unwrap().contains("no character"));
+        type_in(&mut g, "xyzzy");
+        assert!(g.console_said.last().unwrap().starts_with("Not a command or a code"));
+        type_in(&mut g, "set favor lots");
+        assert!(g.console_said.last().unwrap().starts_with("Usage: set"));
+        type_in(&mut g, "reveal");
+        assert!(g.reveal);
+        assert_eq!(g.stats.cheats, 8, "only what worked counts");
+        // closed with Esc, and the game has its keys back
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(g.console.is_none() && !g.menu_open() && g.kind() == "say");
+        // a cheated run says so in its save, and is one again when loaded
+        press(&mut g, Input { save: true, ..Input::default() });
+        let saved = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
+        assert!(saved.contains("stat.cheated=1") && saved.contains("reveal=1"), "{}", saved);
+        g.new_game();
+        settle(&mut g);
+        assert!(!g.stats.cheated && !g.reveal);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert!(g.stats.cheated && g.reveal && g.stats.cheats == 8);
+        // goto goes on from another scene, keeping everything as it stands; goals opens the journal
+        press(&mut g, Input { console: true, ..Input::default() });
+        type_in(&mut g, "goto nowhere");
+        assert!(g.console_said.last().unwrap().contains("no scene"));
+        type_in(&mut g, "goto other");
+        settle(&mut g);
+        assert_eq!((line(&g).as_deref(), g.var("secret"), g.console.is_none()), (Some("Elsewhere."), 7, true));
+        press(&mut g, Input { console: true, ..Input::default() });
+        type_in(&mut g, "goals");
+        assert!(g.reveal_goals && matches!(g.menu, Some(Menu::Journal { .. })));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stats_are_counted_kept_in_saves_and_added_up_over_every_run() {
+        let dir = temp("stats");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        advance(&mut g);
+        press(&mut g, Input { save: true, ..Input::default() });
+        advance(&mut g);
+        g.pick(0);
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(g.ending_title(), Some("Done"));
+        let s = g.stats.clone();
+        assert_eq!((s.lines, s.words, s.choices, s.saves, s.loads), (4, 10, 1, 1, 0));
+        assert_eq!(s.scenes.iter().cloned().collect::<Vec<_>>(), ["next", "start"]);
+        assert_eq!(s.endings.iter().cloned().collect::<Vec<_>>(), ["Done"]);
+        assert!(s.secs > 0.0 && !s.cheated);
+        assert_eq!((g.lifetime.runs, g.lifetime.lines), (1, 4));
+        // the save holds the run's numbers as they were then
+        let saved = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
+        assert!(saved.contains("stat.lines=2") && saved.contains("stat.saves=1") && saved.contains("stat.scene=start"), "{}", saved);
+        // ... and every run's are in the save folder once the ending is reached
+        let file = std::fs::read_to_string(dir.join(STATS_FILE)).unwrap();
+        assert!(file.contains("ending=Done") && file.contains("runs=1"), "{}", file);
+        // another run, another ending; then a load (counted) puts the saved run's numbers back
+        advance(&mut g);
+        assert_eq!(g.kind(), "title");
+        begun(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        g.pick(1);
+        settle(&mut g);
+        assert_eq!((g.ending_title(), g.lifetime.runs, g.lifetime.endings.len()), (Some("Stopped"), 2, 2));
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!((g.stats.lines, g.stats.saves, g.stats.loads, g.lifetime.loads), (2, 1, 1, 1));
+        drop(g);
+        // the next time the story is played, every run so far is remembered
+        let mut again = game(STORY);
+        again.set_save_dir(dir.clone(), None);
+        let all = &again.lifetime;
+        assert_eq!((all.runs, all.lines, all.choices, all.saves, all.loads), (2, 6, 2, 1, 1));
+        assert_eq!(all.endings.iter().cloned().collect::<Vec<_>>(), ["Done", "Stopped"]);
+        assert_eq!(Stats::from_pairs(&save_pairs(&all.to_text("x.")), "x."), *all);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_endings_list_names_those_found_and_hides_the_rest() {
+        let mut g = game(STORY);
+        assert_eq!(g.ending_titles(), ["Done", "Stopped"]);
+        assert_eq!((g.script.scenes.len(), played(59.0), played(65.0), played(3725.0)), (3, "59s".to_string(), "1m 05s".to_string(), "1h 02m".to_string()));
+        g.lifetime.endings.insert("Stopped".into());
+        // drawn: the found one by name, the other as ???; checked by drawing each alone over the same page
+        let mut c = Canvas::new(W, H);
+        g.menu = Some(Menu::Stats);
+        g.render(&mut c);
+        let with = c.px.clone();
+        g.lifetime.endings.clear();
+        g.render(&mut c);
+        assert_ne!(with, c.px, "a found ending is drawn differently from one not found");
+        // the title screen opens the Stats page, and T or Esc closes it
+        g.menu = None;
+        // (with no save, Continue and Load are passed over)
+        press(&mut g, Input { down: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Stats)));
+        press(&mut g, Input { stats: true, ..Input::default() });
+        assert!(g.menu.is_none());
+    }
+
+    #[test]
+    fn the_journal_is_fed_by_goal_news_and_keeps_hidden_goals_out() {
+        let dir = temp("journal");
+        let mut g = game(CHEATS);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        // the first look at the goals: taken up, and a rumour heard (the hidden goal says nothing)
+        assert!(g.toasts.iter().any(|t| t.0 == "Quince sets out: Find the brass key"), "{:?}", g.toasts);
+        assert!(g.toasts.iter().any(|t| t.0 == "Heard: Quince was seen in the pantry."));
+        assert!(!g.toasts.iter().any(|t| t.0.contains("Shh") || t.0.contains("secret")));
+        settle(&mut g);
+        let text = |g: &Game| g.journal_lines().into_iter().map(|(_, t, _)| t).collect::<Vec<_>>();
+        assert_eq!(text(&g), ["Quince", "Find the brass key - pursuing", "\"Quince was seen in the pantry.\""]);
+        assert_eq!((g.stats.journal, g.stats.goals_done), (2, 0));
+        // J opens it (and closes it)
+        press(&mut g, Input { journal: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Journal { .. })));
+        press(&mut g, Input { journal: true, ..Input::default() });
+        assert!(g.menu.is_none());
+        // time passes: the goal is done, said and counted
+        g.vm.pass_time(&g.script, 40);
+        g.collect_goal_news();
+        assert_eq!(text(&g)[1], "Find the brass key - succeeded");
+        assert!(g.toasts.iter().any(|t| t.0 == "Quince succeeded: Find the brass key"));
+        assert_eq!((g.stats.goals_done, g.stats.journal), (1, 3));
+        // the rumours are kept in the save
+        press(&mut g, Input { save: true, ..Input::default() });
+        g.new_game();
+        settle(&mut g);
+        g.rumours.clear();
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(text(&g).len(), 3);
+        // the console's goals shows the hidden one too, with what was heard of it
+        g.reveal_goals = true;
+        let all = text(&g);
+        assert!(all.contains(&"A secret plot (hidden) - pursuing".to_string()) && all.contains(&"\"Shh.\"".to_string()), "{:?}", all);
+        // cheat notes go in under "Heard"
+        let story = CHEATS.replace("cheat ROSEBUD | All the keys | grant key 5 to p | add favor 3", "cheat gossip | Gossip | note The cook keeps a second key.");
+        let mut g = game(&story);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(g.run_console("gossip"), ["Cheat: Gossip"]);
+        assert_eq!(text(&g)[3..], ["Heard".to_string(), "\"The cook keeps a second key.\"".to_string()]);
+        assert!(g.goal_log.iter().any(|l| l == "07:00 note The cook keeps a second key."), "{:?}", g.goal_log);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn every_screen_over_the_game_draws() {
         // BSAS_SHOTS=dir writes each one as a picture, to look at
@@ -2333,6 +3230,26 @@ end Done | .
         press(&mut g, Input { back: true, ..Input::default() });
         assert!(g.confirm);
         shoot(&mut g, "confirm");
+        // the console, the journal (every goal), the ledger with all revealed, and the stats
+        let mut g = game(CHEATS);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        press(&mut g, Input { console: true, ..Input::default() });
+        type_in(&mut g, "rosebud");
+        type_in(&mut g, "help");
+        press(&mut g, Input { text: "give q key 1".into(), ..Input::default() });
+        shoot(&mut g, "console");
+        type_in(&mut g, "");
+        type_in(&mut g, "reveal");
+        type_in(&mut g, "goals");
+        shoot(&mut g, "journal");
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { ledger: true, ..Input::default() });
+        shoot(&mut g, "ledger_revealed");
+        g.lifetime.endings.insert("Done".into());
+        press(&mut g, Input { stats: true, ..Input::default() });
+        shoot(&mut g, "stats");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -24,6 +24,7 @@ use std::collections::HashMap;
 #[cfg(feature = "vr")]
 use std::f32::consts::{PI, TAU};
 
+use bevy::input::keyboard::KeyboardInput;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::pbr::{DistanceFog, FogFalloff, NotShadowCaster};
 use bevy::prelude::*;
@@ -263,7 +264,7 @@ fn frame(
     mut images: ResMut<Assets<Image>>,
     mut ambient: ResMut<AmbientLight>,
     mut clear: ResMut<ClearColor>,
-    (keys, buttons, motion, time, headset, mut body, assets, wheel): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<Time>, Res<Headset>, ResMut<Body>, Res<AssetServer>, Res<AccumulatedMouseScroll>),
+    (keys, buttons, motion, time, headset, mut body, assets, wheel, mut typing): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<Time>, Res<Headset>, ResMut<Body>, Res<AssetServer>, Res<AccumulatedMouseScroll>, EventReader<KeyboardInput>),
     mut window: Single<&mut Window, With<PrimaryWindow>>,
     mut eye: Single<(&mut Transform, &mut DistanceFog, &mut Camera), (With<Eye>, Without<CastSlot>, Without<Overlay>, Without<FigureSlot>)>,
     mut cast: Query<(&CastSlot, &mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>), (Without<Eye>, Without<Overlay>, Without<FigureSlot>)>,
@@ -308,6 +309,13 @@ fn frame(
         history: pressed(&[KeyCode::KeyH]),
         scroll: if wheel.delta.y > 0.0 || pressed(&[KeyCode::PageUp]) { 1 } else if wheel.delta.y < 0.0 { -1 } else { 0 },
         hide: keys.pressed(KeyCode::Tab),
+        console: pressed(&[KeyCode::Backquote, KeyCode::F8]),
+        // (the letters typed this frame, as the keyboard layout makes them; only the console reads them)
+        text: typing.read().filter(|k| k.state.is_pressed()).filter_map(|k| k.text.as_ref()).flat_map(|t| t.chars()).filter(|c| !c.is_control()).collect(),
+        submit: pressed(&[KeyCode::Enter, KeyCode::NumpadEnter]),
+        erase: pressed(&[KeyCode::Backspace]),
+        stats: pressed(&[KeyCode::KeyT]),
+        journal: pressed(&[KeyCode::KeyJ]),
         yes: pressed(&[KeyCode::KeyY]),
         no: pressed(&[KeyCode::KeyN]),
         back: pressed(&[KeyCode::Escape]),

@@ -85,4 +85,13 @@ const auto = fs.existsSync(path.join(saves, 'auto.sav')) ? fs.readFileSync(path.
 assert(auto.includes('story=Starting Points') && auto.includes('label=start'), 'with --save-dir the chapter card and the choice are auto-saved, by scene');
 assert(fs.existsSync(path.join(saves, 'read.txt')), 'and the lines read are remembered for skipping');
 
+// stats: none for a headless run (as with saves); with --save-dir, every run is added up
+assert(!fs.existsSync(path.join(tmp, 'saves', 'stats.txt')), 'a headless run keeps no stats of its own');
+const stats = fs.existsSync(path.join(saves, 'stats.txt')) ? fs.readFileSync(path.join(saves, 'stats.txt'), 'utf8') : '';
+assert(stats.includes('runs=1') && stats.includes('lines=1') && stats.includes('choices=1') && stats.includes('ending=Calm'), 'with --save-dir the stats of every run are kept: ' + JSON.stringify(stats));
+spawnSync(exe, ['--procedural', '--story', story, '--autoplay', '0', '--save-dir', saves, '--set', 'heat=3'], { encoding: 'utf8' });
+const stats2 = fs.existsSync(path.join(saves, 'stats.txt')) ? fs.readFileSync(path.join(saves, 'stats.txt'), 'utf8') : '';
+assert(stats2.includes('runs=2') && stats2.includes('ending=Calm') && stats2.includes('ending=Hot'), 'and the next run adds to them, endings and all');
+assert(fs.readFileSync(path.join(saves, 'auto.sav'), 'utf8').includes('stat.time='), "and a save holds its run's own numbers");
+
 fs.rmSync(tmp, { recursive: true, force: true });

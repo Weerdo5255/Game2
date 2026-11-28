@@ -390,6 +390,17 @@ fn letterbox(ww: usize, wh: usize) -> (f32, f32, f32) {
     (s, (ww as f32 - fw * s) / 2.0, (wh as f32 - fh * s) / 2.0)
 }
 
+/// Letters typed into the window, collected for the console between frames.
+struct Typed(std::rc::Rc<std::cell::RefCell<String>>);
+
+impl minifb::InputCallback for Typed {
+    fn add_char(&mut self, ch: u32) {
+        if let Some(ch) = char::from_u32(ch).filter(|c| !c.is_control()) {
+            self.0.borrow_mut().push(ch);
+        }
+    }
+}
+
 /// Scale the frame into a window-sized buffer, keeping its aspect ratio.
 /// (Done here rather than by minifb, whose aspect-preserving mode crashes.)
 fn present(canvas: &Canvas, out: &mut Vec<u32>, ww: usize, wh: usize) {
@@ -417,6 +428,8 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
     let (fw, fh) = (W as usize, H as usize);
     let mut fullscreen = game.settings.fullscreen;
     let mut window = open_window(size, fullscreen)?;
+    let typed = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    window.set_input_callback(Box::new(Typed(typed.clone())));
     let mut scaled = Vec::new();
     let mut canvas = Canvas::new(W, H);
     let mut last = Instant::now();
@@ -469,6 +482,13 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             // Page Up opens the history and goes back through it, as the wheel does
             scroll: if wheel > 0.0 || pressed(&[Key::PageUp]) { 1 } else if wheel < 0.0 { -1 } else { 0 },
             hide: window.is_key_down(Key::Tab) || hidden,
+            console: pressed(&[Key::Backquote, Key::F8]),
+            // (whatever was typed since the last frame; only the console reads it)
+            text: std::mem::take(&mut *typed.borrow_mut()),
+            submit: pressed(&[Key::Enter, Key::NumPadEnter]),
+            erase: window.is_key_pressed(Key::Backspace, KeyRepeat::Yes),
+            stats: pressed(&[Key::T]),
+            journal: pressed(&[Key::J]),
             yes: pressed(&[Key::Y]),
             no: pressed(&[Key::N]),
             back: pressed(&[Key::Escape]),
@@ -495,6 +515,7 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             // minifb cannot change a window's mode: a new window takes its place
             fullscreen = game.settings.fullscreen;
             window = open_window(size, fullscreen)?;
+            window.set_input_callback(Box::new(Typed(typed.clone())));
             continue;
         }
         if (ww, wh) == (fw, fh) {

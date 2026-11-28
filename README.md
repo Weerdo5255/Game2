@@ -67,12 +67,34 @@ reported on stderr and left out; the game still starts.
 | F11 | fullscreen on / off |
 | M | sound off / on |
 | I | who has what (in a story where characters have things) |
+| J | the journal: what the people around you are up to, and what you have heard |
+| T | stats for this play-through and for every one (also **Stats** on the title screen) |
+| ` (grave) or F8 | the cheat console |
 | F5 / F9 | quick save / quick load |
 | Shift+F5 / Shift+F9 | save screen / load screen (Auto, Quick and three slots) |
 | Esc | back to title (asking first if something would be lost); quit from title |
 
 In the history, Up / Down or the wheel move through it, Enter plays the
 line's recording again, and Esc, H, or Down past the newest line close it.
+The journal and the stats close with their own key, Esc or Enter (Up / Down
+scroll a long journal).
+
+### Stats
+
+**Stats** on the title screen (or T during play) shows two columns, this
+play-through and every play-through of the story together: time played,
+lines and words read, choices made, scenes visited (out of all the story
+has), the ending reached (and how many of the story's endings have ever
+been found), characters' goals that succeeded and failed, entries made in
+the journal, cheats used and whether the run was cheated, and saves and
+loads (the player's own: auto-saves are not counted). Below them is every
+ending the story has: those found by name, the one this run reached in
+gold, the rest as `???`.
+
+A play-through's numbers are kept in its saves and come back when one is
+loaded; the totals are kept in `stats.txt` in the story's save folder (so a
+playtest run from the editor keeps its own, in `saves/playtest`). A headless
+run (`--autoplay`) keeps none unless given `--save-dir`.
 
 ### Saving
 
@@ -647,6 +669,15 @@ how a goal went as `goal.q.find_key`: 0 not yet, 1 succeeded, -1 failed.
 A goal's own conditions may ask where someone is (`@c.pantry == 1`), as
 well as properties, events, the clock and who has what.
 
+### The journal
+
+J during play opens the journal: every goal the player knows of (one that
+is not hidden and has been taken up), grouped by character, each marked
+pursuing, succeeded or failed, with the rumours (`note` steps) heard about
+it underneath. As it happens the game says so briefly at the top left
+("Quince sets out: Find the cellar key", "Heard: ...", "... succeeded: ...").
+Hidden goals stay out of the journal and say nothing.
+
 Played without a window the game prints what came of them:
 `goals: 08:00 q find_key taken; 08:05 q find_key done; ...`.
 `assets/example_goals.txt` is a small story that uses all of it.
@@ -666,6 +697,29 @@ here), `add`, `set`, `event ... on|off`, `note ...` and `time n` (minutes
 pass, with everyone's goals worked on as they do). Two codes that are the
 same, an empty code, or an effect naming something the story does not
 have is pointed out by the checks.
+
+### The console
+
+During play, the grave key (`` ` ``) or F8 opens a one-line console at the
+bottom of the screen; type, Backspace to rub out, Enter to run it, Esc to
+close. It has every key while it is open, and the story waits. A story's
+own code does what the story says (the label is shown, with what changed
+hands). These commands are always there:
+
+| Command | Does |
+|---|---|
+| `help` | lists them |
+| `set heat 3`, `add heat -1` | change a property (or an event: `set event.alarm 1`) |
+| `give q key 2` | Quince gets two keys (a negative number takes them away) |
+| `time 18:30` | the clock moves on to then (tomorrow's, if it has passed), with everyone's goals worked on as it does |
+| `goto found` | the story goes on from that scene, everything else as it stands |
+| `goals` | opens the journal with every goal in it, hidden ones and those not yet taken up too, for this run |
+| `finish q find_key`, `fail q find_key` | a goal ends now, with what follows from it |
+| `reveal` | the ledger (I) shows hidden things and properties too (marked `*`), for this run |
+
+Anything else is answered "Not a command or a code". A code or command
+that does something marks the run as cheated: the save keeps it, and the
+Stats screen says so and counts it.
 
 ## Walking through the story in 3D
 
@@ -711,7 +765,9 @@ cargo run --release --features world3d
 | Up / Down | pick a choice |
 | hold Tab | hide the text to look around |
 
-Everything else is as in the table under Controls, except that A walks
+Everything else (the journal on J, stats on T, the console on `` ` `` or
+F8, where typing goes to the console and nobody walks) is as in the table
+under Controls, except that A walks
 rather than toggling auto-advance (it still does over a painting), the
 right mouse button looks around rather than hiding the text, and Left /
 Right change a setting only while the settings screen is open. A build without the
@@ -1088,7 +1144,8 @@ cargo build && node tools/game_start_state_e2e.js
 ```
 
 `BSAS_SHOTS=DIR cargo test every_screen` writes the history, settings,
-save/load and "return to title?" screens as pictures, to look at.
+save/load, "return to title?", console, journal, revealed ledger and stats
+screens as pictures, to look at.
 
 The ComfyUI suite has its own tests (no network or GPU needed):
 

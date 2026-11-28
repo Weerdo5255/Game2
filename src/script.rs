@@ -2407,8 +2407,6 @@ impl Vm {
     /// Bring a goal to an end now, success or failure, with what follows
     /// from it and the news of it (the console's finish and fail). False if
     /// there is no such goal or it has already ended.
-    // (for the game's console)
-    #[allow(dead_code)]
     pub fn finish_goal(&mut self, s: &Script, who: &str, id: &str, success: bool) -> bool {
         let Some((ci, gi)) = Vm::goal_index(s, who, id) else { return false };
         if self.state(ci, gi).status != 0 {
@@ -2621,8 +2619,6 @@ impl Vm {
     /// Apply a cheat code the player typed (any case, spaces ignored).
     /// Returns what to tell them it did, or `None` if the story has no
     /// such code. What it changed hands is left in `changes`.
-    // (for the game's console)
-    #[allow(dead_code)]
     pub fn apply_cheat(&mut self, s: &Script, typed: &str) -> Option<String> {
         let key = cheat_key(typed);
         let cheat = s.cheats.iter().find(|c| !key.is_empty() && cheat_key(&c.code) == key)?;
