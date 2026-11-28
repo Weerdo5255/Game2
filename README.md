@@ -1014,7 +1014,14 @@ does (brought within bounds, written beside the file and then renamed over
 it), so the browser editor and the game read it back unchanged. The status
 lines along the top of the window (in a headset, on the text panel) give the
 place, the grid, what you are pointing at or carrying, and notes such as
-"Saved". On an Index controller, which has no menu button, the left B is the
+"Saved". Closing the window with unsaved changes asks first, as Esc does
+(close again to leave). If the story's own file for the place cannot be read
+(a hand edit gone wrong, say), the game's own place is opened instead and the
+status says so; the first save sets the unreadable file aside as
+`<place>.json.unreadable` rather than writing over it. Carrying a part moves
+it without touching its turn unless you turn it.
+
+On an Index controller, which has no menu button, the left B is the
 menu button (so only the right B deletes); a Vive wand has grip, trigger and
 menu only.
 

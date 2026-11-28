@@ -242,6 +242,7 @@ struct Highlight;
 struct Beam(usize, bool);
 
 pub fn run(game: Game, opts: Options) {
+    let editing_place = opts.edit.is_some();
     let runner = Runner {
         game,
         black: Canvas::new(W, H),
@@ -266,6 +267,8 @@ pub fn run(game: Game, opts: Options) {
     };
     let window = WindowPlugin {
         primary_window: Some(Window { title: opts.title, resolution: WindowResolution::new(opts.size.0 as f32, opts.size.1 as f32), ..default() }),
+        // (while editing, closing the window is asked about first, as Esc is: see close_requested)
+        close_when_requested: !editing_place,
         ..default()
     };
     // model files are read from the story's own world folder
@@ -294,7 +297,7 @@ pub fn run(game: Game, opts: Options) {
         .insert_resource(AmbientLight { color: Color::WHITE, brightness: 300.0, ..default() })
         .insert_non_send_resource(runner)
         .add_systems(Startup, setup)
-        .add_systems(Update, (frame.in_set(Story), edit.after(Story)))
+        .add_systems(Update, (frame.in_set(Story), edit.after(Story), close_requested))
         .run();
 }
 
@@ -341,6 +344,24 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     ));
 }
 
+/// The window's close button (or Alt+F4) while editing: with unsaved changes it warns once, as Esc
+/// does; a second close, or none to lose, leaves.
+fn close_requested(mut run: NonSendMut<Runner>, mut closes: EventReader<bevy::window::WindowCloseRequested>, mut exit: EventWriter<AppExit>) {
+    if closes.read().count() == 0 {
+        return;
+    }
+    if let Some(ed) = run.edit.as_mut() {
+        if let Some(editor) = ed.editor.as_mut().filter(|e| e.dirty) {
+            if !ed.leaving {
+                ed.leaving = true;
+                editor.note = Some("Unsaved changes: close again to leave without saving (Ctrl+S saves)".into());
+                return;
+            }
+        }
+    }
+    exit.write(AppExit::Success);
+}
+
 /// The highlight around what is pointed at, and around what is carried.
 const HOVER: Color = Color::srgba(1.0, 0.92, 0.45, 0.32);
 const HELD: Color = Color::srgba(1.0, 0.6, 0.2, 0.38);
@@ -378,8 +399,20 @@ fn frame(
     if let Some(ed) = run.edit.as_mut().filter(|e| e.editor.is_none()) {
         let name = ed.wanted.clone().or_else(|| run.game.world_view().map(|v| v.place).filter(|_| in_world));
         if let Some(name) = name {
-            let place = places::load(run.world_dir.as_deref(), &name).unwrap_or_else(PlaceData::blank);
-            ed.editor = Some(Editor::new(&name, place));
+            // the story's own version; if it cannot be read, the game's, said plainly, and the
+            // unreadable file is set aside (not written over) when it is first saved
+            let own = run.world_dir.as_deref().and_then(|w| places::custom(w, &name));
+            let unreadable = matches!(own, Some(Err(_)));
+            let place = match own {
+                Some(Ok(p)) => p,
+                _ => places::builtin(&name).unwrap_or_else(PlaceData::blank),
+            };
+            let mut editor = Editor::new(&name, place);
+            if unreadable {
+                editor.unreadable = true;
+                editor.note = Some(format!("world/{}.json could not be read: this is the game's own. Saving sets that file aside as {}.json.unreadable", name, name));
+            }
+            ed.editor = Some(editor);
         }
     }
     let editing = run.edit.as_ref().map_or(false, |e| e.editor.is_some());

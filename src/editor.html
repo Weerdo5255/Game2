@@ -1207,6 +1207,8 @@ function freshAction(act, me) {
   else if (act === "grant") Object.assign(a, { thing: first(doc.things), n: 1, who: me ? "" : first(doc.characters) });
   else if (act === "add" || act === "set") Object.assign(a, { var: first(doc.vars), n: 1 });
   else if (act === "event") Object.assign(a, { var: eventNames()[0] || "alarm", on: true });
+  // (a note with no words cannot be written into the story file and read back: it starts with some)
+  else if (act === "note") a.text = me ? "Something is afoot." : "Done.";
   return a;
 }
 /** Change an action's kind, keeping what the two kinds share (the thing and how many; the property and the number). */
@@ -1257,8 +1259,11 @@ function goalProblems(ch, g) {
   const heads = [`${ch.id}'s goal '${g.id}'`, `${ch.id} has two goals called '${g.id}'`, `${ch.id} has a goal whose id '${g.id}'`];
   return problems.filter(p => !p.scene && heads.some(h => p.msg.startsWith(h)));
 }
+/** A cheat code as the server names it in its messages: on one line, with no spaces at the ends. */
+const codeName = code => String(code || "").replace(/[\r\n]+/g, " ").trim();
 function cheatProblems(c) {
-  return problems.filter(p => !p.scene && (p.msg.startsWith(`cheat code '${c.code}'`) || p.msg === `two cheat codes are the same: '${c.code}' (case and spaces do not count)` || (!c.code.trim() && p.msg === "a cheat code is empty")));
+  const code = codeName(c.code);
+  return problems.filter(p => !p.scene && (p.msg.startsWith(`cheat code '${code}'`) || p.msg === `two cheat codes are the same: '${code}' (case and spaces do not count)` || (!code && p.msg === "a cheat code is empty")));
 }
 /** One goal of a character: what it is called, when it is taken up, how it ends, and the steps towards it. */
 function goalCard(ch, g, k) {
@@ -1900,13 +1905,26 @@ function renderProblems() {
   if (!$("#insp").contains(document.activeElement)) renderInspector();
   // (the cheat codes, and an open character's goals, show their problems where they are)
   if ((tab === "scenes" || (tab === "cast" && openChar)) && !$("#left").contains(document.activeElement)) renderLeft();
+  else if (tab === "scenes" || (tab === "cast" && openChar)) leftStale = true;
 }
+// Problems that came in while a field on the left was being typed in are shown there once
+// the typing is over, when the focus leaves that panel (not on moving from one of its fields
+// to the next, which a redraw would snatch the cursor from).
+let leftStale = false;
+document.addEventListener("focusout", ev => {
+  if (!leftStale || !$("#left").contains(ev.target)) return;
+  setTimeout(() => {
+    if (!leftStale || $("#left").contains(document.activeElement)) return;
+    leftStale = false;
+    renderLeft();
+  }, 0);
+});
 /** Open the goal or cheat code a problem is about, from its message ("q's goal 'x', ..." or "cheat code 'X', ..."). */
 function showStoryPart(msg) {
   const g = /^([A-Za-z0-9_]+)'s goal '([^']*)'/.exec(msg) || /^([A-Za-z0-9_]+) has (?:two goals called|a goal whose id) '([^']*)'/.exec(msg);
   const ch = g && charById(g[1]), gi = ch ? ch.goals.findIndex(x => x.id === g[2]) : -1;
   if (gi >= 0) { flashPart({ goal: { who: ch.id, gi } }); return; }
-  const c = /^(?:cheat code|two cheat codes are the same:) '([^']*)'/.exec(msg), k = c ? doc.cheats.findIndex(x => x.code === c[1]) : msg === "a cheat code is empty" ? doc.cheats.findIndex(x => !x.code.trim()) : -1;
+  const c = /^(?:cheat code|two cheat codes are the same:) '([^']*)'/.exec(msg), k = c ? doc.cheats.findIndex(x => codeName(x.code) === c[1]) : msg === "a cheat code is empty" ? doc.cheats.findIndex(x => !x.code.trim()) : -1;
   if (k >= 0) flashPart({ cheat: k });
 }
 /** Bring a goal ({goal: {who, gi}}) or a cheat code ({cheat: k}) into view in the left panel, and make it flash. */
@@ -2729,7 +2747,7 @@ function renderWorldProps() {
       el("label", { style: "display:flex;gap:6px;margin-top:8px" }, el("input", { type: "checkbox", id: "partSolid", checked: p.solid, onchange: ev => put(() => p.solid = ev.target.checked) }), "Solid: you walk around it"),
       el("label", { style: "display:flex;gap:6px;margin-top:4px" }, el("input", { type: "checkbox", checked: p.shadow, onchange: ev => put(() => p.shadow = ev.target.checked) }), "Casts a shadow"),
       el("div", { class: "brow", style: "margin-top:10px" },
-        el("button", { id: "partDup", text: "Duplicate", onclick: () => set(() => { const c = JSON.parse(JSON.stringify(p)); c.at[0] = snapPos(c.at[0] + Math.max(0.3, p.size[0])); d.parts.push(c); world.sel = { kind: "part", i: d.parts.length - 1 }; }) }),
+        el("button", { id: "partDup", text: "Duplicate", onclick: () => set(() => { const c = JSON.parse(JSON.stringify(p)); c.at[0] = snapPos(c.at[0] + Math.max(0.3, p.size[0])); if (Math.abs(c.at[0] - p.at[0]) < 1e-6) c.at[0] = snapPos(p.at[0] + Math.max(world.snap.step, 0.3)); d.parts.push(c); world.sel = { kind: "part", i: d.parts.length - 1 }; }) }),
         el("button", { id: "partDel", class: "danger", text: "Delete", onclick: () => set(() => { d.parts.splice(s.i, 1); world.sel = null; }) })));
   } else if (s && s.kind === "light" && d.lights[s.i]) {
     const l = d.lights[s.i];
@@ -2806,8 +2824,11 @@ function aiObjectPlaced() {
 /** A name for a new object that no object in the place has yet, so that it moves on its own. */
 function freshObjectName(name) {
   const taken = new Set(world.data.parts.map(p => objectOf(p.name).toLowerCase()));
-  let out = (name || "object").replace(/:/g, " ").trim().slice(0, 40) || "object", n = 2;
-  const base = out; while (taken.has(out.toLowerCase())) out = `${base} ${n++}`;
+  // (an object's name is at most 40 letters, numbered copies included, or its parts no longer group)
+  const clean = t => t.replace(/\s+/g, " ").trim();
+  let out = clean((name || "object").replace(/:/g, " ")).slice(0, 40).trim() || "object", n = 2;
+  const base = out;
+  while (taken.has(out.toLowerCase())) { const tail = " " + n++; out = clean(base.slice(0, 40 - tail.length)) + tail; }
   return out;
 }
 function madeObject() {
@@ -2856,7 +2877,8 @@ function wireWorld() {
   window.addEventListener("mousedown", ev => { world.active = ev.target === c; }, true);
   c.addEventListener("mousedown", ev => {
     if (!world.data) return;
-    const hit = ev.button === 0 && !ev.altKey ? worldPick(ev) : null;
+    // (Alt on a part is "place it freely", as the snap note says; Alt on empty space still slides the view)
+    const hit = ev.button === 0 ? worldPick(ev) : null;
     if (hit) {
       const changed = !world.sel || world.sel.kind !== hit.kind || world.sel.i !== hit.i;
       world.sel = hit; if (changed) { renderWorldList(); renderWorldProps(); }
@@ -3525,13 +3547,15 @@ function copySelection(ev) {
 }
 /** What pasted blocks name that this story does not have: speakers, properties, things, places and scenes. */
 function missingFrom(items) {
-  const miss = { speaker: new Set(), property: new Set(), thing: new Set(), place: new Set(), scene: new Set() };
+  const miss = { speaker: new Set(), property: new Set(), thing: new Set(), place: new Set(), scene: new Set(), goal: new Set() };
   const person = id => { if (id && id !== "n" && !charById(id)) miss.speaker.add(id); };
   const scene = label => { if (label && sceneIndex(label) < 0) miss.scene.add(label); };
   const cond = c => {
     if (!c || typeof c.var !== "string") return;
     const v = c.var, has = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(v);
     if (v === "clock" || v === "day" || v.startsWith("event.")) return;
+    const goal = /^goal\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(v);
+    if (goal) { const ch = charById(goal[1]); if (!ch) person(goal[1]); else if (!(ch.goals || []).some(g => g.id === goal[2])) miss.goal.add(goal[1] + "." + goal[2]); return; }
     if (v.startsWith("@")) person(v.slice(1).split(".")[0]);
     else if (has) { person(has[1]); if (!thingById(has[2])) miss.thing.add(has[2]); }
     else if (!varById(v)) miss.property.add(v);

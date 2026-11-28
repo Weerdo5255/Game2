@@ -200,6 +200,23 @@ end Done
   assert((await cheat(1).locator('.pmsg').allTextContents()).some(t => t.includes('two cheat codes are the same')), 'a code that is another in different case and spacing is pointed out');
   await away(); await undo(); await undo();
   assert(await p.evaluate(() => doc.cheats.length === 1), 'and undone');
+  // typed slowly, the same code is pointed out on its card once the field is left
+  await p.click('[data-add="cheat"]');
+  await cheat(1).locator('[data-f="code"]').click();
+  await p.keyboard.press('Control+a');
+  await p.keyboard.type('Rosebud', { delay: 50 });
+  await sleep(900);
+  await away();
+  await p.waitForSelector('[data-cheat="1"].error', { timeout: 5000 }).catch(() => {});
+  assert(await cheat(1).evaluate(e => e.classList.contains('error')), 'a problem found while typing shows on the card once the typing is done');
+  // a code with spaces at its ends: its problems are still found on its card
+  await p.evaluate(() => change(() => { doc.cheats[1].code = 'TULIP '; doc.cheats[1].effects = [{ do: 'add', var: 'nope', n: 1 }]; }));
+  await p.waitForSelector('[data-cheat="1"].error', { timeout: 5000 }).catch(() => {});
+  assert((await cheat(1).locator('.pmsg').allTextContents()).some(t => t.includes("'nope'")), "a code typed with a space at the end still shows its problems");
+  await p.evaluate(() => change(() => doc.cheats.splice(1)));
+  // a fresh effect in a story with nothing to change starts as words, so the story still saves
+  const fresh = await p.evaluate(() => freshAction('note', ''));
+  assert(fresh.text.trim().length > 0, 'a new "tell the player" effect starts with some words');
 
   // ---- Find looks in goals, rumours and cheat codes
   await p.keyboard.press('Control+f');
@@ -226,6 +243,9 @@ end Done
   await p.evaluate(() => change(() => { renameEverywhere('char', 'c', 'cook'); doc.characters.find(c => c.id === 'c').id = 'cook'; }));
   assert((await quince()).goals[0].steps[2].who === 'cook', 'renaming a character changes the steps that name them');
   assert(await p.evaluate(() => usesOfChar('p').length > 0 && usesOfThing('key').length > 0 && usesOfVar('trust').length > 0), 'a character, thing or property a goal or cheat code uses counts as used');
+  // pasting a block that asks after a goal the story has: nothing is said to be missing
+  assert(await p.evaluate(() => missingFrom([{ t: 'if', var: 'goal.q.hunt', op: '==', val: 1, target: 'start' }]).length === 0), 'a pasted condition on one of the story\'s goals is not called missing');
+  assert(await p.evaluate(() => missingFrom([{ t: 'if', var: 'goal.q.nothing', op: '==', val: 1, target: 'start' }]).join(' ').includes("goal 'q.nothing'")), 'and one on a goal it lacks is called a missing goal');
 
   console.log('page errors:', JSON.stringify(errs));
   if (errs.length) process.exitCode = 1;

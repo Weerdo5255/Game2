@@ -89,10 +89,42 @@ let browser = null;
   box = await p.evaluate(() => world.data.parts[1].at);
   assert(Math.abs(box[0] + 1.3) < 0.1 && Math.abs(box[2] - 1.7) < 0.1 && !onGrid(box[0], 0.5) && /suspended while Alt/.test(altNote), 'holding Alt while dragging places it freely (and the toolbar says so): ' + box);
   assert(/G turns/.test(await p.textContent('#worldSnapNote')) && await p.evaluate(() => !world.alt), 'letting go of Alt brings snapping back');
+  // Alt held first, then pressing on the part (the natural order): it is still the part that moves, freely
+  const keep = box.slice();
+  await p.evaluate(() => { world.data.parts[1].at = [2, world.data.parts[1].at[1], -1]; drawWorld(); });
+  box = await p.evaluate(() => world.data.parts[1].at);
+  const camBefore = await p.evaluate(() => JSON.stringify(world.cam));
+  from = await onScreen(box); to = await onScreen([2.9, box[1], -2.2]);
+  await p.keyboard.down('Alt'); await p.mouse.move(from[0], from[1]);
+  await p.mouse.down();
+  await p.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2, { steps: 4 }); await p.mouse.move(to[0], to[1], { steps: 4 });
+  await p.mouse.up(); await p.keyboard.up('Alt');
+  box = await p.evaluate(() => world.data.parts[1].at);
+  assert(Math.abs(box[0] - 2.9) < 0.1 && Math.abs(box[2] + 2.2) < 0.1 && await p.evaluate(() => JSON.stringify(world.cam)) === camBefore, 'Alt held before pressing on a part drags the part freely, not the view: ' + box);
+  await p.keyboard.press('Control+z');
+  await p.evaluate(k => { world.data.parts[1].at = k; world.sel = { kind: 'part', i: 1 }; renderWorldPanels(); drawWorld(); }, keep);
+  box = await p.evaluate(() => world.data.parts[1].at);
   // Shift: up and down, on the grid too (one step of a drag, by the page's own function)
   const up = await p.evaluate(() => { const s = worldSelected(), g = { y: 500, y0: s.at[1], start: s.at.slice(), group: [] }; dragTo(g, s, { shiftKey: true, altKey: false, clientY: 500 - 61 }); const snapped = s.at[1]; dragTo(g, s, { shiftKey: true, altKey: true, clientY: 500 - 61 }); return [snapped, s.at[1], g.y0]; });
   assert(onGrid(up[0], 0.5) && up[0] > up[2] && !onGrid(up[1], 0.5), `Shift-dragging moves it up on the grid (${up[0]}), or freely with Alt (${up[1]})`);
   await p.keyboard.press('Control+z');
+
+  // ---- a copy never lands on its original, even on a coarse grid; long object names stay groupable
+  const dup = await p.evaluate(() => {
+    world.snap.step = 1; const s = world.data.parts[1]; const before = world.data.parts.length;
+    s.at[0] = 0; s.size[0] = 0.2; world.sel = { kind: 'part', i: 1 }; renderWorldPanels();
+    document.getElementById('partDup').click();
+    const c = world.data.parts[world.data.parts.length - 1];
+    world.snap.step = 0.5; return [world.data.parts.length - before, c.at[0]];
+  });
+  assert(dup[0] === 1 && dup[1] !== 0, 'Duplicate on a 1 m grid puts the copy beside a thin part, not inside it: ' + dup);
+  await p.keyboard.press('Control+z');
+  const longName = await p.evaluate(() => {
+    const long = 'Grandfather clock with brass pendulum ab'; world.data.parts.push({ ...JSON.parse(JSON.stringify(world.data.parts[1])), name: long + ': case' });
+    const fresh = freshObjectName(long + 'cdef'), out = [fresh.length, objectOf(fresh + ': case') === fresh];
+    world.data.parts.pop(); return out;
+  });
+  assert(longName[0] <= 40 && longName[1], 'a numbered copy of a 40-letter object name is still a name its parts group under: ' + longName);
 
   // ---- the arrows of the position and turn fields step along the grid; typed numbers are kept
   await p.evaluate(() => { world.sel = { kind: 'part', i: 1 }; renderWorldPanels(); });

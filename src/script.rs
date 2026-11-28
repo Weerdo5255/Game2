@@ -749,11 +749,22 @@ fn parse_line(line: &str) -> Result<Line, String> {
             let mut g = Goal { id: id.to_string(), label: parts.get(1).unwrap_or(&"").to_string(), ..Goal::default() };
             for part in parts.iter().skip(2).filter(|p| !p.is_empty()) {
                 let (key, value) = part.split_once(char::is_whitespace).map_or((*part, ""), |(k, v)| (k, v.trim()));
+                // (only done may come more than once: a second when, fail or by would quietly replace the first)
+                let once = |had: bool| if had { Err(format!("a goal has one '{}' part (only done may be given several times)", key)) } else { Ok(()) };
                 match key {
-                    "when" => g.when = Some(parse_goal_cond(value)?),
+                    "when" => {
+                        once(g.when.is_some())?;
+                        g.when = Some(parse_goal_cond(value)?)
+                    }
                     "done" => g.done.push(parse_goal_cond(value)?),
-                    "fail" => g.fail = Some(parse_goal_cond(value)?),
-                    "by" => g.by = Some(parse_time(value).ok_or(format!("a deadline is a time such as 18:00, not '{}'", value))?),
+                    "fail" => {
+                        once(g.fail.is_some())?;
+                        g.fail = Some(parse_goal_cond(value)?)
+                    }
+                    "by" => {
+                        once(g.by.is_some())?;
+                        g.by = Some(parse_time(value).ok_or(format!("a deadline is a time such as 18:00, not '{}'", value))?)
+                    }
                     "hidden" if value.is_empty() => g.hidden = true,
                     _ => return Err(format!("a goal's '{}' should start with when, done, fail, by or hidden", part)),
                 }
@@ -2431,14 +2442,15 @@ impl Vm {
     }
 
     /// Where a goal a character is working on has sent them: the last `go`
-    /// among the steps reached so far, of the first such goal they have.
+    /// among the steps carried out so far (not the one just reached, which has
+    /// not happened yet), of the first such goal they have.
     fn goal_place<'a>(&self, s: &'a Script, ci: usize) -> Option<&'a str> {
         s.characters[ci].goals.iter().enumerate().find_map(|(gi, g)| {
             let st = self.goals.get(ci)?.get(gi)?;
             if !st.taken || st.status != 0 || g.steps.is_empty() {
                 return None;
             }
-            g.steps[..=st.step.min(g.steps.len() - 1)].iter().rev().find(|a| a.act == "go").map(|a| a.place.as_str())
+            g.steps[..st.step.min(g.steps.len())].iter().rev().find(|a| a.act == "go").map(|a| a.place.as_str())
         })
     }
 
@@ -2457,8 +2469,14 @@ impl Vm {
                 if !self.together(s, from, to) || self.has(s, from, &a.thing) < a.n.max(1) {
                     return false;
                 }
-                let moved = -self.alter(s, from, &a.thing, -a.n.max(1));
-                self.alter(s, to, &a.thing, moved);
+                // as in a scene's Give: no more than the other can take (someone who knows a
+                // thing cannot learn it again). If they can take none, there is nothing to do:
+                // the step is over, and the one who has it keeps it.
+                let n = a.n.max(1).min(self.room(s, to, &a.thing));
+                if n > 0 {
+                    let moved = -self.alter(s, from, &a.thing, -n);
+                    self.alter(s, to, &a.thing, moved);
+                }
             }
             "grant" => {
                 let to = if a.who.is_empty() { who } else { a.who.as_str() };
@@ -3340,6 +3358,37 @@ mod tests {
         assert_eq!(vm.where_is(&s, "m"), Some("study"));
         vm.pass_time(&s, 4);
         assert_eq!(vm.where_is(&s, "m"), None);
+    }
+
+    #[test]
+    fn two_moves_in_a_row_go_to_each_place_in_turn() {
+        // the first place is not skipped: Cook, who looks for Quince in the pantry, sees them there
+        let (_, s) = household("goal q path | Walk\nstep q path | go pantry\nstep q path | go axis\nstep q path | wait 100\ngoal c spot | Spot | when @q.pantry == 1\nstep c spot | note seen");
+        let mut vm = begun(&s);
+        assert_eq!(vm.where_is(&s, "q"), Some("pantry"), "first the pantry");
+        assert_eq!(vm.goal_state(&s, "c", "spot").taken, true, "where Cook sees them");
+        vm.pass_time(&s, 1);
+        assert_eq!(vm.where_is(&s, "q"), Some("axis"), "then the axis");
+    }
+
+    #[test]
+    fn what_someone_already_knows_is_not_taken_from_another() {
+        // Quince already knows the secret: taking it from Cook moves nothing, and Cook keeps it
+        let (_, s) = household("holds q | secret 1\nholds c | secret 1\ngoal q learn | Learn\nstep q learn | go pantry\nstep q learn | take secret 1 from c");
+        let mut vm = begun(&s);
+        vm.pass_time(&s, 3);
+        assert_eq!((vm.has(&s, "c", "secret"), vm.has(&s, "q", "secret")), (1, 1));
+        assert_eq!(vm.goal_status(&s, "q", "learn"), 1, "the step is over: there was nothing to take");
+    }
+
+    #[test]
+    fn a_goal_line_gives_when_fail_and_by_once() {
+        for twice in ["when trust >= 1 | when trust >= 2", "fail trust >= 1 | fail trust >= 2", "by 10:00 | by 11:00"] {
+            let (_, errors) = Doc::parse(&format!("character q | Quince | #ffd27f | q\ngoal q g | Label | {}\n", twice));
+            assert!(errors.iter().any(|e| e.contains("one '")), "{}: {:?}", twice, errors);
+        }
+        let (_, errors) = Doc::parse("character q | Quince | #ffd27f | q\nvar trust | Trust | 0\ngoal q g | Label | done trust >= 1 | done trust <= 5\n");
+        assert!(errors.is_empty(), "done may come more than once: {:?}", errors);
     }
 
     #[test]

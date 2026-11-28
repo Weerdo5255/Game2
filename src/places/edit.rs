@@ -171,7 +171,11 @@ impl Grab {
             at[0] = snap(at[0], step);
             at[2] = snap(at[2], step);
             at[1] = if (at[1] - self.from[1]).abs() >= step / 2.0 { snap(at[1], step) } else { self.from[1] };
-            turn = snap_turn(turn, turn_step);
+            // (the turn snaps only if it is being turned: carrying a part about leaves its
+            // turn as it was, as the browser editor does)
+            if (yaw - self.yaw).abs() > 1e-4 || self.turn != 0.0 {
+                turn = snap_turn(turn, turn_step);
+            }
         }
         (at, wrap_turn(turn))
     }
@@ -257,11 +261,14 @@ pub struct Editor {
     pub version: u64,
     /// A word about what has just happened ("Saved ..."), for the status line.
     pub note: Option<String>,
+    /// The story's own file for this place could not be read, so the game's own was opened
+    /// instead: before the first save it is set aside (renamed), never written over.
+    pub unreadable: bool,
 }
 
 impl Editor {
     pub fn new(name: &str, place: PlaceData) -> Editor {
-        Editor { name: name.to_string(), place, snap: true, step: GRID_DEFAULT, turn_step: 0, shape: 0, selected: None, grab: None, undo: Vec::new(), dirty: false, version: 0, note: None }
+        Editor { name: name.to_string(), place, snap: true, step: GRID_DEFAULT, turn_step: 0, shape: 0, selected: None, grab: None, undo: Vec::new(), dirty: false, version: 0, note: None, unreadable: false }
     }
 
     /// The grid as (metres, degrees), while snapping is on.
@@ -556,6 +563,23 @@ impl Editor {
 
     /// Write the place as the story's own (`world/<name>.json`, as the browser editor does).
     pub fn save(&mut self, world: &Path) -> Result<PathBuf, String> {
+        if self.unreadable {
+            // keep what could not be read beside it, under a name of its own
+            let file = world.join(format!("{}.json", self.name));
+            let mut n = 1;
+            let mut aside = world.join(format!("{}.json.unreadable", self.name));
+            while aside.exists() {
+                n += 1;
+                aside = world.join(format!("{}.json.unreadable{}", self.name, n));
+            }
+            if file.exists() {
+                if let Err(e) = std::fs::rename(&file, &aside) {
+                    self.note = Some(format!("Not saved: the story's file could not be set aside ({})", e));
+                    return Err(e.to_string());
+                }
+            }
+            self.unreadable = false;
+        }
         let saved = save(world, &self.name, &self.place);
         match &saved {
             Ok(file) => {
@@ -825,6 +849,38 @@ mod tests {
         // a name that is not a place's is refused, and said so
         let mut odd = Editor::new("../x", room());
         assert!(odd.save(&dir).is_err() && odd.note.as_deref().unwrap().starts_with("Not saved"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn carrying_without_turning_leaves_the_turn_alone() {
+        // a part saved at 10 degrees, carried across the room: still 10 degrees, as in the browser
+        let mut ed = Editor::new("pantry", room());
+        ed.place.parts[1].rot = [0.0, 10.0, 0.0];
+        ed.grab(Target::Part(1), [0.0, 0.4, 0.0], 0.0);
+        ed.drag([1.3, 0.4, 0.0], 0.0);
+        assert_eq!(ed.place.parts[1].rot[1], 10.0);
+        // turning it snaps it
+        ed.turn_held(1);
+        ed.drag([1.3, 0.4, 0.0], 0.0);
+        assert_eq!(ed.place.parts[1].rot[1], 30.0);
+    }
+
+    #[test]
+    fn a_story_file_that_could_not_be_read_is_set_aside_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("bsas_edit_unreadable_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pantry.json"), "{ a hand edit with a typo").unwrap();
+        let mut ed = Editor::new("pantry", room());
+        ed.unreadable = true;
+        ed.add("box", [0.0, 0.0, 0.0], true);
+        ed.save(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("pantry.json.unreadable")).unwrap(), "{ a hand edit with a typo");
+        assert!(crate::places::custom(&dir, "pantry").unwrap().is_ok());
+        // only the first save sets it aside
+        ed.save(&dir).unwrap();
+        assert!(!dir.join("pantry.json.unreadable2").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

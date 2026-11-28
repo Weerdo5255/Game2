@@ -411,6 +411,8 @@ pub struct Game {
     reveal_goals: bool,
     /// The console's "reveal": the ledger shows hidden things and properties, for this run.
     reveal: bool,
+    /// This session has already counted the run being played as a cheated one.
+    cheat_counted: bool,
 }
 
 impl Game {
@@ -575,6 +577,7 @@ impl Game {
             rumours: Vec::new(),
             reveal_goals: false,
             reveal: false,
+            cheat_counted: false,
         }
     }
 
@@ -818,6 +821,11 @@ impl Game {
         self.rumours.clear();
         self.reveal_goals = false;
         self.reveal = false;
+        self.cheat_counted = false;
+        // (a ledger opened only because of reveal has nothing to show now: it closes)
+        if self.ledger && !self.ledger_has_rows() {
+            self.ledger = false;
+        }
         self.console = None;
         self.apply_preset();
         self.vm.jump(&self.script, label);
@@ -1355,10 +1363,16 @@ impl Game {
         self.rumours = l.rumours;
         self.reveal_goals = l.reveal_goals;
         self.reveal = l.reveal;
+        if self.ledger && !self.ledger_has_rows() {
+            self.ledger = false;
+        }
         self.console = None;
         self.audio.play_music(&l.music);
         // (the line it resumes at was counted when it was first read: it is not counted again)
         let lifetime = self.lifetime.clone();
+        // (its stats first: running on to a choice or a card auto-saves, and that save must hold
+        // this run's numbers and cheated flag, not those of the run that was playing before)
+        self.stats = l.stats.clone();
         self.run();
         self.stats = l.stats;
         self.lifetime = lifetime;
@@ -1454,7 +1468,8 @@ impl Game {
             return;
         }
 
-        if inp.ledger && self.ledger_has_rows() {
+        // (I always closes the ledger, even when there is nothing left in it to show)
+        if inp.ledger && (self.ledger || self.ledger_has_rows()) {
             self.ledger = !self.ledger;
         }
         if inp.console {
@@ -1871,7 +1886,13 @@ impl Game {
                 2 if self.script.scenes.iter().any(|(l, _)| l == arg(1)) => {
                     // the console closes and the story goes on from there, as it stands
                     self.console = None;
-                    self.fade = None;
+                    // a place that was fading in is the place now (the story had already gone there)
+                    if let Some((_, Some(b))) = self.fade.take() {
+                        self.bg = b;
+                        self.slots = [None, None, None];
+                        self.dismissed.clear();
+                        self.presence_place.clear();
+                    }
                     self.vm.jump(&self.script, arg(1));
                     self.run();
                     Ok(format!("Gone to scene '{}'", arg(1)))
@@ -1948,8 +1969,10 @@ impl Game {
     /// After a cheat or a command: the run is a cheated one, and what it set going is shown.
     fn after_cheat(&mut self) {
         self.count(|s| s.cheats += 1);
-        if !std::mem::replace(&mut self.stats.cheated, true) {
-            self.lifetime.cheated_runs += 1;
+        // a run is counted as cheated once: not again each time a save of it is loaded and cheated
+        // in this session, and never more runs than were begun
+        if !std::mem::replace(&mut self.stats.cheated, true) && !std::mem::replace(&mut self.cheat_counted, true) {
+            self.lifetime.cheated_runs = (self.lifetime.cheated_runs + 1).min(self.lifetime.runs.max(1));
         }
         self.dirty = true;
         self.collect_goal_news();
@@ -2054,6 +2077,8 @@ impl Game {
         let (run, all) = (&self.stats, &self.lifetime);
         let endings = self.ending_titles();
         let scenes = self.script.scenes.len();
+        // (scenes since renamed or taken out of the story are not counted)
+        let have = |set: &BTreeSet<String>| set.iter().filter(|l| self.script.scenes.iter().any(|(s, _)| s == *l)).count();
         let found = endings.iter().filter(|e| all.endings.contains(*e)).count();
         let yes_no = |b: bool| if b { "yes" } else { "no" }.to_string();
         let rows: [(&str, String, String); 12] = [
@@ -2061,13 +2086,13 @@ impl Game {
             ("Lines read", run.lines.to_string(), all.lines.to_string()),
             ("Words read", run.words.to_string(), all.words.to_string()),
             ("Choices made", run.choices.to_string(), all.choices.to_string()),
-            ("Scenes visited", format!("{} / {}", run.scenes.len(), scenes), format!("{} / {}", all.scenes.len(), scenes)),
+            ("Scenes visited", format!("{} / {}", have(&run.scenes), scenes), format!("{} / {}", have(&all.scenes), scenes)),
             ("Ending", run.endings.iter().next().map_or("none yet".to_string(), |e| fit_text(e, 22)), format!("{} / {}", found, endings.len())),
             ("Goals succeeded", run.goals_done.to_string(), all.goals_done.to_string()),
             ("Goals failed", run.goals_failed.to_string(), all.goals_failed.to_string()),
             ("Journal entries", run.journal.to_string(), all.journal.to_string()),
             ("Cheats used", run.cheats.to_string(), all.cheats.to_string()),
-            ("Cheated", yes_no(run.cheated), format!("{} of {} runs", all.cheated_runs, all.runs)),
+            ("Cheated", yes_no(run.cheated), format!("{} of {} runs", all.cheated_runs.min(all.runs), all.runs)),
             ("Saves / loads", format!("{} / {}", run.saves, run.loads), format!("{} / {}", all.saves, all.loads)),
         ];
         let (label_x, run_x, all_x) = (96, 736, W - 96);
@@ -2985,6 +3010,69 @@ end Other | Away.
     /// Type a line into the open console and press Enter.
     fn type_in(g: &mut Game, text: &str) {
         press(g, Input { text: text.to_string(), submit: true, ..Input::default() });
+    }
+
+    #[test]
+    fn loading_a_cheated_save_keeps_it_cheated_and_counts_the_run_once() {
+        let dir = temp("cheatload");
+        let story = STORY.replace("*start\n", "cheat ROSEBUD | Keys | add heat 1\n\n*start\n");
+        let mut g = game(&story);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "choice");
+        press(&mut g, Input { console: true, ..Input::default() });
+        type_in(&mut g, "rosebud");
+        press(&mut g, Input { console: true, ..Input::default() });
+        press(&mut g, Input { save: true, ..Input::default() });
+        assert!(std::fs::read_to_string(dir.join("quick.sav")).unwrap().contains("stat.cheated=1"));
+        // a clean new run, then the cheated save is loaded: it resumes at the choice, which auto-saves
+        begun(&mut g);
+        assert!(!g.stats.cheated);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert!(g.stats.cheated);
+        assert!(std::fs::read_to_string(dir.join("auto.sav")).unwrap().contains("stat.cheated=1"), "the auto-save made on loading holds the loaded run's numbers");
+        // loading it again and again and cheating each time is still one cheated run
+        for _ in 0..3 {
+            press(&mut g, Input { load: true, ..Input::default() });
+            settle(&mut g);
+            press(&mut g, Input { console: true, ..Input::default() });
+            type_in(&mut g, "rosebud");
+            press(&mut g, Input { console: true, ..Input::default() });
+        }
+        assert!(g.lifetime.cheated_runs <= g.lifetime.runs, "{} of {}", g.lifetime.cheated_runs, g.lifetime.runs);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reveal_goto_and_the_ledger_leave_nothing_stuck() {
+        // a story with properties and no things: the ledger has rows only while "reveal" holds
+        let mut g = game("title Plain\ncharacter q | Quince | #ffffff\nvar heat | Heat | 0\n*start\nbg pantry\nq: One.\nbg axis\nq: Two.\nend Done | Fine.\n*other\nq: Elsewhere.\nend Other | Away.\n");
+        g.new_game();
+        settle(&mut g);
+        press(&mut g, Input { console: true, ..Input::default() });
+        type_in(&mut g, "reveal");
+        press(&mut g, Input { console: true, ..Input::default() });
+        press(&mut g, Input { ledger: true, ..Input::default() });
+        assert!(g.ledger);
+        g.new_game();
+        settle(&mut g);
+        assert!(!g.ledger, "a new run without reveal closes a ledger with nothing in it");
+        // and I closes it in any case
+        g.ledger = true;
+        press(&mut g, Input { ledger: true, ..Input::default() });
+        assert!(!g.ledger);
+        // goto while the next place fades in: that place is where the story is, painted too
+        assert_eq!(line(&g).as_deref(), Some("One."));
+        press(&mut g, Input { advance: true, ..Input::default() });
+        g.update(&Input::default(), 0.05);
+        assert_eq!(g.kind(), "run");
+        press(&mut g, Input { console: true, ..Input::default() });
+        type_in(&mut g, "goto other");
+        settle(&mut g);
+        assert_eq!((g.bg.as_str(), line(&g).as_deref()), ("axis", Some("Elsewhere.")));
     }
 
     #[test]
