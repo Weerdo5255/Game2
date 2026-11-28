@@ -41,6 +41,9 @@ pub fn find(dir: &Path, stem: &str) -> Option<PathBuf> {
 pub struct Audio {
     dir: Option<PathBuf>,
     pub muted: bool,
+    /// The player's volume settings, 0 to 1 (music is then scaled to sit under the voices).
+    music_level: f32,
+    voice_level: f32,
     /// What was started, in order: "music calm", "music off", "voice p ...".
     pub log: Vec<String>,
     music: String,
@@ -56,7 +59,8 @@ struct Output {
     voice: Option<rodio::Sink>,
 }
 
-#[cfg(feature = "audio")]
+/// Music at full volume, kept well under the voices.
+#[cfg_attr(not(feature = "audio"), allow(dead_code))]
 const MUSIC_VOLUME: f32 = 0.35;
 
 impl Audio {
@@ -74,6 +78,8 @@ impl Audio {
         Audio {
             dir,
             muted: false,
+            music_level: 1.0,
+            voice_level: 1.0,
             log: Vec::new(),
             music: String::new(),
             #[cfg(feature = "audio")]
@@ -84,6 +90,50 @@ impl Audio {
     /// Whether this story has any sound at all.
     pub fn available(&self) -> bool {
         self.dir.is_some()
+    }
+
+    /// How loud the music plays now, muting included.
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
+    pub fn music_gain(&self) -> f32 {
+        if self.muted { 0.0 } else { MUSIC_VOLUME * self.music_level }
+    }
+
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
+    pub fn voice_gain(&self) -> f32 {
+        if self.muted { 0.0 } else { self.voice_level }
+    }
+
+    /// Set the music and voice volumes (0 to 1), changing what is playing too.
+    pub fn set_levels(&mut self, music: f32, voice: f32) {
+        self.music_level = music.clamp(0.0, 1.0);
+        self.voice_level = voice.clamp(0.0, 1.0);
+        self.apply_gain();
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.apply_gain();
+    }
+
+    fn apply_gain(&self) {
+        #[cfg(feature = "audio")]
+        if let Some(out) = &self.out {
+            if let Some(m) = &out.music {
+                m.set_volume(self.music_gain());
+            }
+            if let Some(v) = &out.voice {
+                v.set_volume(self.voice_gain());
+            }
+        }
+    }
+
+    /// Whether a line is still being spoken (auto-advance waits for it).
+    pub fn speaking(&self) -> bool {
+        #[cfg(feature = "audio")]
+        if let Some(Some(v)) = self.out.as_ref().map(|o| &o.voice) {
+            return !v.empty();
+        }
+        false
     }
 
     pub fn current_music(&self) -> &str {
@@ -121,8 +171,10 @@ impl Audio {
             });
         }
         #[cfg(feature = "audio")]
+        let gain = self.music_gain();
+        #[cfg(feature = "audio")]
         if let Some(out) = &mut self.out {
-            out.music = path.and_then(|p| Self::sink(out, &p, true, if self.muted { 0.0 } else { MUSIC_VOLUME }));
+            out.music = path.and_then(|p| Self::sink(out, &p, true, gain));
         }
     }
 
@@ -136,8 +188,10 @@ impl Audio {
         let Some(path) = path else { return };
         self.log.push(format!("voice {} {}", who, path.file_name().unwrap_or_default().to_string_lossy()));
         #[cfg(feature = "audio")]
+        let gain = self.voice_gain();
+        #[cfg(feature = "audio")]
         if let Some(out) = &mut self.out {
-            out.voice = Self::sink(out, &path, false, if self.muted { 0.0 } else { 1.0 });
+            out.voice = Self::sink(out, &path, false, gain);
         }
     }
 
@@ -145,19 +199,6 @@ impl Audio {
         #[cfg(feature = "audio")]
         if let Some(out) = &mut self.out {
             out.voice = None;
-        }
-    }
-
-    pub fn toggle_mute(&mut self) {
-        self.muted = !self.muted;
-        #[cfg(feature = "audio")]
-        if let Some(out) = &self.out {
-            if let Some(m) = &out.music {
-                m.set_volume(if self.muted { 0.0 } else { MUSIC_VOLUME });
-            }
-            if let Some(v) = &out.voice {
-                v.set_volume(if self.muted { 0.0 } else { 1.0 });
-            }
         }
     }
 }
@@ -222,5 +263,17 @@ mod tests {
         let mut none = Audio::new(None, false);
         none.say("p", "Hello.");
         assert!(none.log.is_empty() && !none.available());
+    }
+
+    #[test]
+    fn volume_settings_scale_and_mute_wins() {
+        let mut audio = Audio::new(None, false);
+        assert_eq!(audio.music_gain(), MUSIC_VOLUME);
+        audio.set_levels(0.5, 2.0);
+        assert_eq!((audio.music_gain(), audio.voice_gain()), (MUSIC_VOLUME * 0.5, 1.0));
+        audio.set_muted(true);
+        assert_eq!((audio.music_gain(), audio.voice_gain()), (0.0, 0.0));
+        audio.set_muted(false);
+        assert!(audio.voice_gain() > 0.0 && !audio.speaking());
     }
 }

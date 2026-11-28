@@ -16,3 +16,7 @@ __pycache__/
 
 # temporary working copies made by agent workflows
 /.claude/worktrees/
+# per-story saves and the lines already read
+saves/
+# F12 screenshots
+/screenshots

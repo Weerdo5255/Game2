@@ -38,17 +38,74 @@ requirement: `cargo run --release --no-default-features`.
 The game renders at 1152x648. The window is resizable; `--window 800x450`
 sets its starting size.
 
+`--start LABEL` begins at a scene, and these flags (each may be repeated)
+begin it in a chosen state, which is how the editor's "play from here
+with..." launches it:
+
+| Flag | Starting state |
+|---|---|
+| `--set ID=N` | a property's value; for an event, `--set event.NAME=1` (or the bare event name) turns it on and `=0` off; `--set WHO.THING=N` is the same as `--has` |
+| `--time HH:MM` | the time of day on the first day (for a story that keeps a clock) |
+| `--has WHO:THING=N` | how much of an attribute, item or piece of information a character has |
+
+A name the story does not have, or a value that is not a whole number, is
+reported on stderr and left out; the game still starts.
+
 ## Controls
 
 | Key | Action |
 |---|---|
 | Enter / Space / Z / left click | advance text, confirm |
 | Up / Down (or W / S), mouse | pick a choice |
-| Ctrl (hold) | skip text |
+| Ctrl (hold) | skip text already read |
+| K | skip on / off, without holding a key |
+| A | auto-advance on / off |
+| H, Page Up, mouse wheel up | history of what was said and chosen |
+| Tab (hold), right click (on / off) | hide the text box to look at the picture |
+| F12 | screenshot, to `screenshots/screenshot_NNNN.png` |
+| O | settings |
+| F11 | fullscreen on / off |
 | M | sound off / on |
 | I | who has what (in a story where characters have things) |
-| F5 / F9 | save / load (one slot, `below_stairs.sav`) |
-| Esc | back to title; quit from title |
+| F5 / F9 | quick save / quick load |
+| Shift+F5 / Shift+F9 | save screen / load screen (Auto, Quick and three slots) |
+| Esc | back to title (asking first if something would be lost); quit from title |
+
+In the history, Up / Down or the wheel move through it, Enter plays the
+line's recording again, and Esc, H, or Down past the newest line close it.
+
+### Saving
+
+Each story keeps its own saves, in a `saves` folder beside its story file
+(`saves/<name>` for a story file not called `story.txt`; the built-in story,
+which has no file, uses `~/.local/share/below-stairs/built-in`). `--save-dir
+DIR` puts them elsewhere. The game saves by itself into the **Auto** slot at
+each chapter card, before each choice, and when the window is closed;
+**Continue** on the title screen loads the newest save. A save records the
+scene and how far into it the game was, as well as a fingerprint of the
+story, so a story that has been edited since still resumes in the same scene
+(at the same line if it is still there), with a note saying so. A save from
+a different story is refused. An old `below_stairs.sav` in the working
+directory is still offered by Continue until there is a newer save.
+
+Esc during play asks before going back to the title if anything has
+happened since the last save or auto-save.
+
+### Settings
+
+**Settings** on the title screen (or O at any time) sets the text speed
+(slow, normal, fast, instant), auto-advance and how long it waits on a
+finished page (it also waits for a line's recording to end), music and voice
+volume, sound on or muted, fullscreen, and whether skipping goes through
+text not yet read. They are kept in `~/.config/below-stairs/settings.txt`
+(or under `$XDG_CONFIG_HOME`) and read at start-up. A headless run
+(`--autoplay`) uses the defaults and keeps no saves unless given
+`--save-dir`.
+
+Skipping (Ctrl held, or K) passes only lines read before, in any earlier
+play-through, and stops at the first new one ("Unread text: skip stopped")
+unless the skip setting is "All text"; it never passes a choice. The lines
+read are kept in `read.txt` in the save folder.
 
 The two meters top right are **Detente** (how close the lords are to a deal)
 and **Suspicion** (how close you are to the algae vats).
@@ -512,7 +569,10 @@ cargo run --release --features world3d
 | Up / Down | pick a choice |
 | hold Tab | hide the text to look around |
 
-Everything else is as in the table under Controls. A build without the
+Everything else is as in the table under Controls, except that A walks
+rather than toggling auto-advance (it still does over a painting), the
+right mouse button looks around rather than hiding the text, and Left /
+Right change a setting only while the settings screen is open. A build without the
 feature plays the same stories and shows the paintings instead, saying so
 once; `--2d` asks for that on purpose. All seven places the game paints
 have a 3D build, each a description in `assets/places/` of simple shapes,
@@ -862,6 +922,16 @@ cargo build && node tools/editor_art_e2e.js
 ```bash
 cargo build && node tools/editor_chapters_e2e.js
 ```
+
+Starting in a chosen state (`--set`, `--time`, `--has`) and the save folder
+are checked headless, with no browser:
+
+```bash
+cargo build && node tools/game_start_state_e2e.js
+```
+
+`BSAS_SHOTS=DIR cargo test every_screen` writes the history, settings,
+save/load and "return to title?" screens as pictures, to look at.
 
 The second covers the story library and the Art view, against a mock ComfyUI
 server (also needs Python 3); the third covers chapters.

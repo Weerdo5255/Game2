@@ -1471,6 +1471,17 @@ pub struct Script {
     pub world: HashSet<String>,
     pub clock: Option<ClockDef>,
     pub things: Vec<ThingDef>,
+    /// Every scene and the command it starts at, in the order the story lists them.
+    pub scenes: Vec<(String, usize)>,
+}
+
+/// A 64-bit FNV-1a hash: a cheap, stable fingerprint for saves and read lines.
+pub fn fnv(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in bytes {
+        h = (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 impl Doc {
@@ -1518,9 +1529,11 @@ impl Script {
     pub fn compile(doc: &Doc) -> Script {
         let mut cmds = Vec::new();
         let mut labels = HashMap::new();
+        let mut scenes = Vec::new();
         let slot = |s: &str| SLOTS.iter().position(|x| *x == s);
         for scene in &doc.scenes {
             labels.entry(scene.label.clone()).or_insert(cmds.len());
+            scenes.push((scene.label.clone(), cmds.len()));
             for item in &scene.items {
                 cmds.push(match item.clone() {
                     Item::Say { who, text } => Cmd::Say { who, text },
@@ -1555,7 +1568,65 @@ impl Script {
         for c in &mut characters {
             c.schedule.sort_by_key(|stop| stop.at);
         }
-        Script { title: doc.title.clone(), subtitle: doc.subtitle.clone(), cmds, labels, characters, vars: doc.vars.clone(), world, clock: doc.clock.clone(), things: doc.things.clone() }
+        Script { title: doc.title.clone(), subtitle: doc.subtitle.clone(), cmds, labels, characters, vars: doc.vars.clone(), world, clock: doc.clock.clone(), things: doc.things.clone(), scenes }
+    }
+
+    /// A fingerprint of what the story does (its commands and where its
+    /// scenes start), so a save can tell whether it was made with this very
+    /// story. Tidying the file's layout or moving scenes on the map leaves it alone.
+    pub fn fingerprint(&self) -> u64 {
+        let mut text = format!("{:?}", self.cmds);
+        for (label, pc) in &self.scenes {
+            text += &format!("\n{}={}", label, pc);
+        }
+        fnv(text.as_bytes())
+    }
+
+    /// A fingerprint of one command, to find the same line again in an edited story.
+    pub fn cmd_print(&self, pc: usize) -> Option<u64> {
+        self.cmds.get(pc).map(|c| fnv(format!("{:?}", c).as_bytes()))
+    }
+
+    /// The commands of a scene, as a range of indices (empty for a scene with none).
+    pub fn scene_range(&self, label: &str) -> Option<std::ops::Range<usize>> {
+        let i = self.scenes.iter().position(|(l, _)| l == label)?;
+        let start = self.scenes[i].1;
+        let end = self.scenes.get(i + 1).map_or(self.cmds.len(), |(_, pc)| *pc);
+        Some(start..end)
+    }
+
+    /// The scene a command belongs to, and how far into it it is.
+    pub fn label_at(&self, pc: usize) -> Option<(&str, usize)> {
+        // (a scene with no commands starts where the next one does: the later one holds the command)
+        self.scenes.iter().rev().find(|(_, start)| *start <= pc).map(|(l, start)| (l.as_str(), pc - start))
+    }
+
+    /// The command `offset` into a scene, kept within that scene.
+    pub fn pc_of(&self, label: &str, offset: usize) -> Option<usize> {
+        let r = self.scene_range(label)?;
+        Some(if r.is_empty() { r.start } else { (r.start + offset).min(r.end - 1) })
+    }
+
+    /// Every event the story turns on or off, or tests.
+    pub fn event_names(&self) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let mut tested = |c: &Cond| {
+            if let Some(e) = c.var.strip_prefix("event.") {
+                names.insert(e.to_string());
+            }
+        };
+        for cmd in &self.cmds {
+            match cmd {
+                Cmd::If(c, _) => tested(c),
+                Cmd::Choice(opts) => opts.iter().filter_map(|o| o.cond.as_ref()).for_each(&mut tested),
+                _ => {}
+            }
+        }
+        for c in &self.characters {
+            c.interrupts.iter().for_each(|i| tested(&i.when));
+        }
+        names.extend(self.cmds.iter().filter_map(|c| if let Cmd::Event(name, _) = c { Some(name.clone()) } else { None }));
+        names
     }
 
     pub fn character(&self, id: &str) -> Option<&CharDef> {
@@ -2218,5 +2289,28 @@ mod tests {
         vm.jump(&s, "start");
         vm.next(&s);
         assert_eq!(vm.var("gold"), 7);
+    }
+
+    #[test]
+    fn a_command_is_found_by_scene_and_offset() {
+        let (doc, errors) = Doc::parse("*a\nn: one\nn: two\n*empty\n*b\nn: three\nchoice\n- [event.alarm == 1] Go => a\n- Stay => b\nevent bell\n");
+        assert!(errors.is_empty(), "{:?}", errors);
+        let s = Script::compile(&doc);
+        assert_eq!(s.label_at(0), Some(("a", 0)));
+        assert_eq!(s.label_at(1), Some(("a", 1)));
+        // an empty scene holds nothing: the command belongs to the scene after it
+        assert_eq!(s.label_at(2), Some(("b", 0)));
+        assert_eq!(s.pc_of("a", 1), Some(1));
+        assert_eq!(s.pc_of("a", 9), Some(1));
+        assert_eq!(s.pc_of("b", 1), Some(3));
+        assert_eq!(s.pc_of("gone", 0), None);
+        assert_eq!(s.scene_range("empty"), Some(2..2));
+        assert_eq!(s.event_names().into_iter().collect::<Vec<_>>(), ["alarm", "bell"]);
+        // the fingerprint follows what the story does, not how it is laid out
+        let (spaced, _) = Doc::parse("*a\n\nn: one\nn: two\n*empty\n*b\nn: three\nchoice\n- [event.alarm == 1] Go => a\n- Stay => b\nevent bell\n");
+        assert_eq!(Script::compile(&spaced).fingerprint(), s.fingerprint());
+        let (changed, _) = Doc::parse("*a\nn: one!\n");
+        assert_ne!(Script::compile(&changed).fingerprint(), s.fingerprint());
+        assert_eq!(Script::compile(&changed).cmd_print(9), None);
     }
 }

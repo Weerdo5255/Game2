@@ -1,0 +1,88 @@
+// End-to-end test of starting the game in a chosen state, as the editor's
+// "play from here with..." does (--set, --time, --has), and of the per-story
+// save folder: played headless, no browser needed.
+//
+//   cargo build && node tools/game_start_state_e2e.js
+const { spawnSync } = require('child_process');
+const fs = require('fs'), os = require('os'), path = require('path');
+const root = path.join(__dirname, '..');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'story-start-'));
+const exe = path.join(root, 'target', 'debug', process.platform === 'win32' ? 'below-stairs.exe' : 'below-stairs');
+const assert = (c, m) => { if (!c) { console.log('FAIL: ' + m); process.exitCode = 1; } else console.log('ok: ' + m); };
+
+// each test ends somewhere different, so the ending says which state the run began in
+const STORY = `title Starting Points
+clock 07:00 | 1
+character q | Quince | #ffd27f | q
+var heat | Suspicion | 0 | meter=4 bad
+item key | Brass key | 0
+
+*start
+card One | The first
+bg pantry
+q: Good morning.
+if event.alarm == 1 goto alarm
+if q.key >= 2 goto keys
+if clock >= 1200 goto late
+if heat >= 3 goto hot
+choice
+- Wait => calm
+- Leave => calm
+
+*calm
+end Calm | Nothing happened.
+
+*alarm
+end Alarm | The bells rang.
+
+*keys
+end Keys | Quince had keys.
+
+*late
+end Late | It was late.
+
+*hot
+end Hot | Suspicion ran high.
+`;
+
+const story = path.join(tmp, 'story.txt');
+fs.writeFileSync(story, STORY);
+const play = (...extra) => {
+  const r = spawnSync(exe, ['--procedural', '--story', story, '--autoplay', '0', ...extra], { encoding: 'utf8' });
+  return { ending: (r.stdout.split('\n').find(l => l.startsWith('ending:')) || '').replace(/ \(.*/, ''), err: r.stderr, status: r.status };
+};
+
+let r = play();
+assert(r.ending === 'ending: Calm' && r.err === '', 'with no flags the story plays as written: ' + r.ending);
+r = play('--set', 'heat=3');
+assert(r.ending === 'ending: Hot', '--set gives a property its value: ' + r.ending);
+r = play('--set', 'event.alarm=1');
+assert(r.ending === 'ending: Alarm', '--set event.NAME=1 turns an event on: ' + r.ending);
+r = play('--set', 'alarm=1');
+assert(r.ending === 'ending: Alarm', '... and so does the bare event name: ' + r.ending);
+r = play('--has', 'q:key=2');
+assert(r.ending === 'ending: Keys', '--has gives a character things: ' + r.ending);
+r = play('--time', '21:30');
+assert(r.ending === 'ending: Late', '--time sets the clock: ' + r.ending);
+r = play('--start', 'start', '--set', 'heat=3', '--set', 'heat=0', '--time', '08:00');
+assert(r.ending === 'ending: Calm', 'flags repeat, the last one winning: ' + r.ending);
+
+r = play('--set', 'nonsense=4', '--set', 'heat=lots', '--has', 'z:key=1', '--has', 'q:hat=1', '--time', '25:99', '--set', 'heat=3');
+assert(r.status === 0 && r.ending === 'ending: Hot', 'unknown names and bad values are ignored, the rest used: ' + r.ending);
+for (const word of ['nonsense', 'heat=lots', "'z'", "'hat'", '25:99']) assert(r.err.includes(word), 'and reported on stderr: ' + word);
+
+// a story with no clock says so about --time
+const plain = path.join(tmp, 'plain.txt');
+fs.writeFileSync(plain, STORY.replace('clock 07:00 | 1\n', '').replace('if clock >= 1200 goto late\n', ''));
+const p = spawnSync(exe, ['--procedural', '--story', plain, '--autoplay', '0', '--time', '21:30'], { encoding: 'utf8' });
+assert(p.status === 0 && p.stderr.includes('keeps no clock'), '--time on a story without a clock is reported, not fatal');
+
+// saves: a headless run keeps none unless given a folder
+assert(!fs.existsSync(path.join(tmp, 'saves')), 'a headless run writes no saves of its own');
+const saves = path.join(tmp, 'my-saves');
+spawnSync(exe, ['--procedural', '--story', story, '--autoplay', '0', '--save-dir', saves], { encoding: 'utf8' });
+const auto = fs.existsSync(path.join(saves, 'auto.sav')) ? fs.readFileSync(path.join(saves, 'auto.sav'), 'utf8') : '';
+assert(auto.includes('story=Starting Points') && auto.includes('label=start'), 'with --save-dir the chapter card and the choice are auto-saved, by scene');
+assert(fs.existsSync(path.join(saves, 'read.txt')), 'and the lines read are remembered for skipping');
+
+fs.rmSync(tmp, { recursive: true, force: true });
