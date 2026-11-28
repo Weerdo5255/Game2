@@ -934,6 +934,8 @@ impl State {
         // decode and check every carried file before anything is written
         let mut files = Vec::new();
         let mut skipped = Vec::new();
+        // a 3D room may come for one of the game's places, or for a place painted in the same file
+        let painted: Vec<&str> = given.files.keys().filter_map(|k| k.strip_prefix("paintings/")?.strip_suffix(".json")).filter(|n| crate::painting::usable_name(n)).collect();
         for (name, data) in &given.files {
             let bytes = carried_file(name).and_then(|place| Some((place, base64_decode(data)?)));
             match bytes {
@@ -941,7 +943,7 @@ impl State {
                     if !bytes.is_empty()
                         && (folder != "enhanced" || png_size_ok(&bytes))
                         && (folder != "world/models" || model_bytes_ok(file, &bytes))
-                        && (folder != "world" || ((art::BACKGROUNDS.contains(&file.trim_end_matches(".json")) || crate::painting::usable_name(file.trim_end_matches(".json"))) && place_from(&bytes).is_some()))
+                        && (folder != "world" || ((art::BACKGROUNDS.contains(&file.trim_end_matches(".json")) || painted.contains(&file.trim_end_matches(".json"))) && place_from(&bytes).is_some()))
                         && (folder != "paintings" || (crate::painting::usable_name(file.trim_end_matches(".json")) && painting_from(&bytes).is_some())) =>
                 {
                     // a place or painting is written as this build understands it, not as it came
