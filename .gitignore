@@ -13,3 +13,7 @@ __pycache__/
 .removed/
 # Godot's own cache of imported files
 /godot/.godot/
+# per-story saves and the lines already read
+saves/
+# F12 screenshots
+/screenshots

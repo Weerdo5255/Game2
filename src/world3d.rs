@@ -12,6 +12,10 @@
 //!   Left / Right    turn (or Q/E)   right mouse drag look around
 //!   Up / Down       pick a choice   Enter / Space / click: advance
 //!   Tab (held)      hide the text to look around
+//!   F12             screenshot          F11  fullscreen
+//!   (and the story's own keys, as in the 2D window: H history, K skip,
+//!   O settings, Shift+F5/F9 save and load screens; A toggles auto-advance
+//!   only over a painting, since it walks in a 3D place)
 //!
 //! With the `vr` feature and `--vr` the same world is shown in a headset
 //! through OpenXR: see the `vr` module at the end of this file.
@@ -20,14 +24,14 @@ use std::collections::HashMap;
 #[cfg(feature = "vr")]
 use std::f32::consts::{PI, TAU};
 
-use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::pbr::{DistanceFog, FogFalloff, NotShadowCaster};
 use bevy::prelude::*;
 use bevy::render::camera::Viewport;
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
-use bevy::window::{PrimaryWindow, WindowResolution};
+use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode, WindowResolution};
 use bevy::winit::WinitSettings;
 
 use crate::art;
@@ -123,6 +127,10 @@ struct Runner {
     alpha: [u8; 256],
     shot_timer: Option<f32>,
     auto: f32,
+    /// Shown in a headset, which has no window to make fullscreen.
+    vr: bool,
+    /// "Saved screenshot_0003.png", held back a few frames so that it is not in the picture.
+    shot_note: Option<(String, u32)>,
 }
 
 /// The place being shown: its description, and what stands in the way in it.
@@ -169,6 +177,8 @@ pub fn run(game: Game, opts: Options) {
         alpha: std::array::from_fn(|a| (255.0 * (1.0 - (1.0 - a as f32 / 255.0).powf(2.2))).round() as u8),
         shot_timer: None,
         auto: 0.0,
+        vr: opts.vr,
+        shot_note: None,
     };
     let window = WindowPlugin {
         primary_window: Some(Window { title: opts.title, resolution: WindowResolution::new(opts.size.0 as f32, opts.size.1 as f32), ..default() }),
@@ -253,8 +263,8 @@ fn frame(
     mut images: ResMut<Assets<Image>>,
     mut ambient: ResMut<AmbientLight>,
     mut clear: ResMut<ClearColor>,
-    (keys, buttons, motion, time, headset, mut body, assets): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<Time>, Res<Headset>, ResMut<Body>, Res<AssetServer>),
-    window: Single<&Window, With<PrimaryWindow>>,
+    (keys, buttons, motion, time, headset, mut body, assets, wheel): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>, Res<Time>, Res<Headset>, ResMut<Body>, Res<AssetServer>, Res<AccumulatedMouseScroll>),
+    mut window: Single<&mut Window, With<PrimaryWindow>>,
     mut eye: Single<(&mut Transform, &mut DistanceFog, &mut Camera), (With<Eye>, Without<CastSlot>, Without<Overlay>, Without<FigureSlot>)>,
     mut cast: Query<(&CastSlot, &mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>), (Without<Eye>, Without<Overlay>, Without<FigureSlot>)>,
     mut figures: Query<(&FigureSlot, Entity, &mut Transform, &mut Visibility, Option<&Children>), (Without<Eye>, Without<Overlay>, Without<CastSlot>)>,
@@ -274,16 +284,32 @@ fn frame(
         .cursor_position()
         .map(|p| (((p.x - (ww - W as f32 * scale) / 2.0) / scale) as i32, ((p.y - (wh - H as f32 * scale) / 2.0) / scale) as i32))
         .unwrap_or(run.last_mouse);
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    // while a menu or the history is open, the arrows are its own and nobody walks
+    let menu = run.game.menu_open();
     let mut inp = Input {
         advance: pressed(&[KeyCode::Space, KeyCode::Enter, KeyCode::KeyZ]) || headset.advance,
         // W and S walk in a 3D place; over a painting they pick, as ever
         up: pressed(&[KeyCode::ArrowUp]) || (!in_world && pressed(&[KeyCode::KeyW])) || headset.up,
-        down: pressed(&[KeyCode::ArrowDown]) || (!in_world && pressed(&[KeyCode::KeyS])) || headset.down,
+        down: pressed(&[KeyCode::ArrowDown, KeyCode::PageDown]) || (!in_world && pressed(&[KeyCode::KeyS])) || headset.down,
+        left: menu && pressed(&[KeyCode::ArrowLeft]),
+        right: menu && pressed(&[KeyCode::ArrowRight]),
         skip: keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight),
-        save: pressed(&[KeyCode::F5]),
-        load: pressed(&[KeyCode::F9]),
+        skip_toggle: pressed(&[KeyCode::KeyK]),
+        auto_toggle: !in_world && pressed(&[KeyCode::KeyA]),
+        save: pressed(&[KeyCode::F5]) && !shift,
+        load: pressed(&[KeyCode::F9]) && !shift,
+        save_menu: pressed(&[KeyCode::F5]) && shift,
+        load_menu: pressed(&[KeyCode::F9]) && shift,
+        settings: pressed(&[KeyCode::KeyO]),
+        fullscreen: pressed(&[KeyCode::F11]),
         mute: pressed(&[KeyCode::KeyM]),
         ledger: pressed(&[KeyCode::KeyI]),
+        history: pressed(&[KeyCode::KeyH]),
+        scroll: if wheel.delta.y > 0.0 || pressed(&[KeyCode::PageUp]) { 1 } else if wheel.delta.y < 0.0 { -1 } else { 0 },
+        hide: keys.pressed(KeyCode::Tab),
+        yes: pressed(&[KeyCode::KeyY]),
+        no: pressed(&[KeyCode::KeyN]),
         back: pressed(&[KeyCode::Escape]),
         click: buttons.just_pressed(MouseButton::Left),
         mouse,
@@ -302,6 +328,29 @@ fn frame(
     if run.game.quit {
         exit.write(AppExit::Success);
         return;
+    }
+    // fullscreen, as the settings have it (a headset has no window to fill)
+    let mode = if run.game.settings.fullscreen { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
+    if window.mode != mode && !run.vr {
+        window.mode = mode;
+    }
+    if pressed(&[KeyCode::F12]) {
+        let dir = std::path::Path::new("screenshots");
+        let path = crate::next_screenshot(dir);
+        match std::fs::create_dir_all(dir) {
+            Ok(()) => {
+                run.shot_note = Some((format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()), 0));
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+            }
+            Err(e) => run.game.notify(&format!("Screenshot failed: {}", e)),
+        }
+    }
+    if let Some((msg, frames)) = &mut run.shot_note {
+        *frames += 1;
+        if *frames > 5 {
+            run.game.notify(msg);
+            run.shot_note = None;
+        }
     }
     let kind = run.game.kind();
     // the world is drawn where the story's frame is: the same letterboxed part of the window
@@ -344,7 +393,7 @@ fn frame(
     }
 
     // ---- walking and looking
-    if let Some(place) = &run.place {
+    if let (Some(place), false) = (&run.place, menu) {
         let turn = (keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyQ)) as i32 - (keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyE)) as i32;
         run.yaw += turn as f32 * 1.9 * dt + headset.turn;
         if buttons.pressed(MouseButton::Right) {

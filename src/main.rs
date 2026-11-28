@@ -6,6 +6,9 @@
 //!   cargo run --release -- --story FILE    use another story file
 //!   cargo run --release -- --start LABEL   begin at a scene
 //!   cargo run --release -- --silent        no music or voices
+//!   cargo run --release -- --start LABEL --set ID=N --time HH:MM --has WHO:THING=N
+//!       begin in a chosen state (each repeatable; the editor's "play from here with...")
+//!   cargo run --release -- --save-dir DIR  keep saves in DIR (default: "saves" beside the story)
 //!   cargo run --release -- --export-godot godot   write the game as a Godot 4 project (--force to overwrite scenes and pictures;
 //!                                                 --godot-mode 2d or 3d for a game that is all paintings, or all 3D)
 //!   cargo run --release --features world3d   places marked 3D become a world to walk through
@@ -70,6 +73,8 @@ fn load_story(explicit: Option<PathBuf>) -> (String, String) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    // every value of a flag that may be given more than once
+    let args_all = |name: &str| args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect::<Vec<String>>();
     let flag = |name: &str| args.iter().any(|a| a == name);
 
     if let Some(dir) = arg("--export-guides") {
@@ -212,6 +217,24 @@ fn main() {
     let mut game = Game::new(script, art_dir, sound);
     game.story_file = Some(story_path.clone());
 
+    // a chosen starting state; what the story does not have is said and left out
+    let (sets, has) = (parse_sets(&args_all("--set")), parse_has(&args_all("--has")));
+    let mut unused: Vec<String> = sets.1.into_iter().chain(has.1).collect();
+    unused.extend(game.set_preset(&sets.0, args_all("--time").last().map(String::as_str), &has.0));
+    for problem in unused {
+        eprintln!("ignored: {}", problem);
+    }
+    // saves and settings: a headless run keeps nothing unless told where
+    let save_dir = arg("--save-dir").map(PathBuf::from).or_else(|| if headless_run { None } else { default_save_dir(&story_path) });
+    if let Some(dir) = save_dir {
+        game.set_save_dir(dir, (!headless_run).then(|| PathBuf::from(game::LEGACY_SAVE)));
+    }
+    if !headless_run {
+        if let Some(dir) = config_home() {
+            game.set_settings_file(dir.join("below-stairs").join("settings.txt"));
+        }
+    }
+
     // (for pictures: the "who has what" panel open from the start)
     game.show_ledger(flag("--ledger"));
     if let Some(list) = arg("--autoplay") {
@@ -259,6 +282,92 @@ fn main() {
     }
 }
 
+/// `--set ID=N` values: (id, n) pairs, and what could not be read.
+fn parse_sets(values: &[String]) -> (Vec<(String, i32)>, Vec<String>) {
+    let mut out = (Vec::new(), Vec::new());
+    for v in values {
+        match v.split_once('=').and_then(|(id, n)| Some((id.trim().to_string(), n.trim().parse::<i32>().ok()?))) {
+            Some(pair) if !pair.0.is_empty() => out.0.push(pair),
+            _ => out.1.push(format!("--set {}: expected ID=N with N a whole number", v)),
+        }
+    }
+    out
+}
+
+/// `--has WHO:THING=N` values: (who, thing, n), and what could not be read.
+fn parse_has(values: &[String]) -> (Vec<(String, String, i32)>, Vec<String>) {
+    let mut out = (Vec::new(), Vec::new());
+    for v in values {
+        let parsed = v.split_once('=').and_then(|(k, n)| {
+            let (who, thing) = k.split_once(':')?;
+            Some((who.trim().to_string(), thing.trim().to_string(), n.trim().parse::<i32>().ok()?))
+        });
+        match parsed {
+            Some(t) if !t.0.is_empty() && !t.1.is_empty() => out.0.push(t),
+            _ => out.1.push(format!("--has {}: expected WHO:THING=N with N a whole number", v)),
+        }
+    }
+    out
+}
+
+/// A folder from an XDG variable, else under the home folder.
+fn user_dir(var: &str, under_home: &str) -> Option<PathBuf> {
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(under_home)))
+}
+
+fn config_home() -> Option<PathBuf> {
+    user_dir("XDG_CONFIG_HOME", ".config")
+}
+
+/// Where a story keeps its saves: in "saves" beside the story file, so they
+/// go where it goes (in "saves/<name>" for a story file not called story.txt,
+/// so two stories in one folder keep apart). The built-in story, which has
+/// no file, keeps them in the user's data folder.
+fn default_save_dir(story: &Path) -> Option<PathBuf> {
+    if !story.is_file() {
+        return user_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("below-stairs").join("built-in"));
+    }
+    let dir = story.parent().unwrap_or(Path::new(".")).join("saves");
+    let stem = story.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Some(if stem == "story" || stem.is_empty() { dir } else { dir.join(stem) })
+}
+
+/// The next free screenshot_NNNN.png in a folder.
+fn next_screenshot(dir: &Path) -> PathBuf {
+    (1..).map(|i| dir.join(format!("screenshot_{:04}.png", i))).find(|p| !p.exists()).unwrap()
+}
+
+/// The size of the screen, for a fullscreen window: minifb cannot say, so
+/// ask the display driver (Linux), else assume an ordinary 1080p screen.
+fn screen_size() -> (usize, usize) {
+    let from_drm = || -> Option<(usize, usize)> {
+        for e in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
+            let connected = std::fs::read_to_string(e.path().join("status")).map_or(false, |s| s.trim() == "connected");
+            let modes = std::fs::read_to_string(e.path().join("modes")).unwrap_or_default();
+            if let (true, Some((w, h))) = (connected, modes.lines().next().and_then(|m| m.split_once('x'))) {
+                return Some((w.parse().ok()?, h.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?));
+            }
+        }
+        None
+    };
+    from_drm().unwrap_or((1920, 1080))
+}
+
+/// A window: ordinary and resizable, or borderless over the whole screen.
+fn open_window(size: (usize, usize), fullscreen: bool) -> Result<Window, minifb::Error> {
+    let mut window = if fullscreen {
+        let (w, h) = screen_size();
+        let opts = WindowOptions { borderless: true, topmost: true, resize: false, ..WindowOptions::default() };
+        let mut window = Window::new("Below Stairs, Above Stars", w, h, opts)?;
+        window.set_position(0, 0);
+        window
+    } else {
+        Window::new("Below Stairs, Above Stars", size.0, size.1, WindowOptions { resize: true, ..WindowOptions::default() })?
+    };
+    window.set_target_fps(60);
+    Ok(window)
+}
+
 /// Where the frame sits inside a window of the given size: (scale, x offset, y offset).
 fn letterbox(ww: usize, wh: usize) -> (f32, f32, f32) {
     let (fw, fh) = (W as f32, H as f32);
@@ -291,19 +400,26 @@ fn present(canvas: &Canvas, out: &mut Vec<u32>, ww: usize, wh: usize) {
 
 fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
     let (fw, fh) = (W as usize, H as usize);
-    let opts = WindowOptions { resize: true, ..WindowOptions::default() };
-    let mut window = Window::new("Below Stairs, Above Stars", size.0, size.1, opts)?;
+    let mut fullscreen = game.settings.fullscreen;
+    let mut window = open_window(size, fullscreen)?;
     let mut scaled = Vec::new();
-    window.set_target_fps(60);
     let mut canvas = Canvas::new(W, H);
     let mut last = Instant::now();
     let (mut was_down, mut last_mouse) = (false, (0, 0));
+    // right click hides the text box until the next right click (Tab hides it while held)
+    let (mut was_right, mut hidden) = (false, false);
 
     while window.is_open() && !game.quit {
         let dt = last.elapsed().as_secs_f32().min(0.1);
         last = Instant::now();
         let pressed = |keys: &[Key]| keys.iter().any(|k| window.is_key_pressed(*k, KeyRepeat::No));
+        let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
         let down = window.get_mouse_down(MouseButton::Left);
+        let right = window.get_mouse_down(MouseButton::Right);
+        if right && !was_right {
+            hidden = !hidden;
+        }
+        was_right = right;
         // map window coordinates to the letterboxed frame
         let (ww, wh) = window.get_size();
         let (ww, wh) = (ww.max(1), wh.max(1));
@@ -312,15 +428,30 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             .get_mouse_pos(MouseMode::Pass)
             .map(|(x, y)| (((x - ox) / s) as i32, ((y - oy) / s) as i32))
             .unwrap_or(last_mouse);
+        let wheel = window.get_scroll_wheel().map_or(0.0, |(_, dy)| dy);
         let inp = Input {
             advance: pressed(&[Key::Space, Key::Enter, Key::Z]),
             up: pressed(&[Key::Up, Key::W]),
-            down: pressed(&[Key::Down, Key::S]),
+            down: pressed(&[Key::Down, Key::S, Key::PageDown]),
+            left: pressed(&[Key::Left]),
+            right: pressed(&[Key::Right]),
             skip: window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl),
-            save: pressed(&[Key::F5]),
-            load: pressed(&[Key::F9]),
+            skip_toggle: pressed(&[Key::K]),
+            auto_toggle: pressed(&[Key::A]),
+            save: pressed(&[Key::F5]) && !shift,
+            load: pressed(&[Key::F9]) && !shift,
+            save_menu: pressed(&[Key::F5]) && shift,
+            load_menu: pressed(&[Key::F9]) && shift,
+            settings: pressed(&[Key::O]),
+            fullscreen: pressed(&[Key::F11]),
             mute: pressed(&[Key::M]),
             ledger: pressed(&[Key::I]),
+            history: pressed(&[Key::H]),
+            // Page Up opens the history and goes back through it, as the wheel does
+            scroll: if wheel > 0.0 || pressed(&[Key::PageUp]) { 1 } else if wheel < 0.0 { -1 } else { 0 },
+            hide: window.is_key_down(Key::Tab) || hidden,
+            yes: pressed(&[Key::Y]),
+            no: pressed(&[Key::N]),
             back: pressed(&[Key::Escape]),
             click: down && !was_down,
             mouse,
@@ -331,6 +462,22 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
 
         game.update(&inp, dt);
         game.render(&mut canvas);
+        if pressed(&[Key::F12]) {
+            // the frame as drawn, at its own size, whatever the window's
+            let dir = Path::new("screenshots");
+            let path = next_screenshot(dir);
+            let msg = match std::fs::create_dir_all(dir).map_err(|e| e.to_string()).and_then(|_| canvas.save_png(&path, false)) {
+                Ok(()) => format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()),
+                Err(e) => format!("Screenshot failed: {}", e),
+            };
+            game.notify(&msg);
+        }
+        if game.settings.fullscreen != fullscreen {
+            // minifb cannot change a window's mode: a new window takes its place
+            fullscreen = game.settings.fullscreen;
+            window = open_window(size, fullscreen)?;
+            continue;
+        }
         if (ww, wh) == (fw, fh) {
             window.update_with_buffer(&canvas.px, fw, fh)?;
         } else {
@@ -405,5 +552,35 @@ fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &st
             "title" => return,
             _ => game.update(&Input { advance: true, ..Input::default() }, 0.0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_values_are_read_and_bad_ones_reported() {
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (sets, bad) = parse_sets(&strs(&["heat=3", " peace = -2 ", "event.alarm=1", "trust", "favor=lots"]));
+        assert_eq!(sets, vec![("heat".to_string(), 3), ("peace".to_string(), -2), ("event.alarm".to_string(), 1)]);
+        assert_eq!(bad.len(), 2);
+        let (has, bad) = parse_has(&strs(&["m:key=2", "q.key=1", ":key=1"]));
+        assert_eq!(has, vec![("m".to_string(), "key".to_string(), 2)]);
+        assert_eq!(bad.len(), 2);
+    }
+
+    #[test]
+    fn saves_live_beside_the_story_and_screenshots_take_the_next_number() {
+        let dir = std::env::temp_dir().join(format!("bsas-main-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("story.txt"), "").unwrap();
+        std::fs::write(dir.join("other.txt"), "").unwrap();
+        assert_eq!(default_save_dir(&dir.join("story.txt")), Some(dir.join("saves")));
+        assert_eq!(default_save_dir(&dir.join("other.txt")), Some(dir.join("saves").join("other")));
+        assert_eq!(next_screenshot(&dir), dir.join("screenshot_0001.png"));
+        std::fs::write(dir.join("screenshot_0001.png"), "").unwrap();
+        assert_eq!(next_screenshot(&dir), dir.join("screenshot_0002.png"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1,17 +1,27 @@
-//! Presentation layer: title screen, dialogue box, choices, HUD, save/load.
+//! Presentation layer: title screen, dialogue box, choices, HUD, save/load,
+//! history, settings.
 
 use crate::art;
 use crate::audio::Audio;
 use crate::gfx::*;
-use crate::script::{parse_color, Cmd, Script, Vm, NARRATOR};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use crate::script::{fnv, parse_color, Cmd, Script, Vm, NARRATOR};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 
-const SAVE_FILE: &str = "below_stairs.sav";
+/// Where saves went before each story had its own: still read if it is there.
+pub const LEGACY_SAVE: &str = "below_stairs.sav";
 const COLS: usize = 64;
 const LINES: usize = 4;
 const FADE_HALF: f32 = 0.3;
 const NARRATION: u32 = rgb(214, 222, 255);
+/// How many lines the history keeps.
+const BACKLOG: usize = 200;
+/// The speaker id a choice taken is kept under in the history.
+const CHOSE: &str = ">";
+/// Save slots: file stem and the name shown. The game writes "auto" by itself.
+const SAVE_SLOTS: [(&str, &str); 5] = [("auto", "Auto"), ("quick", "Quick"), ("slot1", "Slot 1"), ("slot2", "Slot 2"), ("slot3", "Slot 3")];
+/// The file (in the save folder) of lines already read, for skipping.
+const READ_FILE: &str = "read.txt";
 
 /// One frame of player input, independent of the windowing backend.
 #[derive(Default, Clone)]
@@ -19,16 +29,138 @@ pub struct Input {
     pub advance: bool,
     pub up: bool,
     pub down: bool,
+    /// Left and right change a value on the settings screen.
+    pub left: bool,
+    pub right: bool,
     pub skip: bool,
+    /// Turn skipping on or off without holding a key.
+    pub skip_toggle: bool,
+    /// Turn auto-advance on or off.
+    pub auto_toggle: bool,
+    /// Quick save and load.
     pub save: bool,
     pub load: bool,
+    /// Open the save or load screen.
+    pub save_menu: bool,
+    pub load_menu: bool,
+    pub settings: bool,
+    pub fullscreen: bool,
     pub mute: bool,
     /// Show or hide who has what.
     pub ledger: bool,
+    /// Open the history of what was said.
+    pub history: bool,
+    /// Mouse wheel: positive is up (back through the history).
+    pub scroll: i32,
+    /// The text box and HUD are hidden while this is set (the presenter decides: held or toggled).
+    pub hide: bool,
+    /// Answers to "are you sure?".
+    pub yes: bool,
+    pub no: bool,
     pub back: bool,
     pub click: bool,
     pub mouse: (i32, i32),
     pub mouse_moved: bool,
+}
+
+/// Text speeds the player can choose, in characters per second.
+const SPEEDS: [(&str, f32); 4] = [("Slow", 24.0), ("Normal", 48.0), ("Fast", 96.0), ("Instant", f32::INFINITY)];
+
+/// The player's own preferences, kept between runs in a small key=value file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// An index into SPEEDS.
+    pub speed: usize,
+    pub auto: bool,
+    /// Seconds a finished page waits before auto-advance moves on (plus a little per character).
+    pub auto_delay: f32,
+    /// Volumes, 0 to 10.
+    pub music: u32,
+    pub voice: u32,
+    pub muted: bool,
+    pub fullscreen: bool,
+    /// Skipping goes through lines not read yet as well.
+    pub skip_all: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { speed: 1, auto: false, auto_delay: 1.5, music: 10, voice: 10, muted: false, fullscreen: false, skip_all: false }
+    }
+}
+
+impl Settings {
+    pub fn cps(&self) -> f32 {
+        SPEEDS[self.speed.min(SPEEDS.len() - 1)].1
+    }
+
+    /// Read settings; anything missing or not understood keeps its default.
+    pub fn from_text(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            let (k, v) = (k.trim(), v.trim());
+            let on = v == "on" || v == "true" || v == "1";
+            match k {
+                "speed" => s.speed = SPEEDS.iter().position(|(n, _)| n.eq_ignore_ascii_case(v)).unwrap_or(s.speed),
+                "auto" => s.auto = on,
+                "auto_delay" => s.auto_delay = v.parse::<f32>().ok().filter(|d| d.is_finite()).map_or(s.auto_delay, |d| d.clamp(0.5, 5.0)),
+                "music" => s.music = v.parse::<u32>().map_or(s.music, |n| n.min(10)),
+                "voice" => s.voice = v.parse::<u32>().map_or(s.voice, |n| n.min(10)),
+                "muted" => s.muted = on,
+                "fullscreen" => s.fullscreen = on,
+                "skip" => s.skip_all = v == "all",
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn to_text(&self) -> String {
+        let on = |b: bool| if b { "on" } else { "off" };
+        format!(
+            "speed={}\nauto={}\nauto_delay={}\nmusic={}\nvoice={}\nmuted={}\nfullscreen={}\nskip={}\n",
+            SPEEDS[self.speed.min(SPEEDS.len() - 1)].0.to_lowercase(),
+            on(self.auto),
+            self.auto_delay,
+            self.music,
+            self.voice,
+            on(self.muted),
+            on(self.fullscreen),
+            if self.skip_all { "all" } else { "read" }
+        )
+    }
+}
+
+/// The rows of the settings screen.
+const SETTING_ROWS: [&str; 9] = ["Text speed", "Auto-advance", "Auto delay", "Music volume", "Voice volume", "Sound", "Fullscreen", "Skip", "Back"];
+
+/// A starting state for a test run (the editor's "play from here with..."):
+/// property values, events, the time of day, and who has what.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub vars: Vec<(String, i32)>,
+    pub events: Vec<(String, bool)>,
+    pub clock: Option<i32>,
+    pub holdings: Vec<(String, String, i32)>,
+}
+
+/// A screen over the game that has the keys while it is open.
+enum Menu {
+    Settings { sel: usize },
+    /// The save or load screen, with a line about what each slot holds.
+    Slots { sel: usize, saving: bool, info: Vec<Option<String>> },
+}
+
+/// What a save file holds, read but not yet put in place.
+struct Loaded {
+    pc: usize,
+    vm: Vm,
+    bg: String,
+    music: String,
+    slots: [Option<Slot>; 3],
+    dismissed: HashSet<String>,
+    /// Said once the game is back: how the save was fitted to an edited story.
+    note: Option<String>,
 }
 
 struct Slot {
@@ -88,6 +220,41 @@ pub struct Game {
     pub moves: Vec<String>,
     /// A record of what changed hands ("m key +1").
     pub exchanges: Vec<String>,
+    pub settings: Settings,
+    /// Where the settings are kept; none for a headless run, which keeps nothing.
+    settings_file: Option<PathBuf>,
+    /// This story's save folder; none means saving is off.
+    save_dir: Option<PathBuf>,
+    /// A save from before saves were kept per story, offered if nothing newer is.
+    legacy_save: Option<PathBuf>,
+    /// The save "Continue" loads: the newest one there is.
+    newest: Option<PathBuf>,
+    /// Fingerprint of the story as compiled, written into saves.
+    fingerprint: u64,
+    /// Something has happened since the last save (or auto-save).
+    pub dirty: bool,
+    /// "Return to title?" is being asked.
+    confirm: bool,
+    menu: Option<Menu>,
+    /// What was said and chosen, oldest first: (speaker id, text).
+    backlog: VecDeque<(String, String)>,
+    /// The history is open, at this entry counted back from the newest.
+    history: Option<usize>,
+    /// The text box and HUD are hidden for a look at the picture.
+    hide_ui: bool,
+    /// Lines read before (by speaker and words), so skipping can stop at new ones.
+    read: HashSet<u64>,
+    read_changed: bool,
+    /// The line on screen had been read before it was shown.
+    say_read: bool,
+    /// "Skip stopped" has been said for the line on screen.
+    skip_noted: bool,
+    /// Skipping by toggle rather than a held key.
+    skip_on: bool,
+    /// How long the page on screen has been fully shown, for auto-advance.
+    auto_t: f32,
+    /// A starting state applied to every fresh run.
+    preset: Option<Preset>,
 }
 
 impl Game {
@@ -140,14 +307,52 @@ fn choice_layout(opts: &[(Vec<String>, String)]) -> (i32, i32, Vec<(i32, i32)>) 
     (top, total, rows)
 }
 
-const TITLE_ITEMS: [&str; 3] = ["New Game", "Continue", "Quit"];
+const TITLE_ITEMS: [&str; 5] = ["New Game", "Continue", "Load", "Settings", "Quit"];
 
 fn title_item_y(i: usize) -> i32 {
-    392 + i as i32 * 44
+    362 + i as i32 * 36
+}
+
+/// Rows of a centred menu panel: (top of panel, height, y of each row).
+fn menu_layout(rows: usize) -> (i32, i32, Vec<i32>) {
+    let h = 96 + rows as i32 * 34;
+    let top = (H - h) / 2;
+    (top, h, (0..rows).map(|i| top + 70 + i as i32 * 34).collect())
+}
+
+/// Which row of a menu the mouse is over.
+fn menu_hit(inp: &Input, rows: usize) -> Option<usize> {
+    let (_, _, ys) = menu_layout(rows);
+    ys.iter().position(|y| inp.mouse.1 >= y - 8 && inp.mouse.1 < y + 26 && (inp.mouse.0 - W / 2).abs() < 400)
+}
+
+/// How long ago something was, said briefly.
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A line as remembered for skipping: who said it and the words.
+fn line_print(who: &str, text: &str) -> u64 {
+    fnv(format!("{}\n{}", who, text.trim()).as_bytes())
+}
+
+/// Read a save file's keys, in order.
+fn save_pairs(text: &str) -> Vec<(&str, &str)> {
+    text.lines().filter_map(|l| l.split_once('=')).collect()
 }
 
 impl Game {
     pub fn new(script: Script, art_dir: Option<PathBuf>, audio: Audio) -> Game {
+        let script_print = script.fingerprint();
         Game {
             vm: Vm::new(&script),
             script,
@@ -174,11 +379,172 @@ impl Game {
             exchanges: Vec::new(),
             cur_pc: 0,
             quit: false,
+            fingerprint: script_print,
+            settings: Settings::default(),
+            settings_file: None,
+            save_dir: None,
+            legacy_save: None,
+            newest: None,
+            dirty: false,
+            confirm: false,
+            menu: None,
+            backlog: VecDeque::new(),
+            history: None,
+            hide_ui: false,
+            read: HashSet::new(),
+            read_changed: false,
+            say_read: false,
+            skip_noted: false,
+            skip_on: false,
+            auto_t: 0.0,
+            preset: None,
         }
     }
 
-    fn has_save() -> bool {
-        std::path::Path::new(SAVE_FILE).exists()
+    /// Keep settings in this file: read them now, write them when they change.
+    pub fn set_settings_file(&mut self, path: PathBuf) {
+        self.settings = std::fs::read_to_string(&path).map(|t| Settings::from_text(&t)).unwrap_or_default();
+        self.settings_file = Some(path);
+        self.apply_settings();
+    }
+
+    /// Put the settings into effect where something other than the game reads them.
+    fn apply_settings(&mut self) {
+        self.audio.set_levels(self.settings.music as f32 / 10.0, self.settings.voice as f32 / 10.0);
+        self.audio.set_muted(self.settings.muted);
+    }
+
+    fn store_settings(&mut self) {
+        self.apply_settings();
+        if let Some(path) = &self.settings_file {
+            let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, self.settings.to_text()));
+            if let Err(e) = written {
+                self.note = Some((format!("Settings not saved: {}", e), 3.0));
+            }
+        }
+    }
+
+    /// Keep this story's saves (and the lines already read) in `dir`; `legacy`
+    /// is a save file from before, loaded by Continue while there is nothing newer.
+    pub fn set_save_dir(&mut self, dir: PathBuf, legacy: Option<PathBuf>) {
+        self.read = std::fs::read_to_string(dir.join(READ_FILE))
+            .map(|t| t.lines().filter_map(|l| u64::from_str_radix(l.trim(), 16).ok()).collect())
+            .unwrap_or_default();
+        self.save_dir = Some(dir);
+        self.legacy_save = legacy;
+        self.refresh_saves();
+    }
+
+    /// Start every fresh run from this state. Returns what could not be used
+    /// (names the story does not have), which is otherwise left out.
+    pub fn set_preset(&mut self, sets: &[(String, i32)], time: Option<&str>, has: &[(String, String, i32)]) -> Vec<String> {
+        let mut p = Preset::default();
+        let mut unused = Vec::new();
+        let events = self.script.event_names();
+        for (id, n) in sets {
+            if self.script.var_def(id).is_some() {
+                p.vars.push((id.clone(), *n));
+            } else if let Some(e) = id.strip_prefix("event.").filter(|e| events.contains(*e)).or(Some(id.as_str()).filter(|e| events.contains(*e))) {
+                p.events.push((e.to_string(), *n != 0));
+            } else if let Some((who, thing)) = id.split_once('.').filter(|(w, t)| self.script.character(w).is_some() && self.script.things.iter().any(|d| d.id == *t)) {
+                // `q.key` is how conditions name what someone has
+                p.holdings.push((who.to_string(), thing.to_string(), *n));
+            } else {
+                unused.push(format!("--set {}: the story has no property or event called '{}'", id, id));
+            }
+        }
+        if let Some(t) = time {
+            match (crate::script::parse_time(t), self.script.clock.is_some()) {
+                (Some(m), true) => p.clock = Some(m),
+                (None, _) => unused.push(format!("--time {}: not a time of day (HH:MM)", t)),
+                (_, false) => unused.push(format!("--time {}: the story keeps no clock", t)),
+            }
+        }
+        for (who, thing, n) in has {
+            if self.script.character(who).is_none() {
+                unused.push(format!("--has {}:{}: no character called '{}'", who, thing, who));
+            } else if !self.script.things.iter().any(|d| d.id == *thing) {
+                unused.push(format!("--has {}:{}: the story has no attribute, item or information called '{}'", who, thing, thing));
+            } else {
+                p.holdings.push((who.clone(), thing.clone(), *n));
+            }
+        }
+        self.preset = Some(p).filter(|p| *p != Preset::default());
+        unused
+    }
+
+    /// Put the preset state onto a fresh run.
+    fn apply_preset(&mut self) {
+        let Some(p) = &self.preset else { return };
+        for (id, n) in &p.vars {
+            self.vm.vars.insert(id.clone(), *n);
+        }
+        for (e, on) in &p.events {
+            if *on {
+                self.vm.events.insert(e.clone());
+            } else {
+                self.vm.events.remove(e);
+            }
+        }
+        if let Some(m) = p.clock {
+            // the time of day on the first day
+            self.vm.clock = m;
+        }
+        for (who, thing, n) in &p.holdings {
+            let n = self.script.things.iter().find(|d| d.id == *thing).map_or(*n, |d| d.fit(*n));
+            self.vm.holdings.insert((who.clone(), thing.clone()), n);
+        }
+    }
+
+    /// A short message at the top of the screen (the presenter's "screenshot saved").
+    pub fn notify(&mut self, msg: &str) {
+        self.note = Some((msg.to_string(), 2.5));
+    }
+
+    /// Something over the game has the keys: a menu, the history, a question.
+    #[cfg_attr(not(feature = "world3d"), allow(dead_code))]
+    pub fn menu_open(&self) -> bool {
+        self.confirm || self.menu.is_some() || self.history.is_some()
+    }
+
+    fn slot_path(&self, slot: &str) -> Option<PathBuf> {
+        self.save_dir.as_ref().map(|d| d.join(format!("{}.sav", slot)))
+    }
+
+    /// When a save was made: its own stamp, else the file's time.
+    fn saved_at(path: &Path) -> Option<u64> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let stamp = save_pairs(&text).iter().find(|(k, _)| *k == "saved").and_then(|(_, v)| v.parse().ok());
+        stamp.or_else(|| path.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()))
+    }
+
+    /// Find the newest save again (after saving, and on the way to the title).
+    fn refresh_saves(&mut self) {
+        let mine = SAVE_SLOTS.iter().filter_map(|(slot, _)| self.slot_path(slot)).filter_map(|p| Some((Game::saved_at(&p)?, p))).max_by_key(|(t, _)| *t).map(|(_, p)| p);
+        self.newest = mine.or_else(|| self.legacy_save.clone().filter(|p| p.is_file()));
+    }
+
+    fn has_save(&self) -> bool {
+        self.newest.is_some()
+    }
+
+    /// Write the lines read so far, if there are new ones.
+    fn persist_read(&mut self) {
+        let Some(dir) = &self.save_dir else { return };
+        if !std::mem::take(&mut self.read_changed) {
+            return;
+        }
+        let mut lines: Vec<String> = self.read.iter().map(|h| format!("{:016x}", h)).collect();
+        lines.sort();
+        let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(READ_FILE), lines.join("\n") + "\n"));
+    }
+
+    /// The window is closing: keep what was played since the last save in the auto slot.
+    pub fn on_close(&mut self) {
+        if self.dirty && self.save_dir.is_some() {
+            self.save_to("auto", true);
+        }
+        self.persist_read();
     }
 
     /// Bring the cast on stage into line with the characters' schedules:
@@ -249,9 +615,13 @@ impl Game {
     /// Begin a fresh run at any scene (the editor's "play from here").
     pub fn start_at(&mut self, label: &str) {
         self.reset_scene();
+        self.backlog.clear();
+        self.skip_on = false;
         self.vm = Vm::new(&self.script);
+        self.apply_preset();
         self.vm.jump(&self.script, label);
         self.run();
+        self.dirty = false;
     }
 
     /// Display name and name-tag colour of a speaker.
@@ -264,7 +634,22 @@ impl Game {
 
     fn to_title(&mut self) {
         self.reset_scene();
+        self.persist_read();
+        self.refresh_saves();
+        self.backlog.clear();
+        self.history = None;
+        self.confirm = false;
+        self.skip_on = false;
+        self.dirty = false;
         self.mode = Mode::Title { sel: 0 };
+    }
+
+    /// Remember a line (or a choice taken) for the history.
+    fn remember(&mut self, who: &str, text: String) {
+        if self.backlog.len() >= BACKLOG {
+            self.backlog.pop_front();
+        }
+        self.backlog.push_back((who.to_string(), text));
     }
 
     /// What the game is currently showing; used by the headless driver.
@@ -332,7 +717,9 @@ impl Game {
     /// Choose option `i` of the current choice (clamped).
     pub fn pick(&mut self, i: usize) {
         if let Mode::Choice { opts, .. } = &self.mode {
-            let target = opts[i.min(opts.len() - 1)].1.clone();
+            let (lines, target) = opts[i.min(opts.len() - 1)].clone();
+            self.remember(CHOSE, format!("chose: {}", lines.join(" ")));
+            self.dirty = true;
             self.vm.jump(&self.script, &target);
             self.run();
         }
@@ -387,6 +774,14 @@ impl Game {
                     self.cur_pc = i;
                     self.lines_begun += 1;
                     self.audio.say(&who, &text);
+                    // whether it was read before is decided now, before it counts as read
+                    let print = line_print(&who, &text);
+                    self.say_read = !self.read.insert(print);
+                    self.read_changed |= !self.say_read;
+                    self.skip_noted = false;
+                    self.auto_t = 0.0;
+                    self.dirty = true;
+                    self.remember(&who, text.clone());
                     let lines = wrap(&text, COLS);
                     let pages = lines.chunks(LINES).map(|c| c.to_vec()).collect();
                     self.mode = Mode::Say { who, pages, page: 0, shown: 0.0 };
@@ -405,6 +800,9 @@ impl Game {
                         .map(|o| (wrap(&o.text, 54), o.target.clone()))
                         .collect();
                     self.mode = Mode::Choice { opts, sel: 0 };
+                    // skipping never runs past a choice, and a choice is a good place to come back to
+                    self.skip_on = false;
+                    self.save_to("auto", true);
                     return;
                 }
                 Cmd::Add(var, n) => {
@@ -445,7 +843,10 @@ impl Game {
                 }
                 Cmd::Card(title, sub) => {
                     self.reset_scene();
+                    self.cur_pc = i;
                     self.mode = Mode::Card { title, sub, t: 0.0 };
+                    // a new chapter: saved, so that it can be played from again
+                    self.save_to("auto", true);
                     return;
                 }
                 Cmd::End(title, text) => {
@@ -459,17 +860,29 @@ impl Game {
         self.to_title();
     }
 
-    fn save(&mut self) {
-        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. }) {
-            return;
+    /// The game as a save file, if it is at a point that can be saved:
+    /// a line, a choice or a chapter card.
+    fn save_text(&self) -> Option<String> {
+        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. } | Mode::Card { .. }) {
+            return None;
         }
-        let mut s = format!("pc={}\nbg={}\nmusic={}\n", self.cur_pc, self.bg, self.audio.current_music());
+        let mut s = format!("story={}\nhash={:016x}\nsaved={}\n", self.script.title, self.fingerprint, now_secs());
+        // where it is by scene, too, so that a save outlives edits to the story
+        if let Some((label, offset)) = self.script.label_at(self.cur_pc) {
+            s += &format!("label={}\noffset={}\n", label, offset);
+        }
+        if let Some(print) = self.script.cmd_print(self.cur_pc) {
+            s += &format!("cmd={:016x}\n", print);
+        }
+        s += &format!("pc={}\nbg={}\nmusic={}\n", self.cur_pc, self.bg, self.audio.current_music());
         for (i, slot) in self.slots.iter().enumerate() {
             if let Some(sl) = slot {
                 s += &format!("slot{}={},{}{}\n", i, sl.who, sl.expr, if sl.auto { ",auto" } else { "" });
             }
         }
-        for (k, v) in &self.vm.vars {
+        let mut vars: Vec<_> = self.vm.vars.iter().collect();
+        vars.sort();
+        for (k, v) in vars {
             s += &format!("var.{}={}\n", k, v);
         }
         s += &format!("clock={}\n", self.vm.clock);
@@ -482,32 +895,82 @@ impl Game {
         for ((who, thing), n) in &self.vm.holdings {
             s += &format!("has.{}.{}={}\n", who, thing, n);
         }
-        let msg = match std::fs::write(SAVE_FILE, s) {
-            Ok(()) => "Game saved".to_string(),
-            Err(e) => format!("Save failed: {}", e),
-        };
-        self.note = Some((msg, 2.5));
+        Some(s)
     }
 
-    fn load(&mut self) {
-        let Ok(text) = std::fs::read_to_string(SAVE_FILE) else {
-            self.note = Some(("No saved game".into(), 2.5));
+    /// Save into a slot ("auto", "quick", "slot1"...). `quiet` says nothing
+    /// unless it fails (auto-saves).
+    fn save_to(&mut self, slot: &str, quiet: bool) {
+        let Some(path) = self.slot_path(slot) else {
+            if !quiet {
+                self.note = Some(("Saving is off".into(), 2.5));
+            }
             return;
         };
-        let mut vm = Vm::new(&self.script);
-        let mut dismissed = std::collections::HashSet::new();
-        let mut bg = String::new();
-        let mut music = String::new();
-        let mut slots: [Option<Slot>; 3] = [None, None, None];
-        let mut pc = None;
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
-            if k == "pc" {
-                pc = v.parse::<usize>().ok();
-            } else if k == "bg" {
-                bg = v.to_string();
+        let Some(text) = self.save_text() else {
+            if !quiet {
+                self.note = Some(("Cannot save here".into(), 2.0));
+            }
+            return;
+        };
+        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, text));
+        match written {
+            Ok(()) => {
+                self.dirty = false;
+                self.newest = Some(path);
+                self.persist_read();
+                if !quiet {
+                    let name = SAVE_SLOTS.iter().find(|(s, _)| *s == slot).map_or(slot, |(_, n)| n);
+                    self.note = Some((format!("Saved ({})", name), 2.5));
+                }
+            }
+            Err(e) => self.note = Some((format!("Save failed: {}", e), 3.0)),
+        }
+    }
+
+    /// Where in this story a save resumes, and what to say about it: the
+    /// very command if the story is unchanged, else the same line in the
+    /// same scene, else as far into that scene as before.
+    fn resume_point(&self, keys: &[(&str, &str)]) -> Result<(usize, Option<String>), String> {
+        let get = |name: &str| keys.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
+        if let Some(story) = get("story").filter(|s| *s != self.script.title) {
+            return Err(format!("That save is from another story ({})", if story.is_empty() { "untitled" } else { story }));
+        }
+        let pc = get("pc").and_then(|v| v.parse::<usize>().ok());
+        let same = get("hash").and_then(|h| u64::from_str_radix(h, 16).ok()) == Some(self.fingerprint);
+        let label = get("label");
+        match (pc, label) {
+            (Some(pc), _) if same && pc < self.script.cmds.len() => Ok((pc, None)),
+            (_, Some(label)) => {
+                let Some(range) = self.script.scene_range(label) else {
+                    return Err(format!("The story has changed: scene '{}' is gone", label));
+                };
+                let offset = get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let wanted = get("cmd").and_then(|h| u64::from_str_radix(h, 16).ok());
+                // the same line, nearest to where it was
+                let found = range.clone().filter(|i| wanted.is_some() && self.script.cmd_print(*i) == wanted).min_by_key(|i| i.abs_diff(range.start + offset));
+                let pc = found.or_else(|| self.script.pc_of(label, offset)).unwrap_or(range.start);
+                if pc >= self.script.cmds.len() {
+                    return Err(format!("The story has changed: scene '{}' is empty now", label));
+                }
+                Ok((pc, Some(format!("Story changed since this save: resuming in '{}'", label))))
+            }
+            // a save from before saves knew their scene
+            (Some(pc), None) if pc < self.script.cmds.len() => Ok((pc, None)),
+            _ => Err("Save file is damaged".into()),
+        }
+    }
+
+    fn read_save(&self, text: &str) -> Result<Loaded, String> {
+        let keys = save_pairs(text);
+        let (pc, note) = self.resume_point(&keys)?;
+        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note };
+        let vm = &mut l.vm;
+        for (k, v) in keys {
+            if k == "bg" {
+                l.bg = v.to_string();
             } else if k == "music" {
-                music = v.to_string();
+                l.music = v.to_string();
             } else if k == "clock" {
                 vm.clock = v.parse().unwrap_or(vm.clock);
             } else if k == "event" {
@@ -515,32 +978,93 @@ impl Game {
             } else if let Some((who, thing)) = k.strip_prefix("has.").and_then(|r| r.split_once('.')) {
                 vm.holdings.insert((who.to_string(), thing.to_string()), v.parse().unwrap_or(0));
             } else if k == "dismissed" {
-                dismissed.insert(v.to_string());
+                l.dismissed.insert(v.to_string());
             } else if let Some(name) = k.strip_prefix("var.") {
                 vm.vars.insert(name.to_string(), v.parse().unwrap_or(0));
             } else if let Some(i) = k.strip_prefix("slot").and_then(|i| i.parse::<usize>().ok()) {
                 if let (Some((who, expr)), true) = (v.split_once(','), i < 3) {
                     let (expr, auto) = expr.split_once(',').map_or((expr, false), |(e, a)| (e, a == "auto"));
-                    slots[i] = Some(Slot { who: who.into(), expr: expr.into(), appear: 1.0, auto });
+                    l.slots[i] = Some(Slot { who: who.into(), expr: expr.into(), appear: 1.0, auto });
                 }
             }
         }
-        match pc {
-            Some(pc) if pc < self.script.cmds.len() => {
-                vm.pc = pc;
-                vm.place = bg.clone();
-                self.reset_scene();
-                self.vm = vm;
-                self.presence_place = bg.clone();
-                self.dismissed = dismissed;
-                self.bg = bg;
-                self.slots = slots;
-                self.audio.play_music(&music);
-                self.run();
-                self.note = Some(("Game loaded".into(), 2.5));
+        // someone the story no longer has is not brought back on stage
+        for s in l.slots.iter_mut() {
+            if s.as_ref().map_or(false, |sl| self.script.character(&sl.who).is_none()) {
+                *s = None;
             }
-            _ => self.note = Some(("Save file is damaged".into(), 2.5)),
         }
+        Ok(l)
+    }
+
+    fn load_from(&mut self, path: &Path) {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            self.note = Some(("No saved game".into(), 2.5));
+            return;
+        };
+        let l = match self.read_save(&text) {
+            Ok(l) => l,
+            Err(e) => {
+                self.note = Some((e, 4.0));
+                return;
+            }
+        };
+        let mut vm = l.vm;
+        vm.pc = l.pc;
+        vm.place = l.bg.clone();
+        self.reset_scene();
+        self.backlog.clear();
+        self.history = None;
+        self.menu = None;
+        self.skip_on = false;
+        self.vm = vm;
+        self.presence_place = l.bg.clone();
+        self.dismissed = l.dismissed;
+        self.bg = l.bg;
+        self.slots = l.slots;
+        self.audio.play_music(&l.music);
+        self.run();
+        self.dirty = false;
+        let secs = if l.note.is_some() { 4.0 } else { 2.5 };
+        self.note = Some((l.note.unwrap_or_else(|| "Game loaded".into()), secs));
+    }
+
+    /// Continue: the newest save there is.
+    fn load_newest(&mut self) {
+        self.refresh_saves();
+        match self.newest.clone() {
+            Some(path) => self.load_from(&path),
+            None => self.note = Some(("No saved game".into(), 2.5)),
+        }
+    }
+
+    /// Open the save or load screen, reading what each slot holds.
+    fn open_slots(&mut self, saving: bool) {
+        if saving && self.save_text().is_none() {
+            self.note = Some(("Cannot save here".into(), 2.0));
+            return;
+        }
+        let now = now_secs();
+        let info = SAVE_SLOTS
+            .iter()
+            .map(|(slot, _)| {
+                let path = self.slot_path(slot)?;
+                let text = std::fs::read_to_string(&path).ok()?;
+                let keys = save_pairs(&text);
+                let get = |name: &str| keys.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
+                let mut parts = vec![get("label").unwrap_or("?").to_string()];
+                if self.script.clock.is_some() {
+                    if let Some(c) = get("clock").and_then(|c| c.parse::<i32>().ok()) {
+                        parts.push(format!("day {} {}", c.div_euclid(crate::script::DAY) + 1, crate::script::time_text(c)));
+                    }
+                }
+                parts.push(ago(now.saturating_sub(Game::saved_at(&path).unwrap_or(now))));
+                Some(parts.join("  "))
+            })
+            .collect();
+        // saving starts on the first slot the player owns; loading on the newest
+        let sel = if saving { 1 } else { SAVE_SLOTS.iter().position(|(slot, _)| self.slot_path(slot) == self.newest).unwrap_or(0) };
+        self.menu = Some(Menu::Slots { sel, saving, info });
     }
 
     pub fn update(&mut self, inp: &Input, dt: f32) {
@@ -558,32 +1082,104 @@ impl Game {
         for s in self.slots.iter_mut().flatten() {
             s.appear = (s.appear + dt * 4.0).min(1.0);
         }
+        let title = matches!(self.mode, Mode::Title { .. });
+
+        if inp.fullscreen {
+            self.settings.fullscreen = !self.settings.fullscreen;
+            self.store_settings();
+        }
+        // whatever is open over the game has the keys
+        if self.confirm {
+            if inp.yes || inp.advance {
+                self.to_title();
+            } else if inp.no || inp.back {
+                self.confirm = false;
+            }
+            return;
+        }
+        if self.menu.is_some() {
+            self.update_menu(inp);
+            return;
+        }
+        if self.history.is_some() {
+            self.update_history(inp);
+            return;
+        }
 
         if inp.ledger && !self.script.things.is_empty() {
             self.ledger = !self.ledger;
         }
         if inp.mute && self.audio.available() {
-            self.audio.toggle_mute();
+            self.settings.muted = !self.settings.muted;
+            self.store_settings();
             self.note = Some((if self.audio.muted { "Sound off".into() } else { "Sound on".into() }, 1.5));
         }
-        if inp.load {
-            self.load();
+        if inp.settings {
+            self.menu = Some(Menu::Settings { sel: 0 });
             return;
         }
-        if inp.save {
-            self.save();
+        if inp.load_menu && self.save_dir.is_some() {
+            self.open_slots(false);
+            return;
+        }
+        if inp.save_menu && !title {
+            self.open_slots(true);
+            return;
+        }
+        if inp.load {
+            // the quick save, else whatever is newest
+            match self.slot_path("quick").filter(|p| p.is_file()) {
+                Some(path) => self.load_from(&path),
+                None => self.load_newest(),
+            }
+            return;
+        }
+        if inp.save && !title {
+            self.save_to("quick", false);
         }
         if inp.back {
-            if matches!(self.mode, Mode::Title { .. }) {
+            if title {
                 self.quit = true;
+            } else if self.dirty && !matches!(self.mode, Mode::Ending { .. }) {
+                // (at an ending there is nothing left to lose)
+                self.confirm = true;
             } else {
                 self.to_title();
             }
             return;
         }
+        if !title {
+            if (inp.history || inp.scroll > 0) && !self.backlog.is_empty() {
+                self.history = Some(0);
+                self.audio.stop_voice();
+                return;
+            }
+            if inp.skip_toggle {
+                self.skip_on = !self.skip_on;
+                self.note = Some((if self.skip_on { "Skip on" } else { "Skip off" }.into(), 1.5));
+            }
+            if inp.auto_toggle {
+                self.settings.auto = !self.settings.auto;
+                self.auto_t = 0.0;
+                self.store_settings();
+                self.note = Some((if self.settings.auto { "Auto-advance on" } else { "Auto-advance off" }.into(), 1.5));
+            }
+        }
+        self.hide_ui = inp.hide && !title;
+
+        // skipping goes through lines read before, and stops at the first new one (unless told to skip all)
+        let mut skipping = inp.skip || self.skip_on;
+        if skipping && matches!(self.mode, Mode::Say { .. }) && !self.say_read && !self.settings.skip_all {
+            skipping = false;
+            self.skip_on = false;
+            if !self.skip_noted {
+                self.skip_noted = true;
+                self.note = Some(("Unread text: skip stopped".into(), 2.0));
+            }
+        }
 
         if let Some((mut t, mut pending)) = self.fade.take() {
-            t += dt * if inp.skip { 3.0 } else { 1.0 };
+            t += dt * if skipping { 3.0 } else { 1.0 };
             if t >= FADE_HALF {
                 if let Some(b) = pending.take() {
                     self.bg = b;
@@ -601,10 +1197,14 @@ impl Game {
             }
             return;
         }
+        // while the picture is being looked at, nothing moves on
+        if self.hide_ui {
+            return;
+        }
 
         // holding the skip key advances rapidly
         let mut go = inp.advance || inp.click;
-        if inp.skip {
+        if skipping {
             self.skip_timer += dt;
             if self.skip_timer > 0.07 {
                 self.skip_timer = 0.0;
@@ -612,26 +1212,29 @@ impl Game {
             }
         }
 
+        let cps = self.settings.cps();
+        let (auto, auto_delay, speaking) = (self.settings.auto, self.settings.auto_delay, self.audio.speaking());
         match &mut self.mode {
             Mode::Title { sel } => {
-                let avail = |i: usize| i != 1 || Game::has_save();
+                let has_save = self.newest.is_some();
+                let avail = |i: usize| !(i == 1 || i == 2) || has_save;
                 let n = TITLE_ITEMS.len();
                 if inp.down {
                     *sel = (*sel + 1) % n;
-                    if !avail(*sel) {
+                    while !avail(*sel) {
                         *sel = (*sel + 1) % n;
                     }
                 }
                 if inp.up {
                     *sel = (*sel + n - 1) % n;
-                    if !avail(*sel) {
+                    while !avail(*sel) {
                         *sel = (*sel + n - 1) % n;
                     }
                 }
                 let mut hit = None;
                 for i in 0..n {
                     let y = title_item_y(i);
-                    if (inp.mouse.1 >= y - 10 && inp.mouse.1 < y + 34) && (inp.mouse.0 - W / 2).abs() < 170 && avail(i) {
+                    if (inp.mouse.1 >= y - 6 && inp.mouse.1 < y + 30) && (inp.mouse.0 - W / 2).abs() < 170 && avail(i) {
                         hit = Some(i);
                     }
                 }
@@ -641,7 +1244,9 @@ impl Game {
                 if inp.advance || (inp.click && hit.is_some()) {
                     match *sel {
                         0 => self.new_game(),
-                        1 => self.load(),
+                        1 => self.load_newest(),
+                        2 => self.open_slots(false),
+                        3 => self.menu = Some(Menu::Settings { sel: 0 }),
                         _ => self.quit = true,
                     }
                 }
@@ -655,8 +1260,16 @@ impl Game {
             }
             Mode::Say { pages, page, shown, .. } => {
                 let total: usize = pages[*page].iter().map(|l| l.chars().count()).sum();
-                *shown += dt * if inp.skip { 2000.0 } else { 48.0 };
+                *shown += dt * if skipping { 2000.0 } else { cps };
+                if auto && (*shown as usize) >= total {
+                    // a finished page waits a while (longer for more words, and for the voice to finish), then moves on by itself
+                    self.auto_t += dt;
+                    if !speaking && self.auto_t >= auto_delay + total as f32 * 0.02 {
+                        go = true;
+                    }
+                }
                 if go {
+                    self.auto_t = 0.0;
                     if (*shown as usize) < total {
                         *shown = total as f32;
                     } else if *page + 1 < pages.len() {
@@ -693,6 +1306,114 @@ impl Game {
                 if (inp.advance || inp.click) && *t > 1.0 {
                     self.to_title();
                 }
+            }
+        }
+    }
+
+    /// The settings screen, or the save and load screen.
+    fn update_menu(&mut self, inp: &Input) {
+        let rows = match &self.menu {
+            Some(Menu::Settings { .. }) => SETTING_ROWS.len(),
+            Some(Menu::Slots { .. }) => SAVE_SLOTS.len() + 1,
+            None => return,
+        };
+        let hit = menu_hit(inp, rows);
+        let (sel, saving) = match &mut self.menu {
+            Some(Menu::Settings { sel }) => (sel, None),
+            Some(Menu::Slots { sel, saving, .. }) => (sel, Some(*saving)),
+            None => return,
+        };
+        if inp.down {
+            *sel = (*sel + 1) % rows;
+        }
+        if inp.up {
+            *sel = (*sel + rows - 1) % rows;
+        }
+        if let (Some(i), true) = (hit, inp.mouse_moved || inp.click) {
+            *sel = i;
+        }
+        let sel = *sel;
+        let chosen = inp.advance || (inp.click && hit.is_some());
+        match saving {
+            None => {
+                if inp.back || inp.settings || (chosen && sel == SETTING_ROWS.len() - 1) {
+                    self.menu = None;
+                    self.store_settings();
+                } else if inp.left {
+                    self.change_setting(sel, -1);
+                } else if inp.right || chosen {
+                    self.change_setting(sel, 1);
+                }
+            }
+            Some(saving) => {
+                if inp.back || (chosen && sel == SAVE_SLOTS.len()) {
+                    self.menu = None;
+                } else if chosen {
+                    let slot = SAVE_SLOTS[sel].0;
+                    match (saving, self.slot_path(slot)) {
+                        // the auto slot is the game's own
+                        (true, _) if slot == "auto" => self.note = Some(("The game keeps the Auto slot itself".into(), 2.0)),
+                        (true, _) => {
+                            self.menu = None;
+                            self.save_to(slot, false);
+                        }
+                        (false, Some(path)) if path.is_file() => self.load_from(&path),
+                        _ => self.note = Some(("That slot is empty".into(), 2.0)),
+                    }
+                }
+            }
+        }
+    }
+
+    /// One step of a setting, up or down.
+    fn change_setting(&mut self, row: usize, dir: i32) {
+        let s = &mut self.settings;
+        let step = |v: u32, d: i32| (v as i32 + d).clamp(0, 10) as u32;
+        match row {
+            0 => s.speed = (s.speed as i32 + dir).clamp(0, SPEEDS.len() as i32 - 1) as usize,
+            1 => s.auto = !s.auto,
+            2 => s.auto_delay = (s.auto_delay + dir as f32 * 0.5).clamp(0.5, 5.0),
+            3 => s.music = step(s.music, dir),
+            4 => s.voice = step(s.voice, dir),
+            5 => s.muted = !s.muted,
+            6 => s.fullscreen = !s.fullscreen,
+            7 => s.skip_all = !s.skip_all,
+            _ => return,
+        }
+        // heard (or seen) at once; written when the screen closes
+        self.apply_settings();
+    }
+
+    fn setting_value(&self, row: usize) -> String {
+        let s = &self.settings;
+        let on = |b: bool| if b { "On" } else { "Off" }.to_string();
+        match row {
+            0 => SPEEDS[s.speed.min(SPEEDS.len() - 1)].0.to_string(),
+            1 => on(s.auto),
+            2 => format!("{:.1} s", s.auto_delay),
+            3 => format!("{}%", s.music * 10),
+            4 => format!("{}%", s.voice * 10),
+            5 => if s.muted { "Muted" } else { "On" }.to_string(),
+            6 => on(s.fullscreen),
+            7 => if s.skip_all { "All text" } else { "Read text only" }.to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// The history: up goes back, down comes forward, and down past the newest closes it.
+    fn update_history(&mut self, inp: &Input) {
+        let Some(back) = self.history else { return };
+        let n = self.backlog.len();
+        if inp.back || inp.history || inp.no {
+            self.history = None;
+        } else if inp.up || inp.scroll > 0 {
+            self.history = Some((back + 1).min(n.saturating_sub(1)));
+        } else if inp.down || inp.scroll < 0 {
+            self.history = back.checked_sub(1);
+        } else if inp.advance || inp.click {
+            // hear the line again
+            if let Some((who, text)) = self.backlog.get(n.saturating_sub(1 + back)).filter(|(w, _)| w != CHOSE).cloned() {
+                self.audio.say(&who, &text);
             }
         }
     }
@@ -736,9 +1457,9 @@ impl Game {
                 for (i, line) in wrap(&self.script.subtitle, 66).iter().take(2).enumerate() {
                     c.text_c(W / 2, y.max(196) + i as i32 * 22, line, rgb(200, 210, 255), 2);
                 }
-                c.panel(W / 2 - 170, 372, 340, 150);
+                c.panel(W / 2 - 170, 348, 340, 200);
                 for (i, item) in TITLE_ITEMS.iter().enumerate() {
-                    let enabled = i != 1 || Game::has_save();
+                    let enabled = !(i == 1 || i == 2) || self.has_save();
                     let col = if !enabled {
                         rgb(90, 96, 140)
                     } else if i == sel {
@@ -752,8 +1473,9 @@ impl Game {
                     }
                 }
                 c.rect_blend(0, 556, W, 92, rgba(8, 8, 28, 150));
-                c.text_c(W / 2, 572, "Enter / Space / Click: advance    Arrows: choose", rgb(200, 210, 255), 2);
-                c.text_c(W / 2, 604, "Ctrl: skip   F5: save   F9: load   M: sound   Esc: title", rgb(200, 210, 255), 2);
+                c.text_c(W / 2, 564, "Enter / Space / Click: advance    Arrows: choose", rgb(200, 210, 255), 2);
+                c.text_c(W / 2, 592, "Ctrl: skip  K: skip on/off  A: auto  H: history  Tab: hide", rgb(200, 210, 255), 2);
+                c.text_c(W / 2, 620, "F5/F9: quick save/load (+Shift: slots)  O: settings  Esc: title", rgb(200, 210, 255), 2);
             }
             Mode::Card { title, sub, t } => {
                 c.clear(rgb(8, 8, 24));
@@ -768,14 +1490,131 @@ impl Game {
             }
             _ => self.render_scene(c),
         }
-        if let Some((msg, _)) = &self.note {
-            let w = msg.len() as i32 * 16 + 36;
-            c.panel(W / 2 - w / 2, 12, w, 40);
-            c.text_sh(W / 2 - w / 2 + 18, 24, msg, WHITE, 2);
-        }
         if let Some((t, _)) = &self.fade {
             let k = 1.0 - (t - FADE_HALF).abs() / FADE_HALF;
             c.fade((k.clamp(0.0, 1.0) * 256.0) as u32);
+        }
+        if self.history.is_some() {
+            self.render_history(c);
+        }
+        match &self.menu {
+            Some(Menu::Settings { sel }) => self.render_settings(c, *sel),
+            Some(Menu::Slots { sel, saving, info }) => self.render_slots(c, *sel, *saving, info),
+            None => {}
+        }
+        if self.confirm {
+            c.fade(120);
+            let (w, h) = (840, 150);
+            let (x, y) = (W / 2 - w / 2, H / 2 - h / 2);
+            c.panel(x, y, w, h);
+            c.text_c(W / 2, y + 24, "Return to the title?", GOLD, 3);
+            c.text_c(W / 2, y + 66, "What you played since the last save will be lost.", WHITE, 2);
+            c.text_c(W / 2, y + 108, "Y / Enter: yes      N / Esc: no", rgb(200, 210, 255), 2);
+        }
+        if let Some((msg, _)) = &self.note {
+            let w = msg.chars().count() as i32 * 16 + 36;
+            c.panel(W / 2 - w / 2, 12, w, 40);
+            c.text_sh(W / 2 - w / 2 + 18, 24, msg, WHITE, 2);
+        }
+    }
+
+    /// A menu panel: a title, rows of (label, value), the selected row lit, and a hint underneath.
+    fn render_menu(&self, c: &mut Canvas, title: &str, rows: &[(String, String, bool)], sel: usize, hint: &str) {
+        c.fade(150);
+        let (top, h, ys) = menu_layout(rows.len());
+        let (x, w) = (W / 2 - 400, 800);
+        c.panel(x, top, w, h);
+        c.text_c(W / 2, top + 22, title, GOLD, 3);
+        for (i, ((label, value, enabled), y)) in rows.iter().zip(&ys).enumerate() {
+            let on = i == sel;
+            if on {
+                c.rect_blend(x + 8, y - 6, w - 16, 30, rgba(70, 92, 200, 150));
+            }
+            let col = if !enabled { rgb(110, 116, 160) } else if on { GOLD } else { WHITE };
+            c.text_sh(x + 32, *y, label, col, 2);
+            if !value.is_empty() {
+                let vw = value.chars().count() as i32 * 16;
+                c.text_sh(x + w - 32 - vw, *y, value, if on { GOLD } else { rgb(200, 210, 255) }, 2);
+            }
+        }
+        c.text_c(W / 2, top + h - 26, hint, rgb(150, 160, 220), 2);
+    }
+
+    fn render_settings(&self, c: &mut Canvas, sel: usize) {
+        let rows: Vec<(String, String, bool)> = SETTING_ROWS.iter().enumerate().map(|(i, label)| (label.to_string(), self.setting_value(i), true)).collect();
+        self.render_menu(c, "SETTINGS", &rows, sel, "Arrows: change   Esc: done");
+    }
+
+    fn render_slots(&self, c: &mut Canvas, sel: usize, saving: bool, info: &[Option<String>]) {
+        let mut rows: Vec<(String, String, bool)> = SAVE_SLOTS
+            .iter()
+            .zip(info)
+            .map(|((slot, name), what)| {
+                let usable = if saving { *slot != "auto" } else { what.is_some() };
+                // (the value column is narrow: a long scene name is cut short)
+                let mut what = what.clone().unwrap_or_else(|| "empty".into());
+                if what.chars().count() > 36 {
+                    what = what.chars().take(35).collect::<String>() + "~";
+                }
+                (name.to_string(), what, usable)
+            })
+            .collect();
+        rows.push(("Back".into(), String::new(), true));
+        self.render_menu(c, if saving { "SAVE" } else { "LOAD" }, &rows, sel, "Enter: choose   Esc: back");
+    }
+
+    /// The history of what was said, newest at the bottom, the chosen entry lit.
+    fn render_history(&self, c: &mut Canvas) {
+        let back = self.history.unwrap_or(0);
+        c.clear(rgb(8, 8, 24));
+        c.text_c(W / 2, 18, "HISTORY", GOLD, 3);
+        c.rect(W / 2 - 300, 52, 600, 2, rgb(112, 128, 208));
+        c.text_c(W / 2, H - 30, "Up / Down / wheel: scroll   Enter: hear again   Esc: close", rgb(150, 160, 220), 2);
+        let (top, bottom) = (68, H - 48);
+        // each entry, newest first: (who, name, colour, wrapped lines, height)
+        let entries: Vec<(&str, String, u32, Vec<String>, i32)> = self
+            .backlog
+            .iter()
+            .rev()
+            .map(|(who, text)| {
+                let (name, col) = if who == CHOSE { (String::new(), GOLD) } else { self.speaker(who) };
+                let lines = wrap(text, 62);
+                let h = lines.len() as i32 * 24 + if name.is_empty() { 0 } else { 24 } + 12;
+                (who.as_str(), name, col, lines, h)
+            })
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        // the newest entries fill the bottom, unless that would push the chosen one off the top
+        let mut first = 0;
+        while first < back && entries[first..=back.min(entries.len() - 1)].iter().map(|e| e.4).sum::<i32>() > bottom - top {
+            first += 1;
+        }
+        let mut y = bottom;
+        for (k, (who, name, col, lines, h)) in entries.iter().enumerate().skip(first) {
+            // (the chosen entry is shown even when it is taller than the screen)
+            if y - h < top && k != back {
+                break;
+            }
+            y -= h;
+            if k == back {
+                c.rect_blend(56, y - 6, W - 112, h - 2, rgba(70, 92, 200, 120));
+            }
+            let mut ly = y;
+            if !name.is_empty() {
+                c.text_sh(72, ly, name, *col, 2);
+                ly += 24;
+            }
+            let (x, text_col) = match *who {
+                CHOSE => (96, GOLD),
+                NARRATOR => (72, NARRATION),
+                _ => (96, WHITE),
+            };
+            for line in lines {
+                c.text_sh(x, ly, line, text_col, 2);
+                ly += 24;
+            }
         }
     }
 
@@ -805,6 +1644,10 @@ impl Game {
             c.blit(spr, x, y, dim, (s.appear * 256.0) as u32);
         }
 
+        // hidden for a look at the picture: only an ending stays
+        if self.hide_ui && !matches!(self.mode, Mode::Ending { .. }) {
+            return;
+        }
         match &self.mode {
             Mode::Say { who, pages, page, shown } => {
                 let (name, col) = self.speaker(who);
@@ -951,5 +1794,383 @@ impl Game {
         for (i, (msg, col, _)) in self.toasts.iter().rev().take(8).enumerate() {
             c.text_sh(20, 16 + i as i32 * 26, msg, *col, 2);
         }
+        // skipping or auto-advancing, said small above the text box
+        let tags: Vec<&str> = [(self.skip_on, "SKIP"), (self.settings.auto, "AUTO")].into_iter().filter(|(on, _)| *on).map(|(_, t)| t).collect();
+        if !tags.is_empty() && matches!(self.mode, Mode::Say { .. }) {
+            let label = tags.join(" ");
+            let w = label.len() as i32 * 16 + 20;
+            c.rect_blend(W - 24 - w, 424, w, 28, rgba(8, 8, 28, 170));
+            c.text_sh(W - 14 - w, 430, &label, GOLD, 2);
+        }
+    }
+}
+
+impl Drop for Game {
+    /// However the game ends (a closed window, a 3D presenter shutting
+    /// down), what was played since the last save is kept in the auto slot.
+    fn drop(&mut self) {
+        self.on_close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::Doc;
+
+    const STORY: &str = "title Test Story | A subtitle
+clock 07:00 | 1
+character q | Quince | #aac8e6 | q
+var heat | Suspicion | 0 | meter=4 bad
+item key | Brass key | 0
+
+*start
+card One | The first
+bg pantry
+q: Hello there.
+n: A second line.
+choice
+- Go on => next
+- Stop => stop
+
+*next
+q: You went on.
+q: And on.
+if event.alarm == 1 goto stop
+end Done | Fine.
+
+*stop
+end Stopped | Halted.
+";
+
+    fn game(text: &str) -> Game {
+        let (doc, errors) = Doc::parse(text);
+        assert!(errors.is_empty(), "{:?}", errors);
+        Game::new(Script::compile(&doc), None, Audio::new(None, false))
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bsas-game-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Let fades, cards and the typewriter finish.
+    fn settle(g: &mut Game) {
+        for _ in 0..3 {
+            g.update(&Input::default(), 5.0);
+        }
+    }
+
+    fn press(g: &mut Game, inp: Input) {
+        g.update(&inp, 0.0);
+    }
+
+    fn advance(g: &mut Game) {
+        press(g, Input { advance: true, ..Input::default() });
+        settle(g);
+    }
+
+    /// The words on screen, if a line is being said.
+    fn line(g: &Game) -> Option<String> {
+        match &g.mode {
+            Mode::Say { pages, .. } => Some(pages.concat().join(" ")),
+            _ => None,
+        }
+    }
+
+    /// From a new game to the first line ("Hello there.").
+    fn begun(g: &mut Game) {
+        g.new_game();
+        settle(g);
+        advance(g); // past the card
+        assert_eq!(line(g).as_deref(), Some("Hello there."));
+    }
+
+    #[test]
+    fn settings_survive_a_round_trip_and_bad_values_keep_defaults() {
+        let s = Settings { speed: 3, auto: true, auto_delay: 2.5, music: 4, voice: 7, muted: true, fullscreen: true, skip_all: true };
+        assert_eq!(Settings::from_text(&s.to_text()), s);
+        assert_eq!(Settings::from_text("speed=warp\nmusic=99\nauto_delay=nan\nnonsense\n"), Settings { music: 10, ..Settings::default() });
+        assert!(Settings::default().cps() == 48.0 && s.cps().is_infinite());
+    }
+
+    #[test]
+    fn settings_are_written_when_the_screen_closes_and_read_back() {
+        let dir = temp("settings");
+        let file = dir.join("settings.txt");
+        let mut g = game(STORY);
+        g.set_settings_file(file.clone());
+        press(&mut g, Input { settings: true, ..Input::default() });
+        assert!(g.menu_open());
+        press(&mut g, Input { right: true, ..Input::default() }); // text speed: fast
+        press(&mut g, Input { down: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() }); // auto-advance on
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(!g.menu_open());
+        let mut again = game(STORY);
+        again.set_settings_file(file);
+        assert_eq!((again.settings.speed, again.settings.auto), (2, true));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_preset_starts_the_run_in_the_chosen_state() {
+        let mut g = game(STORY);
+        let sets = vec![("heat".to_string(), 3), ("event.alarm".to_string(), 1), ("q.key".to_string(), 2), ("nope".to_string(), 1)];
+        let has = vec![("q".to_string(), "key".to_string(), 5), ("z".to_string(), "key".to_string(), 1), ("q".to_string(), "hat".to_string(), 1)];
+        let unused = g.set_preset(&sets, Some("21:15"), &has);
+        assert_eq!(unused.len(), 3, "{:?}", unused);
+        g.start_at("next");
+        settle(&mut g);
+        assert_eq!(g.var("heat"), 3);
+        assert!(g.vm.events.contains("alarm"));
+        assert_eq!(g.vm.clock, 21 * 60 + 15);
+        assert_eq!(g.vm.has(&g.script, "q", "key"), 5);
+        // with the alarm on, "next" ends early
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(g.ending_title(), Some("Stopped"));
+        // a story without a clock says so rather than pretending
+        let mut plain = game(&STORY.replace("clock 07:00 | 1\n", ""));
+        assert_eq!(plain.set_preset(&[], Some("08:00"), &[]).len(), 1);
+    }
+
+    #[test]
+    fn saves_go_to_slots_and_come_back() {
+        let dir = temp("slots");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        // the chapter card was saved by itself
+        assert!(dir.join("auto.sav").is_file());
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A second line."));
+        press(&mut g, Input { save: true, ..Input::default() });
+        assert!(dir.join("quick.sav").is_file() && !g.dirty);
+        advance(&mut g);
+        // before a choice the game saves by itself too
+        assert_eq!(g.kind(), "choice");
+        let auto = std::fs::read_to_string(dir.join("auto.sav")).unwrap();
+        assert!(auto.contains("label=start") && auto.contains("story=Test Story"));
+        g.pick(0);
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("You went on."));
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A second line."));
+        // the slot screen loads the auto save (at the choice)
+        press(&mut g, Input { load_menu: true, ..Input::default() });
+        assert!(g.menu_open());
+        while !matches!(g.menu, Some(Menu::Slots { sel: 0, .. })) {
+            press(&mut g, Input { up: true, ..Input::default() });
+        }
+        press(&mut g, Input { advance: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(g.kind(), "choice");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_outlives_an_edit_to_the_story() {
+        let dir = temp("edited");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        g.pick(0);
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("And on."));
+        press(&mut g, Input { save: true, ..Input::default() });
+        drop(g);
+        // lines added before it, in its own scene and in an earlier one
+        let edited = STORY.replace("q: Hello there.\n", "q: Hello there.\nq: A new line.\n").replace("*next\n", "*next\nq: Something new first.\n");
+        let mut g = game(&edited);
+        g.set_save_dir(dir.clone(), None);
+        press(&mut g, Input { load: true, ..Input::default() });
+        assert!(g.note.as_ref().map_or(false, |n| n.0.contains("Story changed")), "{:?}", g.note);
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("And on."));
+        // another story will not take it
+        let mut other = game(&edited.replace("title Test Story", "title Another"));
+        other.set_save_dir(dir.clone(), None);
+        press(&mut other, Input { load: true, ..Input::default() });
+        assert_eq!(other.kind(), "title");
+        assert!(other.note.as_ref().map_or(false, |n| n.0.contains("another story")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_save_file_still_loads() {
+        let dir = temp("legacy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("old.sav");
+        let mut g = game(STORY);
+        // where "And on." is, as an old save would have it: no story, no scene
+        let pc = (0..g.script.cmds.len()).find(|i| matches!(&g.script.cmds[*i], Cmd::Say { text, .. } if text == "And on.")).unwrap();
+        std::fs::write(&legacy, format!("pc={}\nbg=pantry\nmusic=\nvar.heat=2\nclock=480\n", pc)).unwrap();
+        g.set_save_dir(dir.join("saves"), Some(legacy));
+        assert!(g.has_save());
+        press(&mut g, Input { down: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() }); // Continue
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("And on."));
+        assert_eq!(g.var("heat"), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn leaving_with_unsaved_progress_asks_first() {
+        let dir = temp("confirm");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        assert!(g.dirty);
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(g.confirm && g.kind() == "say");
+        // everything else waits for the answer
+        press(&mut g, Input { save: true, ..Input::default() });
+        press(&mut g, Input { no: true, ..Input::default() });
+        assert!(!g.confirm && g.kind() == "say" && g.dirty);
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { yes: true, ..Input::default() });
+        assert_eq!(g.kind(), "title");
+        // at a choice just auto-saved there is nothing to lose
+        begun(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert!(g.kind() == "choice" && !g.dirty);
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert_eq!(g.kind(), "title");
+        // and closing the window keeps what was played in the auto slot
+        begun(&mut g);
+        advance(&mut g);
+        g.on_close();
+        let auto = std::fs::read_to_string(dir.join("auto.sav")).unwrap();
+        assert!(auto.contains("offset=3"), "{}", auto);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_history_keeps_lines_and_choices() {
+        let mut g = game(STORY);
+        begun(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        g.pick(1);
+        settle(&mut g);
+        let kept: Vec<String> = g.backlog.iter().map(|(w, t)| format!("{}:{}", w, t)).collect();
+        assert_eq!(kept, ["q:Hello there.", "n:A second line.", ">:chose: Stop"]);
+        // (open from an ending too, to read back)
+        press(&mut g, Input { history: true, ..Input::default() });
+        assert_eq!(g.history, Some(0));
+        press(&mut g, Input { scroll: 1, ..Input::default() });
+        press(&mut g, Input { up: true, ..Input::default() });
+        press(&mut g, Input { up: true, ..Input::default() }); // (no further back than the oldest)
+        assert_eq!(g.history, Some(2));
+        press(&mut g, Input { advance: true, ..Input::default() }); // hear it again: no sound here, no harm
+        for _ in 0..3 {
+            press(&mut g, Input { down: true, ..Input::default() });
+        }
+        assert_eq!(g.history, None);
+        // the history is capped
+        for i in 0..BACKLOG + 5 {
+            g.remember("q", format!("line {}", i));
+        }
+        assert_eq!(g.backlog.len(), BACKLOG);
+    }
+
+    #[test]
+    fn skipping_stops_at_text_not_read_before() {
+        let dir = temp("skip");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        // read the first line only, then start again
+        g.to_title();
+        assert!(dir.join(READ_FILE).is_file());
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        let hold = Input { skip: true, ..Input::default() };
+        for _ in 0..20 {
+            g.update(&hold, 0.1);
+        }
+        assert_eq!(line(&g).as_deref(), Some("A second line."));
+        assert!(g.note.as_ref().map_or(false, |n| n.0.contains("skip stopped")));
+        // skip all goes on to the choice, and never past it
+        g.settings.skip_all = true;
+        press(&mut g, Input { skip_toggle: true, ..Input::default() });
+        for _ in 0..20 {
+            g.update(&Input::default(), 0.1);
+        }
+        assert_eq!(g.kind(), "choice");
+        assert!(!g.skip_on);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hiding_the_text_box_holds_the_story_and_auto_advance_moves_it() {
+        let mut g = game(STORY);
+        begun(&mut g);
+        press(&mut g, Input { advance: true, hide: true, ..Input::default() });
+        assert_eq!(line(&g).as_deref(), Some("Hello there."));
+        // auto-advance: a finished page moves on by itself after a while
+        g.settings.auto = true;
+        g.update(&Input::default(), 0.5);
+        assert_eq!(line(&g).as_deref(), Some("Hello there."));
+        for _ in 0..10 {
+            g.update(&Input::default(), 0.5);
+        }
+        assert_eq!(g.kind(), "choice");
+    }
+
+    #[test]
+    fn every_screen_over_the_game_draws() {
+        // BSAS_SHOTS=dir writes each one as a picture, to look at
+        let shots = std::env::var_os("BSAS_SHOTS").map(PathBuf::from);
+        let mut c = Canvas::new(W, H);
+        let mut shoot = |g: &mut Game, name: &str| {
+            g.render(&mut c);
+            if let Some(dir) = &shots {
+                std::fs::create_dir_all(dir).unwrap();
+                c.save_png(&dir.join(format!("{}.png", name)), false).unwrap();
+            }
+        };
+        let dir = temp("overlays");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        shoot(&mut g, "title");
+        begun(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        g.pick(0);
+        settle(&mut g);
+        press(&mut g, Input { save: true, ..Input::default() });
+        g.settings.auto = true;
+        press(&mut g, Input { skip_toggle: true, ..Input::default() });
+        shoot(&mut g, "tags");
+        g.skip_on = false;
+        g.settings.auto = false;
+        press(&mut g, Input { history: true, ..Input::default() });
+        press(&mut g, Input { up: true, ..Input::default() });
+        shoot(&mut g, "history");
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { settings: true, ..Input::default() });
+        press(&mut g, Input { down: true, ..Input::default() });
+        shoot(&mut g, "settings");
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { load_menu: true, ..Input::default() });
+        shoot(&mut g, "load");
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { hide: true, ..Input::default() });
+        shoot(&mut g, "hidden");
+        advance(&mut g);
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(g.confirm);
+        shoot(&mut g, "confirm");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
