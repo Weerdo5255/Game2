@@ -211,7 +211,8 @@ fn main() {
         println!("enhanced art: {}", dir.display());
     }
     // sound lives beside the story, in "audio"; headless runs stay silent but log what would play
-    let headless_run = arg("--autoplay").is_some();
+    // (a picture of a 3D place is a headless run too: it keeps no saves and reads no settings)
+    let headless_run = arg("--autoplay").is_some() || arg("--world-shot").is_some();
     let story_file = arg("--story").map(PathBuf::from).or_else(|| Some(PathBuf::from("assets/story.txt")).filter(|p| p.is_file()));
     let sound = audio::Audio::new(story_file.map(|s| audio::audio_dir(&s)).filter(|_| !flag("--silent")), !headless_run);
     let mut game = Game::new(script, art_dir, sound);
@@ -225,9 +226,11 @@ fn main() {
         eprintln!("ignored: {}", problem);
     }
     // saves and settings: a headless run keeps nothing unless told where
-    let save_dir = arg("--save-dir").map(PathBuf::from).or_else(|| if headless_run { None } else { default_save_dir(&story_path) });
+    // A run the editor starts to try a scene (--playtest) keeps its saves, and the lines it has
+    // read, apart from the player's, so trying things out never replaces a real Auto save.
+    let save_dir = arg("--save-dir").map(PathBuf::from).or_else(|| if headless_run { None } else { default_save_dir(&story_path).map(|d| if flag("--playtest") { d.join("playtest") } else { d }) });
     if let Some(dir) = save_dir {
-        game.set_save_dir(dir, (!headless_run).then(|| PathBuf::from(game::LEGACY_SAVE)));
+        game.set_save_dir(dir, (!headless_run && !flag("--playtest")).then(|| PathBuf::from(game::LEGACY_SAVE)));
     }
     if !headless_run {
         if let Some(dir) = config_home() {
@@ -340,9 +343,21 @@ fn next_screenshot(dir: &Path) -> PathBuf {
 /// The size of the screen, for a fullscreen window: minifb cannot say, so
 /// ask the display driver (Linux), else assume an ordinary 1080p screen.
 fn screen_size() -> (usize, usize) {
+    // told, by --screen WxH or BELOW_STAIRS_SCREEN (the only way off Linux, where it cannot be read)
+    let args: Vec<String> = std::env::args().collect();
+    let given = args.iter().position(|a| a == "--screen").and_then(|i| args.get(i + 1)).cloned();
+    let told = given.or_else(|| std::env::var("BELOW_STAIRS_SCREEN").ok()).and_then(|s| {
+        let (w, h) = s.trim().split_once('x')?;
+        Some((w.trim().parse::<usize>().ok()?, h.trim().parse::<usize>().ok()?))
+    });
+    if let Some((w, h)) = told.filter(|&(w, h)| (320..=16384).contains(&w) && (200..=16384).contains(&h)) {
+        return (w, h);
+    }
     let from_drm = || -> Option<(usize, usize)> {
         for e in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
-            let connected = std::fs::read_to_string(e.path().join("status")).map_or(false, |s| s.trim() == "connected");
+            // a screen that is plugged in and switched on (a connected but disabled output is not the one in use)
+            let connected = std::fs::read_to_string(e.path().join("status")).map_or(false, |s| s.trim() == "connected")
+                && std::fs::read_to_string(e.path().join("enabled")).map_or(true, |s| s.trim() == "enabled");
             let modes = std::fs::read_to_string(e.path().join("modes")).unwrap_or_default();
             if let (true, Some((w, h))) = (connected, modes.lines().next().and_then(|m| m.split_once('x'))) {
                 return Some((w.parse().ok()?, h.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?));
@@ -416,8 +431,12 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
         let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
         let down = window.get_mouse_down(MouseButton::Left);
         let right = window.get_mouse_down(MouseButton::Right);
-        if right && !was_right {
+        // (only while a scene is playing: a click on the title or a menu does not hide the next scene)
+        if right && !was_right && game.kind() != "title" && !game.menu_open() {
             hidden = !hidden;
+        }
+        if game.kind() == "title" {
+            hidden = false;
         }
         was_right = right;
         // map window coordinates to the letterboxed frame

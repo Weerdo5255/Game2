@@ -545,6 +545,8 @@ impl Game {
             self.save_to("auto", true);
         }
         self.persist_read();
+        // settings changed on a screen that was still open are kept too
+        self.store_settings();
     }
 
     /// Bring the cast on stage into line with the characters' schedules:
@@ -737,6 +739,8 @@ impl Game {
                 Cmd::Bg(name) => {
                     if name != self.bg {
                         self.fade = Some((0.0, Some(name)));
+                        // (where a save made during the fade resumes)
+                        self.cur_pc = i;
                         return;
                     }
                 }
@@ -863,7 +867,10 @@ impl Game {
     /// The game as a save file, if it is at a point that can be saved:
     /// a line, a choice or a chapter card.
     fn save_text(&self) -> Option<String> {
-        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. } | Mode::Card { .. }) {
+        // (also mid-fade into a new place: the save resumes at that change of place, which is
+        // safe to do twice, so closing the window then does not lose what was just read)
+        let fading = matches!(self.mode, Mode::Run) && self.fade.is_some() && matches!(self.script.cmds.get(self.cur_pc), Some(Cmd::Bg(_)));
+        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. } | Mode::Card { .. }) && !fading {
             return None;
         }
         let mut s = format!("story={}\nhash={:016x}\nsaved={}\n", self.script.title, self.fingerprint, now_secs());
@@ -949,7 +956,12 @@ impl Game {
                 let wanted = get("cmd").and_then(|h| u64::from_str_radix(h, 16).ok());
                 // the same line, nearest to where it was
                 let found = range.clone().filter(|i| wanted.is_some() && self.script.cmd_print(*i) == wanted).min_by_key(|i| i.abs_diff(range.start + offset));
-                let pc = found.or_else(|| self.script.pc_of(label, offset)).unwrap_or(range.start);
+                // failing that, as far into the scene, but at a line, choice or card: never on a command
+                // (a change, a gift) whose effect the save already holds, which would apply it twice
+                let pc = found.or_else(|| {
+                    let at = self.script.pc_of(label, offset)?;
+                    (at..range.end).find(|i| matches!(self.script.cmds[*i], Cmd::Say { .. } | Cmd::Choice(_) | Cmd::Card(..)))
+                }).unwrap_or(range.start);
                 if pc >= self.script.cmds.len() {
                     return Err(format!("The story has changed: scene '{}' is empty now", label));
                 }
@@ -1999,6 +2011,58 @@ end Stopped | Halted.
         press(&mut other, Input { load: true, ..Input::default() });
         assert_eq!(other.kind(), "title");
         assert!(other.note.as_ref().map_or(false, |n| n.0.contains("another story")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resuming_an_edited_story_never_repeats_a_change() {
+        // the saved line is reworded and a line put before it: the save resumes as far into the
+        // scene as before, but at a line, so "add heat 1" (already in the save) is not done again
+        let dir = temp("offset");
+        let story = "title Offset\ncharacter q | Quince | #ffffff\nvar heat | Suspicion | 0\n*start\nn: one\nadd heat 1\nn: two\nn: three\nend Done | Fine.\n";
+        let mut g = game(story);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!((line(&g).as_deref(), g.var("heat")), (Some("two"), 1));
+        press(&mut g, Input { save: true, ..Input::default() });
+        drop(g);
+        let edited = story.replace("n: one\n", "n: zero\nn: one\n").replace("n: two", "n: two, reworded");
+        let mut g = game(&edited);
+        g.set_save_dir(dir.clone(), None);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(g.var("heat"), 1, "the change is not made twice");
+        assert!(matches!(line(&g).as_deref(), Some("two, reworded") | Some("three")), "{:?}", line(&g));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn closing_the_window_mid_fade_or_on_the_settings_screen_keeps_everything() {
+        let dir = temp("fade");
+        let story = "title Fade\ncharacter q | Quince | #ffffff\n*start\nbg pantry\nq: Hi.\nchoice\n- Go => next\n*next\nq: Two.\nq: Three.\nbg axis\nq: Four.\nend Done | Fine.\n";
+        let mut g = game(story);
+        g.set_save_dir(dir.clone(), None);
+        let settings = dir.join("settings.txt");
+        g.set_settings_file(settings.clone());
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        g.pick(0);
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Three."));
+        // into the fade to the next place, then the window closes
+        press(&mut g, Input { advance: true, ..Input::default() });
+        g.update(&Input::default(), 0.1);
+        assert_eq!(g.kind(), "run");
+        // (and a setting changed but its screen never closed)
+        g.settings.music = 3;
+        g.on_close();
+        let auto = std::fs::read_to_string(dir.join("auto.sav")).unwrap();
+        assert!(auto.contains("label=next") && auto.contains("offset=2"), "the save is at the change of place, after 'Three.': {}", auto);
+        assert!(std::fs::read_to_string(&settings).unwrap().contains("music=3"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

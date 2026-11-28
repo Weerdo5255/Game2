@@ -1745,7 +1745,8 @@ fn play_args(doc: &Doc, story: &Path, label: &str, procedural: bool, preset: &Va
     if !doc.scenes.iter().any(|s| s.label == label) {
         return Err(format!("no scene called '{}'", label));
     }
-    let mut args: Vec<std::ffi::OsString> = vec!["--story".into(), story.into(), "--start".into(), label.into()];
+    // (--playtest: the run's saves are kept apart from the player's)
+    let mut args: Vec<std::ffi::OsString> = vec!["--story".into(), story.into(), "--start".into(), label.into(), "--playtest".into()];
     if procedural {
         args.push("--procedural".into());
     }
@@ -1891,17 +1892,17 @@ mod tests {
     fn play_from_here_passes_the_chosen_state_as_flags() {
         let doc = story();
         let plain = strings(play_args(&doc, Path::new("s.txt"), "hall", false, &Value::Null).unwrap());
-        assert_eq!(plain, ["--story", "s.txt", "--start", "hall"]);
+        assert_eq!(plain, ["--story", "s.txt", "--start", "hall", "--playtest"]);
         let preset = json!({ "set": { "trust": 3, "event.alarm": 1, "event.fire": 0 }, "time": 21 * 60 + 5, "has": [["q", "coin", 4]] });
         let args = strings(play_args(&doc, Path::new("s.txt"), "hall", true, &preset).unwrap());
-        assert_eq!(args[..5], ["--story", "s.txt", "--start", "hall", "--procedural"]);
-        let rest = args[5..].join(" ");
+        assert_eq!(args[..6], ["--story", "s.txt", "--start", "hall", "--playtest", "--procedural"]);
+        let rest = args[6..].join(" ");
         for want in ["--set trust=3", "--set event.alarm=1", "--set event.fire=0", "--time 21:05", "--has q:coin=4"] {
             assert!(rest.contains(want), "{} missing from {}", want, rest);
         }
-        // numbers are kept within what a story holds
+        // numbers are kept within what a story holds (and a try-out run never touches the player's saves)
         let big = strings(play_args(&doc, Path::new("s.txt"), "hall", false, &json!({ "set": { "trust": 123456 } })).unwrap());
-        assert_eq!(big[4..], ["--set", "trust=9999"]);
+        assert_eq!(big[5..], ["--set", "trust=9999"]);
     }
 
     #[test]

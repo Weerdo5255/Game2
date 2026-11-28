@@ -88,6 +88,11 @@ story, so a story that has been edited since still resumes in the same scene
 a different story is refused. An old `below_stairs.sav` in the working
 directory is still offered by Continue until there is a newer save.
 
+A run the story editor starts to try a scene (Play, Play from here, and
+"with…") keeps its saves, and the lines it has read, in `saves/playtest`,
+apart from the player's: trying a scene with made-up values never replaces
+a real Auto save, nor counts its lines as read.
+
 Esc during play asks before going back to the title if anything has
 happened since the last save or auto-save.
 
@@ -97,7 +102,10 @@ happened since the last save or auto-save.
 (slow, normal, fast, instant), auto-advance and how long it waits on a
 finished page (it also waits for a line's recording to end), music and voice
 volume, sound on or muted, fullscreen, and whether skipping goes through
-text not yet read. They are kept in `~/.config/below-stairs/settings.txt`
+text not yet read. Fullscreen fills the screen the game can find (on Linux
+it reads the size of the screen in use); elsewhere, or if it guesses wrong,
+give the size with `--screen 2560x1440` or `BELOW_STAIRS_SCREEN=2560x1440`.
+They are kept in `~/.config/below-stairs/settings.txt`
 (or under `$XDG_CONFIG_HOME`) and read at start-up. A headless run
 (`--autoplay`) uses the defaults and keeps no saves unless given
 `--save-dir`.

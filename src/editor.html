@@ -866,9 +866,15 @@ function select(si, item, center) {
   const moved = si >= 0 && doc.scenes[si] && chapterOf(si) !== curChapter;
   if (moved) curChapter = chapterOf(si);
   noteVisit(sel >= 0 && doc.scenes[sel] ? doc.scenes[sel].label : null, si >= 0 && doc.scenes[si] ? doc.scenes[si].label : null);
+  const before = sel;
   sel = si; selItem = item == null ? -1 : item; selChapter = null;
   renderGraph(); renderInspector(); if (tab === "scenes") renderLeft();
   rememberView();
+  // Find looking in "this scene" or "this chapter" follows the selection: its list, its count and
+  // what Replace would change are those of the scene now selected, never of the one before
+  // (stepping from match to match within that scene or chapter keeps its place)
+  const area = i => finder.scope === "scene" ? i : chapterOf(i);
+  if (finder.scope !== "story" && $("#find").classList.contains("show") && (before < 0 || si < 0 || area(before) !== area(si))) { finder.idx = -1; renderFindHits(); }
   if (moved) fit();
   if ((center || moved) && si >= 0) centerOn(si);
   if (selItem >= 0) { const b = $(`#insp .blk[data-i="${selItem}"]`); if (b) b.scrollIntoView({ block: "center" }); }
@@ -2646,9 +2652,10 @@ function findPattern() {
   finder.bad = "";
   if (!finder.q) return null;
   let source = finder.regex ? finder.q : finder.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (finder.word) source = "\\b(?:" + source + ")\\b";
+  // (not \b: a word may begin or end with punctuation, as "Mr." does; it must just not run on into letters)
+  if (finder.word) source = "(?<![\\p{L}\\p{N}_])(?:" + source + ")(?![\\p{L}\\p{N}_])";
   let re;
-  try { re = new RegExp(source, finder.cased ? "g" : "gi"); } catch (e) { finder.bad = "Not a pattern: " + e.message.replace(/^Invalid regular expression: /, ""); return null; }
+  try { re = new RegExp(source, finder.cased ? "gu" : "giu"); } catch (e) { finder.bad = "Not a pattern: " + e.message.replace(/^Invalid regular expression: /, ""); return null; }
   // a pattern that can match nothing at all would "match" between every two letters
   if (re.test("")) { finder.bad = "This pattern can match empty text: make it ask for at least one character."; return null; }
   re.lastIndex = 0;
@@ -2660,11 +2667,20 @@ function inScope(si) {
   if (finder.scope === "chapter") return chapterOf(si) === (sel >= 0 ? chapterOf(sel) : curChapter);
   return true;
 }
-function findHits() { const re = findPattern(); return re ? textFields().filter(f => { if (!inScope(f.si)) return false; re.lastIndex = 0; return re.test(f.obj[f.key] || ""); }) : []; }
+/** The matches of a pattern in a text, leaving out any that match no characters at all (as \b
+ *  or a look-ahead can, between letters): they are not something to find, and stepping past
+ *  them by hand keeps the search from going round the same spot for ever. */
+function matchesIn(re, text) {
+  const out = []; re.lastIndex = 0;
+  for (let m; (m = re.exec(text || ""));) { if (m[0].length) out.push(m); else re.lastIndex++; }
+  re.lastIndex = 0;
+  return out;
+}
+function findHits() { const re = findPattern(); return re ? textFields().filter(f => inScope(f.si) && matchesIn(re, f.obj[f.key]).length > 0) : []; }
 /** Every single match in story order (what Next and Previous step through); `k` counts within its field. */
 function findMatches() {
   const re = findPattern(), out = [];
-  if (re) for (const f of findHits()) { const text = f.obj[f.key]; re.lastIndex = 0; let k = 0; for (let m; (m = re.exec(text));) out.push({ f, at: m.index, len: m[0].length, k: k++ }); }
+  if (re) for (const f of findHits()) { let k = 0; for (const m of matchesIn(re, f.obj[f.key])) out.push({ f, at: m.index, len: m[0].length, k: k++ }); }
   return out;
 }
 /** What one match becomes: the replacement as typed; for a regular expression, with $& and $1… filled in. */
@@ -2673,6 +2689,7 @@ function replacement(m, groups) { return finder.regex ? finder.to.replace(/\$(&|
 function replaceIn(text, onlyK) {
   let k = 0;
   return text.replace(findPattern(), (m, ...rest) => {
+    if (!m) return m;   // (an empty match is not a match: see matchesIn)
     const groups = rest.slice(0, rest.findIndex(x => typeof x === "number"));
     return onlyK == null || k++ === onlyK ? replacement(m, groups) : m;
   });
@@ -2725,8 +2742,8 @@ function renderFindHits() {
   $("#findPrev").disabled = $("#findNext").disabled = !all.length;
   appendAll(host, hits.slice(0, 200).map(f => {
     const text = f.obj[f.key], row = el("div", { class: "hit" + (cur && cur.f.n === f.n ? " cur" : ""), onclick: () => { const k = all.findIndex(m => m.f.n === f.n); if (k >= 0) { finder.idx = k; showMatch(all); } } }, el("b", { text: `${doc.scenes[f.si].label} · ${f.what}: ` }));
-    let last = 0; re.lastIndex = 0;
-    for (let m; (m = re.exec(text));) { row.append(text.slice(last, m.index), el("mark", { text: m[0] })); last = m.index + m[0].length; }
+    let last = 0;
+    for (const m of matchesIn(re, text)) { row.append(text.slice(last, m.index), el("mark", { text: m[0] })); last = m.index + m[0].length; }
     row.append(text.slice(last));
     return row;
   }));
@@ -3148,15 +3165,38 @@ function missingFrom(items) {
   }
   return Object.entries(miss).filter(([, set]) => set.size).map(([kind, set]) => `${kind}${set.size > 1 ? "s" : ""} ${[...set].map(x => `'${x}'`).join(", ")}`);
 }
-function pasteClip(clip) {
-  let items, what;
-  if (clip.kind === "items" && Array.isArray(clip.data) && clip.data.every(it => it && KIND_NAMES[it.t])) {
-    const s = doc.scenes[sel];
+/** Blocks as the clipboard holds them: a list of real blocks (by an own kind, not "toString"). */
+const blockList = list => Array.isArray(list) && list.length > 0 && list.every(it => it && typeof it === "object" && !Array.isArray(it) && Object.hasOwn(KIND_NAMES, it.t));
+/** Where a pasted scene can go without any scene's fall-through changing: right after a scene of
+ *  this chapter that does not fall through (it ends in a jump, a choice or an ending). If every
+ *  scene of the chapter runs on into the next, at the chapter's end, and the caller says so. */
+function safeSlot(chapter) {
+  const mine = doc.scenes.map((x, i) => i).filter(i => (doc.scenes[i].chapter || "") === chapter);
+  const closed = mine.filter(i => !exits(i).some(e => e.kind === "fall"));
+  if (closed.length) return { index: closed[closed.length - 1] + 1, safe: true };
+  const last = mine.length ? mine[mine.length - 1] : doc.scenes.length - 1;
+  return { index: last + 1, safe: last < 0 };
+}
+async function pasteClip(clip) {
+  let items, what, place = null;
+  const s = doc.scenes[sel];
+  if (clip.kind === "items" && blockList(clip.data)) {
     if (!s) { toast("Select a scene to paste the block into.", true); return; }
     items = JSON.parse(JSON.stringify(clip.data));
+  } else if (clip.kind === "scene" && clip.data && typeof clip.data === "object" && blockList(clip.data.items)) {
+    items = JSON.parse(JSON.stringify(clip.data.items));
+  } else { toast("The clipboard holds nothing the editor can paste.", true); return; }
+  // what was copied might come from anywhere: the story with it pasted in must still be a story
+  // the editor can read (every block whole), or nothing is changed
+  const trial = JSON.parse(JSON.stringify(doc));
+  if (clip.kind === "items") trial.scenes[sel].items.push(...JSON.parse(JSON.stringify(items)));
+  else trial.scenes.push({ ...JSON.parse(JSON.stringify(clip.data)), label: "pasted_check", chapter: "", pos: null });
+  try { await api("POST", "/api/validate", trial); } catch (e) { toast("The clipboard's blocks cannot be read by this editor (" + e.message + "): nothing was pasted.", true); return; }
+  if (clip.kind === "items") {
+    if (doc.scenes[sel] !== s) { toast("The selection changed: paste again.", true); return; }
     change(() => { const at = insertionPoint(s, items[0]); s.items.splice(at, 0, ...items); selItem = at + items.length - 1; });
     what = items.length === 1 ? `Pasted the ${KIND_NAMES[items[0].t].toLowerCase()} block` : `Pasted ${items.length} blocks`;
-  } else if (clip.kind === "scene" && clip.data && Array.isArray(clip.data.items) && clip.data.items.every(it => it && KIND_NAMES[it.t])) {
+  } else {
     const copy = JSON.parse(JSON.stringify(clip.data)), was = String(copy.label || "scene");
     copy.label = uniqueId(was.replace(/[^A-Za-z0-9_]/g, "_") || "scene", doc.scenes.map(x => x.label));
     // a scene that led to itself still does
@@ -3167,15 +3207,14 @@ function pasteClip(clip) {
     change(() => {
       const here = sel >= 0 && chapterOf(sel) === curChapter ? doc.scenes[sel] : null;
       copy.chapter = curChapter; copy.pos = here && here.pos ? freeSpot(here.pos[0] + 40, here.pos[1] + 40) : null;
-      // at the end of the chapter (or story), so no scene's fall-through changes under it
-      const last = doc.scenes.map((x, i) => (x.chapter || "") === curChapter ? i : -1).filter(i => i >= 0).pop();
-      const index = curChapter && last !== undefined ? last + 1 : doc.scenes.length;
-      doc.scenes.splice(index, 0, copy); sel = index; selItem = -1; selChapter = null;
+      // where no scene falls through into it: the story plays on exactly as before
+      place = safeSlot(curChapter);
+      doc.scenes.splice(place.index, 0, copy); sel = place.index; selItem = -1; selChapter = null;
     }, { center: true });
-    items = copy.items; what = `Pasted the scene as '${copy.label}'`;
-  } else { toast("The clipboard holds nothing the editor can paste.", true); return; }
+    items = copy.items; what = `Pasted the scene as '${copy.label}'` + (place && !place.safe ? " (every scene here runs on into the next, so the last one now runs on into it)" : "");
+  }
   const missing = missingFrom(items);
-  toast(missing.length ? `${what}. This story has no ${missing.join("; no ")}: add them, or change the pasted blocks.` : what, missing.length > 0);
+  toast(missing.length ? `${what}. This story has no ${missing.join("; no ")}: add them, or change the pasted blocks.` : what, missing.length > 0 || (place && !place.safe));
 }
 
 // ------------------------------------------------- play from here, with chosen values
