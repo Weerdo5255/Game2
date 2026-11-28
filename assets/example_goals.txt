@@ -1,0 +1,62 @@
+title The Cellar Key | characters with plans of their own
+
+character m | Marlowe | #96e6a0 | -
+character p | Peregrine | #c8b4ff | p
+character q | Quince | #ffd27f | q
+character c | Cook | #ffb070 | c
+
+item key | Cellar key
+holds c | key 1
+
+clock 08:00 | 5
+schedule p | 07:00 axis
+schedule q | 06:00 dock
+schedule c | 05:00 pantry
+
+goal q find_key | Find the cellar key | done q.key >= 1 | by 12:00
+step q find_key | note Quince is asking after the cellar key.
+step q find_key | go pantry
+step q find_key | take key 1 from c
+on q find_key done | add trust 1 | event key_found on
+goal q deliver | Bring the key to the Young Master | when goal.q.find_key == 1
+step q deliver | go axis
+step q deliver | give key 1 to p
+step q deliver | wait 10
+goal c grudge | Get even with Quince | when event.key_found == 1 | fail clock >= 20:00 | hidden
+step c grudge | wait 30
+step c grudge | note Cook mutters about thieves.
+on c grudge done | add trust -1
+
+var trust | Trust | 0 | meter=3 good
+
+cheat ROSEBUD | Every key in the house | grant key 5 to m | add trust 3
+cheat late | An hour later | time 60
+
+*start
+bg pantry
+n: Eight o'clock in the pantry.
+m: Quince was in here a moment ago, looking for something.
+m: Cook looks cross.
+if goal.q.find_key == 1 goto found
+n: Nobody found anything.
+end Nothing | The key stayed lost.
+
+*found
+bg axis
+n: At the axis, the Young Master turns a key over in his hands.
+choice
+- [p.key >= 1] Ask where he got it => ask
+- Say nothing => quiet
+
+*ask
+p: Quince brought it. Quince is very obliging.
+time 09:00
+n: Below stairs, Cook is muttering.
+if goal.c.grudge == 1 goto grudge
+end Obliging | Everyone has what they wanted.
+
+*grudge
+end A Grudge | Cook will not forget.
+
+*quiet
+end Quiet | Nothing was said.

@@ -142,6 +142,8 @@ pub struct Preset {
     pub events: Vec<(String, bool)>,
     pub clock: Option<i32>,
     pub holdings: Vec<(String, String, i32)>,
+    /// Goals already ended: (who, goal, 1 succeeded or -1 failed).
+    pub goals: Vec<(String, String, i32)>,
 }
 
 /// A screen over the game that has the keys while it is open.
@@ -220,6 +222,8 @@ pub struct Game {
     pub moves: Vec<String>,
     /// A record of what changed hands ("m key +1").
     pub exchanges: Vec<String>,
+    /// A record of what came of characters' goals ("09:30 q find_key done").
+    pub goal_log: Vec<String>,
     pub settings: Settings,
     /// Where the settings are kept; none for a headless run, which keeps nothing.
     settings_file: Option<PathBuf>,
@@ -377,6 +381,7 @@ impl Game {
             presence_place: String::new(),
             moves: Vec::new(),
             exchanges: Vec::new(),
+            goal_log: Vec::new(),
             cur_pc: 0,
             quit: false,
             fingerprint: script_print,
@@ -446,6 +451,9 @@ impl Game {
                 p.vars.push((id.clone(), *n));
             } else if let Some(e) = id.strip_prefix("event.").filter(|e| events.contains(*e)).or(Some(id.as_str()).filter(|e| events.contains(*e))) {
                 p.events.push((e.to_string(), *n != 0));
+            } else if let Some((who, goal)) = id.strip_prefix("goal.").and_then(|r| r.split_once('.')).filter(|(w, g)| self.script.goal(w, g).is_some()) {
+                // `goal.q.find_key`: a goal already ended (1 succeeded, -1 failed) or not (0)
+                p.goals.push((who.to_string(), goal.to_string(), n.signum()));
             } else if let Some((who, thing)) = id.split_once('.').filter(|(w, t)| self.script.character(w).is_some() && self.script.things.iter().any(|d| d.id == *t)) {
                 // `q.key` is how conditions name what someone has
                 p.holdings.push((who.to_string(), thing.to_string(), *n));
@@ -493,6 +501,9 @@ impl Game {
         for (who, thing, n) in &p.holdings {
             let n = self.script.things.iter().find(|d| d.id == *thing).map_or(*n, |d| d.fit(*n));
             self.vm.holdings.insert((who.clone(), thing.clone()), n);
+        }
+        for (who, goal, status) in &p.goals {
+            self.vm.set_goal_status(&self.script, who, goal, *status);
         }
     }
 
@@ -553,7 +564,7 @@ impl Game {
     /// whoever is due in this place walks in (to a free spot), whoever is
     /// due elsewhere walks out. People the scene itself shows are left to it.
     fn sync_presence(&mut self) {
-        if !self.script.characters.iter().any(|c| !c.schedule.is_empty() || !c.interrupts.is_empty()) {
+        if !self.script.characters.iter().any(|c| !c.schedule.is_empty() || !c.interrupts.is_empty() || !c.goals.is_empty()) {
             return;
         }
         let place = self.bg.clone();
@@ -727,12 +738,23 @@ impl Game {
         }
     }
 
+    /// Take what the story's time did to characters' goals from the VM.
+    fn collect_goal_news(&mut self) {
+        let stamp = crate::script::time_text(self.vm.clock);
+        for n in self.vm.take_goal_news() {
+            let when = if self.script.clock.is_some() { format!("{} ", stamp) } else { String::new() };
+            self.goal_log.push(format!("{}{} {} {}", when, n.who, n.goal, n.kind));
+        }
+    }
+
     /// Execute script commands until something needs to be shown.
     fn run(&mut self) {
         self.mode = Mode::Run;
         // bounded, so a story that only shuffles the cast in a loop cannot freeze the game
         for _ in 0..100_000 {
-            let Some((i, cmd)) = self.vm.next(&self.script) else {
+            let next = self.vm.next(&self.script);
+            self.collect_goal_news();
+            let Some((i, cmd)) = next else {
                 break;
             };
             match cmd {
@@ -902,6 +924,15 @@ impl Game {
         for ((who, thing), n) in &self.vm.holdings {
             s += &format!("has.{}.{}={}\n", who, thing, n);
         }
+        // how far everyone has got with what they set out to do
+        if self.vm.goals_begun {
+            s += "goals_begun=1\n";
+        }
+        for c in &self.script.characters {
+            for g in &c.goals {
+                s += &format!("goal.{}.{}={}\n", c.id, g.id, self.vm.goal_state(&self.script, &c.id, &g.id).save_text());
+            }
+        }
         Some(s)
     }
 
@@ -991,6 +1022,13 @@ impl Game {
                 vm.holdings.insert((who.to_string(), thing.to_string()), v.parse().unwrap_or(0));
             } else if k == "dismissed" {
                 l.dismissed.insert(v.to_string());
+            } else if k == "goals_begun" {
+                vm.goals_begun = v == "1";
+            } else if let Some((who, goal)) = k.strip_prefix("goal.").and_then(|r| r.split_once('.')) {
+                // (a goal the story no longer has is let go)
+                if let Some(st) = crate::script::GoalState::from_save_text(v) {
+                    vm.set_goal_state(&self.script, who, goal, st);
+                }
             } else if let Some(name) = k.strip_prefix("var.") {
                 vm.vars.insert(name.to_string(), v.parse().unwrap_or(0));
             } else if let Some(i) = k.strip_prefix("slot").and_then(|i| i.parse::<usize>().ok()) {
@@ -1980,6 +2018,66 @@ end Stopped | Halted.
         press(&mut g, Input { advance: true, ..Input::default() });
         settle(&mut g);
         assert_eq!(g.kind(), "choice");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn goals_run_during_play_bring_people_on_stage_and_are_saved() {
+        let story = "title Goals
+clock 07:00 | 1
+character q | Quince | #aac8e6 | q
+character c | Cook | #ffb070 | c
+item key | Key | 0
+holds c | key 1
+goal q fetch | Fetch the key
+step q fetch | wait 2
+step q fetch | go pantry
+step q fetch | take key 1 from c
+step q fetch | wait 30
+goal c stay | Stay put | hidden
+step c stay | go pantry
+step c stay | wait 1000
+
+*start
+bg pantry
+n: One.
+n: Two.
+n: Three.
+n: Four.
+n: Five.
+end Done | .
+";
+        let dir = temp("goals");
+        let mut g = game(story);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        let on_stage = |g: &Game| g.slots.iter().flatten().map(|s| s.who.clone()).collect::<Vec<_>>();
+        assert_eq!((line(&g).as_deref(), on_stage(&g)), (Some("One."), vec!["c".to_string()]), "Cook's goal has her in the pantry from the start");
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Three."));
+        assert!(on_stage(&g).contains(&"q".to_string()), "Quince's goal brings him in");
+        advance(&mut g);
+        assert_eq!(g.vm.has(&g.script, "q", "key"), 1);
+        press(&mut g, Input { save: true, ..Input::default() });
+        let saved = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
+        assert!(saved.contains("goals_begun=1") && saved.contains("goal.q.fetch=0 1 3 30 -"), "{}", saved);
+        let before = g.vm.goal_state(&g.script, "q", "fetch");
+        advance(&mut g);
+        assert_ne!(g.vm.goal_state(&g.script, "q", "fetch"), before);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Four."));
+        assert_eq!(g.vm.goal_state(&g.script, "q", "fetch"), before);
+        assert!(g.vm.goals_begun);
+        assert!(g.goal_log.iter().any(|l| l == "07:00 q fetch taken"), "{:?}", g.goal_log);
+        // a test run can start with a goal already ended
+        let mut g = game(story);
+        assert!(g.set_preset(&[("goal.q.fetch".to_string(), 1), ("goal.q.nope".to_string(), 1)], None, &[]).len() == 1);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!((g.vm.goal_status(&g.script, "q", "fetch"), g.vm.has(&g.script, "q", "key")), (1, 0));
         let _ = std::fs::remove_dir_all(dir);
     }
 

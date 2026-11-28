@@ -586,6 +586,87 @@ condition can be set to "what someone has".
 without a window the game prints what changed hands:
 `exchanges: m coin -3; q coin +3; q key -1; m key +1; ...`.
 
+## Characters with goals of their own
+
+Besides keeping a day, a character can set out to do things on their own:
+find a key, get even with someone, be somewhere by six. Each goal has steps
+they take in order, what counts as success or failure, and what follows
+either. They work at it as the story's time passes: a minute at a time on
+the clock (lines, `time` and `pass` all count), or a line at a time in a
+story that keeps no clock.
+
+In the story file, under the cast (each `goal` after its character, each
+`step` and `on` after its goal):
+
+```
+goal q find_key | Find the cellar key | done q.key >= 1 | by 12:00
+step q find_key | note Quince is asking after the cellar key.
+step q find_key | go pantry
+step q find_key | take key 1 from c
+on q find_key done | add trust 1 | event key_found on
+goal q deliver | Bring the key to the Young Master | when goal.q.find_key == 1
+step q deliver | go axis
+step q deliver | give key 1 to p
+goal c grudge | Get even with Quince | when event.key_found == 1 | fail clock >= 20:00 | hidden
+step c grudge | wait 30
+on c grudge done | add trust -1
+```
+
+After the id and the label (what the player's journal calls it) come any
+of these, in any order:
+
+| Part | Means |
+|---|---|
+| `when heat >= 1` | when they take it up; without one, from the start |
+| `done q.key >= 1` | success once this holds (several `done` parts must all hold); without any, success once every step is carried out |
+| `fail event.dawn == 1` | they give up when this holds |
+| `by 18:00` | a deadline (the story needs a clock): failed if not done by then. Taken up after that hour, it is the next day's. |
+| `hidden` | pursued all the same, but never shown to the player |
+
+Steps, and what follows success (`on ... done`) or failure (`on ... fail`):
+
+| Step | Does |
+|---|---|
+| `go pantry` | they head there (or `go away`). From that step until the goal ends, it overrides their schedule and interrupts, and they come and go on stage like anyone else. The move takes the rest of the minute (or line). |
+| `wait 30` | minutes on the clock; lines in a story without one |
+| `take key 1 from c` | only when both are in the same place and Cook has one; until then the step waits |
+| `give key 1 to p` | the same: together, and they must have it to give |
+| `grant key 1` | they find or make it (`grant key 1 to p`: someone else gets it); no place needed |
+| `add trust 1`, `set trust 3` | change a property |
+| `event alarm on`, `event alarm off` | start or end an event |
+| `note Quince was seen in the pantry.` | a rumour: the player hears it, unless the goal is hidden |
+
+Steps that take no time follow one another at once (a few at a time at
+most); `take` and `give` wait until they can be done. What follows success
+or failure is done at once (a `take` or `give` that cannot be is skipped).
+Every character works on their goals in cast order, each goal in turn, so
+the same story always goes the same way.
+
+Conditions anywhere (`if` lines, choices, interrupts, other goals) can ask
+how a goal went as `goal.q.find_key`: 0 not yet, 1 succeeded, -1 failed.
+A goal's own conditions may ask where someone is (`@c.pantry == 1`), as
+well as properties, events, the clock and who has what.
+
+Played without a window the game prints what came of them:
+`goals: 08:00 q find_key taken; 08:05 q find_key done; ...`.
+`assets/example_goals.txt` is a small story that uses all of it.
+
+## Cheat codes
+
+A story can have codes for the player to type into the game's console:
+
+```
+cheat ROSEBUD | Every key in the house | grant key 5 to m | add trust 3
+cheat late | An hour later | time 60
+```
+
+The code is matched in any case, spaces ignored; the label is what the
+game says it did. The effects are `grant thing n to who` (who is needed
+here), `add`, `set`, `event ... on|off`, `note ...` and `time n` (minutes
+pass, with everyone's goals worked on as they do). Two codes that are the
+same, an empty code, or an effect naming something the story does not
+have is pointed out by the checks.
+
 ## Walking through the story in 3D
 
 A story's places can be shown as paintings, or as a 3D world you walk

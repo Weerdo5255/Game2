@@ -553,6 +553,9 @@ fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &st
                 if !game.exchanges.is_empty() {
                     println!("exchanges: {}", game.exchanges.join("; "));
                 }
+                if !game.goal_log.is_empty() {
+                    println!("goals: {}", game.goal_log.join("; "));
+                }
                 if !game.audio.log.is_empty() {
                     let voiced = game.audio.log.iter().filter(|l| l.starts_with("voice ")).count();
                     let music: Vec<&str> = game.audio.log.iter().filter(|l| l.starts_with("music ")).map(|l| &l[6..]).collect();

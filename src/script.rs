@@ -57,6 +57,9 @@ pub struct CharDef {
     /// own starting amount: attributes, items carried, things known.
     #[serde(default)]
     pub holds: BTreeMap<String, i32>,
+    /// What they set out to do on their own, worked on as the story's time passes.
+    #[serde(default)]
+    pub goals: Vec<Goal>,
 }
 
 /// The kinds of thing a character can have.
@@ -119,6 +122,122 @@ pub struct Interrupt {
     pub note: String,
 }
 
+/// Something a character sets out to do on their own: an objective with
+/// the steps they take towards it, what counts as success or failure, and
+/// what follows either. The story's time works them through it (see `Vm`),
+/// and conditions anywhere read how it went as `goal.<who>.<id>`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Goal {
+    /// Unique among this character's goals.
+    pub id: String,
+    /// Shown to the player in the journal.
+    #[serde(default)]
+    pub label: String,
+    /// Never shown to the player (it is pursued all the same).
+    #[serde(default)]
+    pub hidden: bool,
+    /// When they take it up; none: from the start.
+    #[serde(default)]
+    pub when: Option<Cond>,
+    /// All of these must hold for success; none: success once the steps are carried out.
+    #[serde(default)]
+    pub done: Vec<Cond>,
+    /// They give up when this holds.
+    #[serde(default)]
+    pub fail: Option<Cond>,
+    /// A deadline, minutes after midnight: failed if not done by then (needs a clock).
+    #[serde(default)]
+    pub by: Option<i32>,
+    /// What they do, in order.
+    #[serde(default)]
+    pub steps: Vec<Action>,
+    #[serde(default)]
+    pub on_done: Vec<Action>,
+    #[serde(default)]
+    pub on_fail: Vec<Action>,
+}
+
+/// One thing done by a character working on a goal, by a goal's outcome,
+/// or by a cheat code. Which fields count depends on `act` (see `ACTIONS`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    #[serde(rename = "do")]
+    pub act: String,
+    #[serde(default)]
+    pub place: String,
+    #[serde(default)]
+    pub who: String,
+    #[serde(default)]
+    pub thing: String,
+    #[serde(default)]
+    pub var: String,
+    #[serde(default)]
+    pub n: i32,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub on: bool,
+}
+
+/// What an action can be: go (place), wait (n), take (thing n from who),
+/// give (thing n to who), grant (thing n, to who if set), add / set (var n),
+/// event (var on), note (text) and time (n minutes; cheat codes only).
+pub const ACTIONS: [&str; 10] = ["go", "wait", "take", "give", "grant", "add", "set", "event", "note", "time"];
+/// What a goal's steps can do.
+pub const STEP_ACTIONS: [&str; 9] = ["go", "wait", "take", "give", "grant", "add", "set", "event", "note"];
+/// What can follow a goal's success or failure: done at once (a take or give that cannot be is skipped).
+pub const OUTCOME_ACTIONS: [&str; 7] = ["take", "give", "grant", "add", "set", "event", "note"];
+/// What a cheat code can do.
+pub const CHEAT_ACTIONS: [&str; 6] = ["grant", "add", "set", "event", "note", "time"];
+
+impl Action {
+    /// Clear the fields this kind of action does not use, so what the
+    /// editor left behind from another kind does not stop it being saved.
+    fn tidy(&mut self) {
+        let keep = Action { act: self.act.trim().to_string(), ..Action::default() };
+        let old = std::mem::replace(self, keep);
+        let id = |s: &str| s.trim().to_string();
+        match self.act.as_str() {
+            "go" => self.place = id(&old.place),
+            "wait" | "time" => self.n = old.n,
+            "take" | "give" | "grant" => {
+                self.thing = id(&old.thing);
+                self.n = old.n;
+                self.who = id(&old.who);
+            }
+            "add" | "set" => {
+                self.var = id(&old.var);
+                self.n = old.n;
+            }
+            "event" => {
+                self.var = id(&old.var);
+                self.on = old.on;
+            }
+            // (one line, and the lists of actions are separated by '|')
+            "note" => self.text = one_line(&old.text).replace('|', "/"),
+            // something unknown is left as it is, for the checks to point out
+            _ => *self = Action { act: self.act.clone(), ..old },
+        }
+    }
+}
+
+/// A code the player can type in the game's console, and what it does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CheatDef {
+    /// What the player types (any case; spaces do not matter).
+    pub code: String,
+    /// What the game says it did.
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub effects: Vec<Action>,
+}
+
+/// A cheat code as it is compared: capitals, no spaces.
+pub fn cheat_key(code: &str) -> String {
+    code.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase()
+}
+
 /// The story's clock: when the day starts, and how long a line of dialogue takes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClockDef {
@@ -146,11 +265,16 @@ pub fn time_text(minutes: i32) -> String {
 /// Names that conditions can test besides the story's properties:
 /// `clock` (minutes after midnight), `day` (1, 2, ...), `event.<name>`
 /// (1 while that event is on), `@<who>` (1 while that character is in the
-/// place the story is in), `@<who>.<place>`, and `<who>.<thing>` (how much
-/// of an attribute, item or piece of information that character has).
+/// place the story is in), `@<who>.<place>`, `<who>.<thing>` (how much
+/// of an attribute, item or piece of information that character has) and
+/// `goal.<who>.<id>` (how a character's goal went: 0 not yet, 1 done, -1 failed).
 pub fn special_var(name: &str) -> Option<(&str, &str)> {
     if name == "clock" || name == "day" {
         return Some((name, ""));
+    }
+    // (`goal.key` is what a character called "goal" holds: a goal's name has two parts after it)
+    if let Some((who, id)) = name.strip_prefix("goal.").and_then(|rest| rest.split_once('.')) {
+        return (valid_id(who) && valid_id(id)).then_some(("goal", who));
     }
     if let Some(event) = name.strip_prefix("event.") {
         return valid_id(event).then_some(("event", event));
@@ -298,6 +422,9 @@ pub struct Doc {
     pub locales: BTreeMap<String, String>,
     #[serde(default)]
     pub chapters: Vec<ChapterDef>,
+    /// Codes the player can type in the game's console.
+    #[serde(default)]
+    pub cheats: Vec<CheatDef>,
     #[serde(default)]
     pub scenes: Vec<Scene>,
 }
@@ -343,6 +470,74 @@ fn parse_cond(toks: &[&str]) -> Result<Cond, String> {
     Ok(Cond { var: toks[0].into(), op: toks[1].into(), val })
 }
 
+/// A condition as the story file writes it.
+fn cond_text(c: &Cond) -> String {
+    format!("{} {} {}", c.var, c.op, c.val)
+}
+
+/// A condition written in a goal: `heat >= 1`, or `event alarm` for an event that is on.
+fn parse_goal_cond(text: &str) -> Result<Cond, String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    match words.as_slice() {
+        ["event", name] => Ok(Cond { var: format!("event.{}", name), op: "==".into(), val: 1 }),
+        _ => parse_cond(&words),
+    }
+}
+
+/// One action of a goal's steps, its outcome or a cheat code:
+/// `go pantry`, `wait 30`, `take key 1 from m`, `give key 1 to p`,
+/// `grant key 1` (or `... to p`), `add trust 1`, `set trust 3`,
+/// `event alarm on` / `off`, `note Some words.`, `time 30`.
+fn parse_action(text: &str) -> Result<Action, String> {
+    let text = text.trim();
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    let number = |s: &str| s.parse::<i32>().map_err(|_| format!("bad number '{}'", s));
+    let mut a = Action { act: toks.first().copied().unwrap_or("").to_string(), ..Action::default() };
+    match toks.as_slice() {
+        ["go", place] => a.place = place.to_string(),
+        ["wait" | "time", n] => a.n = number(n)?,
+        ["take", thing, n, "from", who] | ["give", thing, n, "to", who] | ["grant", thing, n, "to", who] => {
+            a.thing = thing.to_string();
+            a.n = number(n)?;
+            a.who = who.to_string();
+        }
+        ["grant", thing, n] => {
+            a.thing = thing.to_string();
+            a.n = number(n)?;
+        }
+        ["add" | "set", var, n] => {
+            a.var = var.to_string();
+            a.n = number(n)?;
+        }
+        ["event", name] | ["event", name, "on"] => {
+            a.var = name.to_string();
+            a.on = true;
+        }
+        ["event", name, "off"] => a.var = name.to_string(),
+        ["note", _, ..] => a.text = text["note".len()..].trim().to_string(),
+        [] => return Err("an action is missing".into()),
+        _ => return Err(format!("cannot understand the action '{}' (go, wait, take, give, grant, add, set, event, note, time)", text)),
+    }
+    Ok(a)
+}
+
+/// An action as the story file writes it (the reverse of `parse_action`).
+fn action_text(a: &Action) -> String {
+    match a.act.as_str() {
+        "go" => format!("go {}", a.place),
+        "wait" | "time" => format!("{} {}", a.act, a.n),
+        "take" => format!("take {} {} from {}", a.thing, a.n, a.who),
+        "give" => format!("give {} {} to {}", a.thing, a.n, a.who),
+        "grant" if a.who.is_empty() => format!("grant {} {}", a.thing, a.n),
+        "grant" => format!("grant {} {} to {}", a.thing, a.n, a.who),
+        "add" | "set" => format!("{} {} {}", a.act, a.var, a.n),
+        "event" => format!("event {} {}", a.var, if a.on { "on" } else { "off" }),
+        "note" => format!("note {}", a.text),
+        // (written as it is, so that reading it back reports it)
+        other => other.to_string(),
+    }
+}
+
 fn split_pair(rest: &str) -> (String, String) {
     match rest.split_once('|') {
         Some((a, b)) => (a.trim().into(), b.trim().into()),
@@ -361,6 +556,13 @@ enum Line {
     Model(String, String, f32),
     Schedule(String, Vec<Stop>),
     Interrupt(String, Interrupt),
+    /// `goal who id | label | parts`
+    Goal(String, Goal),
+    /// `step who id | action`
+    Step(String, String, Action),
+    /// `on who id done|fail | actions`: (who, id, succeeded?, actions)
+    On(String, String, bool, Vec<Action>),
+    Cheat(CheatDef),
     /// `render 3d` for the whole story, `render <place> 3d` for one place.
     Render(Option<String>, String),
     Chapter(ChapterDef),
@@ -538,6 +740,49 @@ fn parse_line(line: &str) -> Result<Line, String> {
             };
             return Ok(Line::Interrupt(parts[0].to_string(), Interrupt { when, place: parts[2].to_string(), note: parts.get(3).unwrap_or(&"").to_string() }));
         }
+        "goal" => {
+            // goal q find_key | Find the missing key | when heat >= 1 | done q.key >= 1 | fail event.dawn == 1 | by 18:00 | hidden
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let [who, id] = parts[0].split_whitespace().collect::<Vec<_>>()[..] else {
+                return Err("goal needs: who id | label | when ... | done ... | fail ... | by HH:MM | hidden".into());
+            };
+            let mut g = Goal { id: id.to_string(), label: parts.get(1).unwrap_or(&"").to_string(), ..Goal::default() };
+            for part in parts.iter().skip(2).filter(|p| !p.is_empty()) {
+                let (key, value) = part.split_once(char::is_whitespace).map_or((*part, ""), |(k, v)| (k, v.trim()));
+                match key {
+                    "when" => g.when = Some(parse_goal_cond(value)?),
+                    "done" => g.done.push(parse_goal_cond(value)?),
+                    "fail" => g.fail = Some(parse_goal_cond(value)?),
+                    "by" => g.by = Some(parse_time(value).ok_or(format!("a deadline is a time such as 18:00, not '{}'", value))?),
+                    "hidden" if value.is_empty() => g.hidden = true,
+                    _ => return Err(format!("a goal's '{}' should start with when, done, fail, by or hidden", part)),
+                }
+            }
+            return Ok(Line::Goal(who.to_string(), g));
+        }
+        "step" | "on" => {
+            // step q find_key | take key 1 from m          on q find_key done | add trust 1 | event key_found on
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let head: Vec<&str> = parts[0].split_whitespace().collect();
+            return match (toks[0], head.as_slice()) {
+                ("step", [who, id]) if parts.len() == 2 => Ok(Line::Step(who.to_string(), id.to_string(), parse_action(parts[1])?)),
+                ("on", [who, id, outcome @ ("done" | "fail")]) => {
+                    let actions = parts[1..].iter().filter(|p| !p.is_empty()).map(|p| parse_action(p)).collect::<Result<Vec<_>, _>>()?;
+                    Ok(Line::On(who.to_string(), id.to_string(), *outcome == "done", actions))
+                }
+                ("step", _) => Err("step needs: who goal | one action".into()),
+                _ => Err("on needs: who goal done (or fail) | actions".into()),
+            };
+        }
+        "cheat" => {
+            // cheat ROSEBUD | All the keys | grant key 5 to p | add favor 3
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            if parts[0].is_empty() {
+                return Err("cheat needs: code | what it says | effects".into());
+            }
+            let effects = parts.iter().skip(2).filter(|p| !p.is_empty()).map(|p| parse_action(p)).collect::<Result<Vec<_>, _>>()?;
+            return Ok(Line::Cheat(CheatDef { code: parts[0].to_string(), label: parts.get(1).unwrap_or(&"").to_string(), effects }));
+        }
         "render" => {
             // render 2d|3d            - the whole story
             // render <place> 2d|3d    - one place
@@ -627,13 +872,15 @@ impl Doc {
             });
             // a day for someone the file has not introduced yet cannot be filed: kept as a note, like any line not understood
             let orphan = match &parsed {
-                Line::Schedule(who, _) | Line::Interrupt(who, _) if !doc.characters.iter().any(|c| c.id == *who) => Some(who.clone()),
-                Line::Holds(who, _) | Line::Model(who, _, _) if !doc.characters.iter().any(|c| c.id == *who) => Some(who.clone()),
+                Line::Schedule(who, _) | Line::Interrupt(who, _) if !doc.characters.iter().any(|c| c.id == *who) => Some(format!("'{}', who is not a character", who)),
+                Line::Holds(who, _) | Line::Model(who, _, _) | Line::Goal(who, _) if !doc.characters.iter().any(|c| c.id == *who) => Some(format!("'{}', who is not a character", who)),
+                // a step belongs to a goal declared above it
+                Line::Step(who, id, _) | Line::On(who, id, _, _) if !doc.characters.iter().any(|c| c.id == *who && c.goals.iter().any(|g| g.id == *id)) => Some(format!("goal '{}' of '{}', which is not", id, who)),
                 _ => None,
             };
             let parsed = match orphan {
                 Some(who) => {
-                    errors.push(format!("story line {}: this is for '{}', who is not a character declared above it", n + 1, who));
+                    errors.push(format!("story line {}: this is for {} declared above it", n + 1, who));
                     Line::Item(Item::Comment { text: format!("UNPARSED: {}", line) })
                 }
                 None => parsed,
@@ -670,6 +917,27 @@ impl Doc {
                         c.interrupts.push(interrupt);
                     }
                 }
+                Line::Goal(who, goal) => {
+                    if let Some(c) = doc.characters.iter_mut().find(|c| c.id == who) {
+                        c.goals.push(goal);
+                    }
+                }
+                // (to the latest goal of that name: two of the same name are each followed by their own)
+                Line::Step(who, id, action) => {
+                    if let Some(g) = doc.characters.iter_mut().find(|c| c.id == who).and_then(|c| c.goals.iter_mut().rev().find(|g| g.id == id)) {
+                        g.steps.push(action);
+                    }
+                }
+                Line::On(who, id, done, actions) => {
+                    if let Some(g) = doc.characters.iter_mut().find(|c| c.id == who).and_then(|c| c.goals.iter_mut().rev().find(|g| g.id == id)) {
+                        if done {
+                            g.on_done.extend(actions);
+                        } else {
+                            g.on_fail.extend(actions);
+                        }
+                    }
+                }
+                Line::Cheat(c) => doc.cheats.push(c),
                 Line::Render(None, mode) => doc.render = mode,
                 Line::Render(Some(place), mode) => {
                     doc.locales.insert(place, mode);
@@ -769,6 +1037,23 @@ impl Doc {
                 i.note = last_field(&i.note).replace('|', "/");
             }
             c.interrupts.retain(|i| !i.place.is_empty() && !i.place.contains(char::is_whitespace) && !i.when.var.is_empty() && !i.when.var.contains(char::is_whitespace));
+            // (a condition not filled in yet is kept: the checks say so, and saving waits for it)
+            let tidy_cond = |c: &mut Cond| {
+                c.var = c.var.trim().to_string();
+                c.op = c.op.trim().to_string();
+            };
+            for g in &mut c.goals {
+                id(&mut g.id);
+                pipe_free(&mut g.label);
+                g.when.iter_mut().chain(g.fail.iter_mut()).chain(g.done.iter_mut()).for_each(tidy_cond);
+                g.by = g.by.map(|t| t.clamp(0, DAY - 1));
+                g.steps.iter_mut().chain(g.on_done.iter_mut()).chain(g.on_fail.iter_mut()).for_each(Action::tidy);
+            }
+        }
+        for cheat in &mut self.cheats {
+            cheat.code = one_line(&cheat.code).replace('|', "/");
+            pipe_free(&mut cheat.label);
+            cheat.effects.iter_mut().for_each(Action::tidy);
         }
         for t in &mut self.things {
             id(&mut t.id);
@@ -947,6 +1232,32 @@ impl Doc {
                 out.push('\n');
             }
         }
+        if self.characters.iter().any(|c| !c.goals.is_empty()) {
+            out.push('\n');
+        }
+        for c in &self.characters {
+            for g in &c.goals {
+                let mut parts = vec![format!("goal {} {}", c.id, g.id), g.label.clone()];
+                parts.extend(g.when.iter().map(|w| format!("when {}", cond_text(w))));
+                parts.extend(g.done.iter().map(|d| format!("done {}", cond_text(d))));
+                parts.extend(g.fail.iter().map(|f| format!("fail {}", cond_text(f))));
+                parts.extend(g.by.map(|t| format!("by {}", time_text(t))));
+                if g.hidden {
+                    parts.push("hidden".into());
+                }
+                out.push_str(parts.join(" | ").trim_end_matches([' ', '|']));
+                out.push('\n');
+                for a in &g.steps {
+                    out.push_str(&format!("step {} {} | {}\n", c.id, g.id, action_text(a)));
+                }
+                for (outcome, actions) in [("done", &g.on_done), ("fail", &g.on_fail)] {
+                    if !actions.is_empty() {
+                        let list: Vec<String> = actions.iter().map(action_text).collect();
+                        out.push_str(&format!("on {} {} {} | {}\n", c.id, g.id, outcome, list.join(" | ")));
+                    }
+                }
+            }
+        }
         if !self.vars.is_empty() {
             out.push('\n');
         }
@@ -969,6 +1280,15 @@ impl Doc {
         }
         for t in &self.tracks {
             out.push_str(format!("track {} | {} | {} | {}", t.id, t.title, t.seconds, t.prompt).trim_end());
+            out.push('\n');
+        }
+        if !self.cheats.is_empty() {
+            out.push('\n');
+        }
+        for c in &self.cheats {
+            let mut parts = vec![format!("cheat {}", c.code), c.label.clone()];
+            parts.extend(c.effects.iter().map(action_text));
+            out.push_str(parts.join(" | ").trim_end_matches([' ', '|']));
             out.push('\n');
         }
         if self.render == "3d" || !self.locales.is_empty() {
@@ -1197,6 +1517,56 @@ impl Doc {
         }
         if self.characters.iter().any(|c| c.id == "event") && !self.things.is_empty() {
             push("error", "", None, "a character cannot have the id 'event' in a story with attributes or items: 'event.x' means an event".into());
+        }
+        // what characters set out to do, and the cheat codes
+        for c in &self.characters {
+            let mut ids = HashSet::new();
+            for g in &c.goals {
+                let at = format!("{}'s goal '{}'", c.id, g.id);
+                if !valid_id(&g.id) {
+                    push("error", "", None, format!("{} has a goal whose id '{}' is not usable (letters, digits and _ only)", c.id, g.id));
+                }
+                if !ids.insert(g.id.as_str()) {
+                    push("error", "", None, format!("{} has two goals called '{}'", c.id, g.id));
+                }
+                if g.label.is_empty() && !g.hidden {
+                    push("warning", "", None, format!("{} has no label to show the player in the journal (or make it hidden)", at));
+                }
+                if g.by.is_some() && self.clock.is_none() {
+                    push("error", "", None, format!("{} has a deadline but the story keeps no clock: give it one under Scenes > This story", at));
+                }
+                let conds = g.when.iter().map(|w| ("when they take it up", w)).chain(g.done.iter().map(|d| ("success", d))).chain(g.fail.iter().map(|f| ("giving up", f)));
+                for (what, cond) in conds {
+                    if let Some(msg) = self.goal_cond_problem(cond, &vars, bgs) {
+                        push("error", "", None, format!("{}, {}: {}", at, what, msg));
+                    }
+                }
+                let lists = [("step", &g.steps, &STEP_ACTIONS[..]), ("when it succeeds", &g.on_done, &OUTCOME_ACTIONS[..]), ("when it fails", &g.on_fail, &OUTCOME_ACTIONS[..])];
+                for (what, actions, allowed) in lists {
+                    for (i, a) in actions.iter().enumerate() {
+                        for msg in self.action_problems(a, Some(&c.id), allowed, &vars, bgs) {
+                            push("error", "", None, format!("{}, {} {}: {}", at, what, i + 1, msg));
+                        }
+                    }
+                }
+                if g.steps.is_empty() && g.done.is_empty() {
+                    push("warning", "", None, format!("{} has no steps and no conditions for success, so it succeeds as soon as it is taken up", at));
+                }
+            }
+        }
+        let mut codes = HashSet::new();
+        for cheat in &self.cheats {
+            let key = cheat_key(&cheat.code);
+            if key.is_empty() {
+                push("error", "", None, "a cheat code is empty".into());
+            } else if !codes.insert(key.clone()) {
+                push("error", "", None, format!("two cheat codes are the same: '{}' (case and spaces do not count)", cheat.code));
+            }
+            for (i, a) in cheat.effects.iter().enumerate() {
+                for msg in self.action_problems(a, None, &CHEAT_ACTIONS, &vars, bgs) {
+                    push("error", "", None, format!("cheat code '{}', effect {}: {}", cheat.code, i + 1, msg));
+                }
+            }
         }
         for c in self.characters.iter().filter(|c| !c.model.is_empty() && c.model != "figure" && !crate::places::model_file(&c.model)) {
             push("error", "", None, format!("{}'s 3D model '{}' should be 'figure' or a .glb/.gltf file name", c.id, c.model));
@@ -1473,6 +1843,8 @@ pub struct Script {
     pub things: Vec<ThingDef>,
     /// Every scene and the command it starts at, in the order the story lists them.
     pub scenes: Vec<(String, usize)>,
+    /// Codes the player can type in the console.
+    pub cheats: Vec<CheatDef>,
 }
 
 /// A 64-bit FNV-1a hash: a cheap, stable fingerprint for saves and read lines.
@@ -1511,10 +1883,106 @@ impl Doc {
                     None
                 }
             }
+            Some(("goal", who)) => {
+                let id = name.rsplit_once('.').map_or("", |(_, id)| id);
+                match self.characters.iter().find(|c| c.id == who) {
+                    None => Some(format!("'{}' asks after a goal of '{}', who is not a character", name, who)),
+                    Some(c) if !c.goals.iter().any(|g| g.id == id) => Some(format!("'{}' names a goal that {} does not have", name, who)),
+                    _ => None,
+                }
+            }
             Some(("clock" | "day", _)) if self.clock.is_none() => Some(format!("'{}' is tested but the story keeps no clock", name)),
             Some(_) => None,
             None => Some(format!("unknown property '{}'", name)),
         }
+    }
+
+    /// What is wrong with a condition of a goal, if anything. Unlike an
+    /// interrupt's, it may ask where someone is: goals are worked on one
+    /// at a time, so nothing can wait on itself.
+    fn goal_cond_problem(&self, c: &Cond, vars: &HashSet<&str>, bgs: &[&str]) -> Option<String> {
+        if c.var.is_empty() {
+            return Some("the condition is not filled in".into());
+        }
+        if !OPS.contains(&c.op.as_str()) {
+            return Some(format!("unknown comparison '{}'", c.op));
+        }
+        self.cond_var_problem(&c.var, vars, bgs)
+    }
+
+    /// What is wrong with one action of a goal (done by `me`) or of a
+    /// cheat code (`me` is none), given the kinds of action allowed there.
+    fn action_problems(&self, a: &Action, me: Option<&str>, allowed: &[&str], vars: &HashSet<&str>, bgs: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        if a.act.is_empty() {
+            return vec!["no action is chosen".into()];
+        }
+        if !ACTIONS.contains(&a.act.as_str()) {
+            return vec![format!("unknown action '{}'", a.act)];
+        }
+        if !allowed.contains(&a.act.as_str()) {
+            return vec![format!("'{}' cannot be done here (only {})", a.act, allowed.join(", "))];
+        }
+        let character = |who: &str, out: &mut Vec<String>| {
+            if who.is_empty() {
+                out.push(format!("'{}' needs a character", a.act));
+            } else if !self.characters.iter().any(|c| c.id == who) {
+                out.push(format!("unknown character '{}'", who));
+            }
+        };
+        let thing = |out: &mut Vec<String>| {
+            if a.thing.is_empty() {
+                out.push(format!("'{}' needs an attribute, item or information", a.act));
+            } else if !self.things.iter().any(|t| t.id == a.thing) {
+                out.push(format!("unknown attribute, item or information '{}'", a.thing));
+            }
+        };
+        match a.act.as_str() {
+            "go" => {
+                if a.place.is_empty() {
+                    out.push("'go' needs a place".into());
+                } else if a.place != AWAY && !bgs.contains(&a.place.as_str()) {
+                    out.push(format!("names a place that does not exist: '{}'", a.place));
+                }
+            }
+            "wait" if a.n < 1 => out.push("'wait' needs a number of minutes (or lines) of at least 1".into()),
+            "time" => {
+                if a.n < 1 {
+                    out.push("'time' needs a number of minutes of at least 1".into());
+                }
+                if self.clock.is_none() {
+                    out.push("the story keeps no clock".into());
+                }
+            }
+            "take" | "give" => {
+                thing(&mut out);
+                character(&a.who, &mut out);
+                if me == Some(a.who.as_str()) {
+                    out.push(format!("'{}' is between two characters, and these are the same", a.act));
+                }
+                if a.n < 1 {
+                    out.push(format!("'{}' needs an amount of at least 1", a.act));
+                }
+            }
+            "grant" => {
+                thing(&mut out);
+                // a goal's own character, unless it names another; a cheat code must say who
+                if me.is_none() || !a.who.is_empty() {
+                    character(&a.who, &mut out);
+                }
+            }
+            "add" | "set" => {
+                if a.var.is_empty() {
+                    out.push(format!("'{}' needs a property", a.act));
+                } else if !vars.contains(a.var.as_str()) {
+                    out.push(if special_var(&a.var).is_some() { format!("'{}' cannot be changed like a property", a.var) } else { format!("unknown property '{}'", a.var) });
+                }
+            }
+            "event" if !valid_id(&a.var) => out.push(if a.var.is_empty() { "'event' needs the event's name".to_string() } else { format!("the event name '{}' is not usable (letters, digits and _ only)", a.var) }),
+            "note" if a.text.is_empty() => out.push("'note' needs something to say".into()),
+            _ => {}
+        }
+        out
     }
 
     /// Is this place shown as a 3D world to walk through?
@@ -1568,7 +2036,7 @@ impl Script {
         for c in &mut characters {
             c.schedule.sort_by_key(|stop| stop.at);
         }
-        Script { title: doc.title.clone(), subtitle: doc.subtitle.clone(), cmds, labels, characters, vars: doc.vars.clone(), world, clock: doc.clock.clone(), things: doc.things.clone(), scenes }
+        Script { title: doc.title.clone(), subtitle: doc.subtitle.clone(), cmds, labels, characters, vars: doc.vars.clone(), world, clock: doc.clock.clone(), things: doc.things.clone(), scenes, cheats: doc.cheats.clone() }
     }
 
     /// A fingerprint of what the story does (its commands and where its
@@ -1624,8 +2092,14 @@ impl Script {
         }
         for c in &self.characters {
             c.interrupts.iter().for_each(|i| tested(&i.when));
+            for g in &c.goals {
+                g.when.iter().chain(&g.done).chain(&g.fail).for_each(&mut tested);
+            }
         }
         names.extend(self.cmds.iter().filter_map(|c| if let Cmd::Event(name, _) = c { Some(name.clone()) } else { None }));
+        // ... and those that goals and cheat codes start or end
+        let actions = self.characters.iter().flat_map(|c| &c.goals).flat_map(|g| g.steps.iter().chain(&g.on_done).chain(&g.on_fail)).chain(self.cheats.iter().flat_map(|c| &c.effects));
+        names.extend(actions.filter(|a| a.act == "event" && !a.var.is_empty()).map(|a| a.var.clone()));
         names
     }
 
@@ -1633,13 +2107,71 @@ impl Script {
         self.characters.iter().find(|c| c.id == id)
     }
 
+    /// One character's goal, by its id.
+    pub fn goal(&self, who: &str, id: &str) -> Option<&Goal> {
+        self.character(who)?.goals.iter().find(|g| g.id == id)
+    }
+
+    /// Whether anyone has a goal (if nobody does, time passing has nothing to work on).
+    pub fn has_goals(&self) -> bool {
+        self.characters.iter().any(|c| !c.goals.is_empty())
+    }
+
     pub fn var_def(&self, id: &str) -> Option<&VarDef> {
         self.vars.iter().find(|v| v.id == id)
     }
 }
 
+/// How far a character has got with one goal.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GoalState {
+    /// 0 not finished, 1 succeeded, -1 failed (what `goal.<who>.<id>` reads).
+    pub status: i32,
+    /// They have taken it up (its `when` has held).
+    pub taken: bool,
+    /// The step being worked on; the number of steps once all are carried out.
+    pub step: usize,
+    /// Ticks left of a wait under way.
+    pub left: Option<i32>,
+    /// When the deadline falls, on the running clock (set when it is taken up).
+    pub due: Option<i32>,
+}
+
+impl GoalState {
+    /// As a save file keeps it: `status taken step left due`, `-` for none.
+    pub fn save_text(&self) -> String {
+        let opt = |v: Option<i32>| v.map_or("-".to_string(), |v| v.to_string());
+        format!("{} {} {} {} {}", self.status, self.taken as i32, self.step, opt(self.left), opt(self.due))
+    }
+
+    /// The reverse of `save_text`.
+    pub fn from_save_text(text: &str) -> Option<GoalState> {
+        let w: Vec<&str> = text.split_whitespace().collect();
+        let opt = |s: &str| if s == "-" { Some(None) } else { s.parse().ok().map(Some) };
+        let [status, taken, step, left, due] = w[..] else { return None };
+        Some(GoalState { status: status.parse::<i32>().ok()?.clamp(-1, 1), taken: taken == "1", step: step.parse().ok()?, left: opt(left)?, due: opt(due)? })
+    }
+}
+
+/// Something about a goal for the game to tell the player (or keep in
+/// the journal): drained with `Vm::take_goal_news`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GoalNews {
+    pub who: String,
+    pub goal: String,
+    /// "taken", "done", "failed" or "note".
+    pub kind: &'static str,
+    /// The goal's label, or what a note says.
+    pub text: String,
+}
+
+/// How many steps of one goal can be carried out in one tick of time.
+const STEPS_PER_TICK: usize = 16;
+/// News kept for a game that has not collected it (headless runs).
+const NEWS_KEPT: usize = 256;
+
 /// Program counter plus story variables, the clock, the events that are
-/// on, and the place the story is in.
+/// on, the place the story is in, and how the characters' goals stand.
 #[derive(Clone, Default)]
 pub struct Vm {
     pub pc: usize,
@@ -1656,12 +2188,30 @@ pub struct Vm {
     pub changes: Vec<(String, String, i32)>,
     /// Whether the last give or trade was carried out (a trade is refused when either side cannot meet it).
     pub done: bool,
+    /// How each character's goals stand, in cast and goal order.
+    goals: Vec<Vec<GoalState>>,
+    /// The goals have had their first look (done as the story starts, after any starting state is set).
+    pub goals_begun: bool,
+    news: Vec<GoalNews>,
 }
 
 impl Vm {
     /// A fresh run: every property at its declared starting value.
     pub fn new(s: &Script) -> Vm {
-        Vm { pc: 0, vars: s.vars.iter().map(|v| (v.id.clone(), v.initial)).collect(), clock: s.clock.as_ref().map_or(0, |c| c.start), events: BTreeSet::new(), place: String::new(), spoke: false, holdings: BTreeMap::new(), changes: Vec::new(), done: false }
+        Vm {
+            pc: 0,
+            vars: s.vars.iter().map(|v| (v.id.clone(), v.initial)).collect(),
+            clock: s.clock.as_ref().map_or(0, |c| c.start),
+            events: BTreeSet::new(),
+            place: String::new(),
+            spoke: false,
+            holdings: BTreeMap::new(),
+            changes: Vec::new(),
+            done: false,
+            goals: s.characters.iter().map(|c| vec![GoalState::default(); c.goals.len()]).collect(),
+            goals_begun: false,
+            news: Vec::new(),
+        }
     }
 
     pub fn var(&self, name: &str) -> i32 {
@@ -1760,6 +2310,7 @@ impl Vm {
                 (!place.is_empty() && self.where_is(s, who) == Some(place)) as i32
             }
             Some(("has", who)) => self.has(s, who, name.split_once('.').map_or("", |(_, t)| t)),
+            Some(("goal", who)) => self.goal_status(s, who, name.rsplit_once('.').map_or("", |(_, id)| id)),
             _ => 0,
         }
     }
@@ -1776,14 +2327,17 @@ impl Vm {
         }
     }
 
-    /// The place a character is in now: wherever the first interrupt that
-    /// holds sends them, else wherever their schedule has them at this time
-    /// of day. `None`: away, or a character who keeps no schedule.
+    /// The place a character is in now: wherever a goal they are working
+    /// on has taken them, else wherever the first interrupt that holds
+    /// sends them, else wherever their schedule has them at this time of
+    /// day. `None`: away, or a character who keeps no schedule.
     pub fn where_is<'a>(&self, s: &'a Script, who: &str) -> Option<&'a str> {
-        let c = s.character(who)?;
-        // (an interrupt never depends on where anyone is, so this cannot go round in circles)
-        let place = match c.interrupts.iter().find(|i| !i.when.var.starts_with('@') && self.test(s, &i.when)) {
-            Some(i) => i.place.as_str(),
+        let ci = s.characters.iter().position(|c| c.id == who)?;
+        let c = &s.characters[ci];
+        // (a goal's place is where its steps have got to, and an interrupt never depends on
+        // where anyone is, so this cannot go round in circles)
+        let place = match self.goal_place(s, ci).or_else(|| c.interrupts.iter().find(|i| !i.when.var.starts_with('@') && self.test(s, &i.when)).map(|i| i.place.as_str())) {
+            Some(place) => place,
             None => {
                 let now = self.clock.rem_euclid(DAY);
                 // the latest entry at or before now; before the day's first, last night's
@@ -1798,6 +2352,298 @@ impl Vm {
         s.characters.iter().filter(|c| !place.is_empty() && self.where_is(s, &c.id) == Some(place)).map(|c| c.id.as_str()).collect()
     }
 
+    // ------------------------------------------------- characters' goals
+
+    fn goal_index(s: &Script, who: &str, id: &str) -> Option<(usize, usize)> {
+        let ci = s.characters.iter().position(|c| c.id == who)?;
+        Some((ci, s.characters[ci].goals.iter().position(|g| g.id == id)?))
+    }
+
+    fn state(&self, ci: usize, gi: usize) -> GoalState {
+        self.goals.get(ci).and_then(|g| g.get(gi)).cloned().unwrap_or_default()
+    }
+
+    fn put(&mut self, s: &Script, ci: usize, gi: usize, st: GoalState) {
+        // (a Vm made before the story had these goals grows to fit)
+        if self.goals.len() < s.characters.len() {
+            self.goals.resize(s.characters.len(), Vec::new());
+        }
+        let row = &mut self.goals[ci];
+        if row.len() <= gi {
+            row.resize(s.characters[ci].goals.len().max(gi + 1), GoalState::default());
+        }
+        row[gi] = st;
+    }
+
+    /// How one character's goal stands (a default, not taken up, if there is no such goal).
+    pub fn goal_state(&self, s: &Script, who: &str, id: &str) -> GoalState {
+        Vm::goal_index(s, who, id).map(|(ci, gi)| self.state(ci, gi)).unwrap_or_default()
+    }
+
+    /// Put a goal's state back as a save had it. False if there is no such goal.
+    pub fn set_goal_state(&mut self, s: &Script, who: &str, id: &str, st: GoalState) -> bool {
+        let Some((ci, gi)) = Vm::goal_index(s, who, id) else { return false };
+        let steps = s.characters[ci].goals[gi].steps.len();
+        self.put(s, ci, gi, GoalState { step: st.step.min(steps), ..st });
+        true
+    }
+
+    /// 0 not done yet, 1 succeeded, -1 failed.
+    pub fn goal_status(&self, s: &Script, who: &str, id: &str) -> i32 {
+        self.goal_state(s, who, id).status
+    }
+
+    /// Mark a goal succeeded (1), failed (-1) or back to not yet taken up
+    /// (0), without anything following from it: a starting state for a
+    /// test run. False if there is no such goal.
+    pub fn set_goal_status(&mut self, s: &Script, who: &str, id: &str, status: i32) -> bool {
+        let st = match status.signum() {
+            0 => GoalState::default(),
+            n => GoalState { status: n, taken: true, ..self.goal_state(s, who, id) },
+        };
+        self.set_goal_state(s, who, id, st)
+    }
+
+    /// Bring a goal to an end now, success or failure, with what follows
+    /// from it and the news of it (the console's finish and fail). False if
+    /// there is no such goal or it has already ended.
+    // (for the game's console)
+    #[allow(dead_code)]
+    pub fn finish_goal(&mut self, s: &Script, who: &str, id: &str, success: bool) -> bool {
+        let Some((ci, gi)) = Vm::goal_index(s, who, id) else { return false };
+        if self.state(ci, gi).status != 0 {
+            return false;
+        }
+        let kept = std::mem::take(&mut self.changes);
+        self.finish(s, ci, gi, success);
+        self.changes = kept;
+        true
+    }
+
+    /// Everything about goals the player has not yet been told, oldest first.
+    pub fn take_goal_news(&mut self) -> Vec<GoalNews> {
+        std::mem::take(&mut self.news)
+    }
+
+    fn tell(&mut self, who: &str, goal: &str, kind: &'static str, text: &str) {
+        if self.news.len() >= NEWS_KEPT {
+            self.news.remove(0);
+        }
+        self.news.push(GoalNews { who: who.to_string(), goal: goal.to_string(), kind, text: text.to_string() });
+    }
+
+    /// Where a goal a character is working on has sent them: the last `go`
+    /// among the steps reached so far, of the first such goal they have.
+    fn goal_place<'a>(&self, s: &'a Script, ci: usize) -> Option<&'a str> {
+        s.characters[ci].goals.iter().enumerate().find_map(|(gi, g)| {
+            let st = self.goals.get(ci)?.get(gi)?;
+            if !st.taken || st.status != 0 || g.steps.is_empty() {
+                return None;
+            }
+            g.steps[..=st.step.min(g.steps.len() - 1)].iter().rev().find(|a| a.act == "go").map(|a| a.place.as_str())
+        })
+    }
+
+    /// Both are somewhere, and in the same place.
+    fn together(&self, s: &Script, a: &str, b: &str) -> bool {
+        a != b && self.where_is(s, a).is_some() && self.where_is(s, a) == self.where_is(s, b)
+    }
+
+    /// Carry out an action at once, for `who` (working on `goal`; both
+    /// empty for a cheat code). False for a take or give that cannot be
+    /// done yet (not in the same place, or not enough to hand over).
+    fn act(&mut self, s: &Script, who: &str, goal: &str, a: &Action) -> bool {
+        match a.act.as_str() {
+            "take" | "give" => {
+                let (from, to) = if a.act == "take" { (a.who.as_str(), who) } else { (who, a.who.as_str()) };
+                if !self.together(s, from, to) || self.has(s, from, &a.thing) < a.n.max(1) {
+                    return false;
+                }
+                let moved = -self.alter(s, from, &a.thing, -a.n.max(1));
+                self.alter(s, to, &a.thing, moved);
+            }
+            "grant" => {
+                let to = if a.who.is_empty() { who } else { a.who.as_str() };
+                self.alter(s, to, &a.thing, a.n);
+            }
+            "add" => {
+                let v = self.vars.entry(a.var.clone()).or_insert(0);
+                *v = v.saturating_add(a.n);
+            }
+            "set" => {
+                self.vars.insert(a.var.clone(), a.n);
+            }
+            "event" if a.on => {
+                self.events.insert(a.var.clone());
+            }
+            "event" => {
+                self.events.remove(&a.var);
+            }
+            "note" => self.tell(who, goal, "note", &a.text),
+            _ => {}
+        }
+        true
+    }
+
+    /// A goal ends: what follows from it is done, and the player is told.
+    fn finish(&mut self, s: &Script, ci: usize, gi: usize, success: bool) {
+        let (c, g) = (&s.characters[ci], &s.characters[ci].goals[gi]);
+        let st = GoalState { status: if success { 1 } else { -1 }, taken: true, left: None, ..self.state(ci, gi) };
+        self.put(s, ci, gi, st);
+        for a in if success { &g.on_done } else { &g.on_fail } {
+            self.act(s, &c.id, &g.id, a);
+        }
+        self.tell(&c.id, &g.id, if success { "done" } else { "failed" }, &g.label);
+    }
+
+    /// Has a goal succeeded: all its conditions hold, or with none, all its steps are carried out.
+    fn achieved(&self, s: &Script, g: &Goal, st: &GoalState) -> bool {
+        if g.done.is_empty() {
+            st.step >= g.steps.len()
+        } else {
+            g.done.iter().all(|c| self.test(s, c))
+        }
+    }
+
+    /// One tick of the story's time (a minute on the clock, or a line in a
+    /// story without one): every character, in cast order, works on each
+    /// of their goals in turn.
+    fn tick(&mut self, s: &Script) {
+        // (what a goal changes is not what the scene's last give or trade did)
+        let kept = std::mem::take(&mut self.changes);
+        for ci in 0..s.characters.len() {
+            for gi in 0..s.characters[ci].goals.len() {
+                self.tick_goal(s, ci, gi);
+            }
+        }
+        self.changes = kept;
+    }
+
+    fn tick_goal(&mut self, s: &Script, ci: usize, gi: usize) {
+        let (c, g) = (&s.characters[ci], &s.characters[ci].goals[gi]);
+        let mut st = self.state(ci, gi);
+        if st.status != 0 {
+            return;
+        }
+        if !st.taken {
+            if !g.when.as_ref().map_or(true, |w| self.test(s, w)) {
+                return;
+            }
+            st.taken = true;
+            // the deadline is the next time that hour comes round: today's, or tomorrow's if it has gone
+            st.due = g.by.filter(|_| s.clock.is_some()).map(|by| {
+                let today = self.clock - self.clock.rem_euclid(DAY);
+                let due = today.saturating_add(by.rem_euclid(DAY));
+                if due < self.clock { due.saturating_add(DAY) } else { due }
+            });
+            self.put(s, ci, gi, st.clone());
+            self.tell(&c.id, &g.id, "taken", &g.label);
+        }
+        if g.fail.as_ref().map_or(false, |f| self.test(s, f)) || st.due.map_or(false, |due| self.clock > due) {
+            return self.finish(s, ci, gi, false);
+        }
+        if !g.done.is_empty() && self.achieved(s, g, &st) {
+            return self.finish(s, ci, gi, true);
+        }
+        for _ in 0..STEPS_PER_TICK {
+            let Some(a) = g.steps.get(st.step) else { break };
+            let carry_on = match a.act.as_str() {
+                // they are there at once (where_is follows the step reached), and the move takes the rest of the tick
+                "go" => {
+                    st.step += 1;
+                    false
+                }
+                "wait" => {
+                    let left = match st.left {
+                        None => a.n,
+                        Some(left) => left - 1,
+                    };
+                    if left <= 0 {
+                        st.left = None;
+                        st.step += 1;
+                    } else {
+                        st.left = Some(left);
+                    }
+                    left <= 0
+                }
+                _ => {
+                    // (the state is put back first: whether they are together depends on the step reached)
+                    self.put(s, ci, gi, st.clone());
+                    let done = self.act(s, &c.id, &g.id, a);
+                    if done {
+                        st.step += 1;
+                    }
+                    done
+                }
+            };
+            self.put(s, ci, gi, st.clone());
+            if !carry_on {
+                break;
+            }
+        }
+        if self.achieved(s, g, &st) {
+            self.finish(s, ci, gi, true);
+        }
+    }
+
+    /// Let time pass on the clock, minute by minute when anyone has a goal to work on.
+    fn advance(&mut self, s: &Script, minutes: i32) {
+        let minutes = minutes.max(0);
+        if !s.has_goals() {
+            self.clock = self.clock.saturating_add(minutes);
+            return;
+        }
+        for _ in 0..minutes {
+            self.clock = self.clock.saturating_add(1);
+            self.tick(s);
+        }
+    }
+
+    /// Let this many minutes pass (a week at most), with the goals worked on as they do.
+    pub fn pass_time(&mut self, s: &Script, minutes: i32) {
+        self.advance(s, minutes.clamp(0, 7 * DAY));
+    }
+
+    /// Move the clock forward to this time of day: tomorrow's, if today's has gone.
+    pub fn time_to(&mut self, s: &Script, at: i32) {
+        let ahead = (at.rem_euclid(DAY) - self.clock.rem_euclid(DAY)).rem_euclid(DAY);
+        self.advance(s, ahead);
+    }
+
+    /// The goals' first look, before the first line: whoever has a goal
+    /// from the start takes it up. (Done once, by `next`.)
+    fn begin_goals(&mut self, s: &Script) {
+        if !std::mem::replace(&mut self.goals_begun, true) && s.has_goals() {
+            self.tick(s);
+        }
+    }
+
+    /// Apply a cheat code the player typed (any case, spaces ignored).
+    /// Returns what to tell them it did, or `None` if the story has no
+    /// such code. What it changed hands is left in `changes`.
+    // (for the game's console)
+    #[allow(dead_code)]
+    pub fn apply_cheat(&mut self, s: &Script, typed: &str) -> Option<String> {
+        let key = cheat_key(typed);
+        let cheat = s.cheats.iter().find(|c| !key.is_empty() && cheat_key(&c.code) == key)?;
+        self.changes.clear();
+        for a in &cheat.effects {
+            match a.act.as_str() {
+                "time" => {
+                    let kept = std::mem::take(&mut self.changes);
+                    self.pass_time(s, a.n);
+                    self.changes = kept;
+                }
+                // (a cheat code must say who is granted something)
+                "grant" if a.who.is_empty() => {}
+                _ => {
+                    self.act(s, "", "", a);
+                }
+            }
+        }
+        Some(if cheat.label.is_empty() { cheat.code.clone() } else { cheat.label.clone() })
+    }
+
     pub fn jump(&mut self, s: &Script, label: &str) {
         self.pc = s.labels.get(label).copied().unwrap_or(s.cmds.len());
     }
@@ -1808,8 +2654,14 @@ impl Vm {
     pub fn next(&mut self, s: &Script) -> Option<(usize, Cmd)> {
         // the validator rejects jump loops, but never trust a story file with the CPU
         // talking takes time: the line just spoken is counted as the story moves on from it
+        self.begin_goals(s);
         if std::mem::take(&mut self.spoke) {
-            self.clock = self.clock.saturating_add(s.clock.as_ref().map_or(0, |c| c.per_line.clamp(0, 120)));
+            match &s.clock {
+                Some(c) => self.advance(s, c.per_line.clamp(0, 120)),
+                // with no clock, goals move on a line at a time
+                None if s.has_goals() => self.tick(s),
+                None => {}
+            }
         }
         for _ in 0..100_000 {
             let i = self.pc;
@@ -1823,13 +2675,10 @@ impl Vm {
                     *self.vars.entry(v.clone()).or_insert(0) += n;
                     return Some((i, cmd));
                 }
-                Cmd::Time(at) => {
-                    // forward to that time of day: tomorrow's, if today's has gone
-                    let ahead = (at.rem_euclid(DAY) - self.clock.rem_euclid(DAY)).rem_euclid(DAY);
-                    self.clock = self.clock.saturating_add(ahead);
-                }
+                // forward to that time of day: tomorrow's, if today's has gone
+                Cmd::Time(at) => self.time_to(s, *at),
                 // (a week at most at a time, and never past what the clock can hold)
-                Cmd::Pass(minutes) => self.clock = self.clock.saturating_add((*minutes).clamp(0, 7 * DAY)),
+                Cmd::Pass(minutes) => self.pass_time(s, *minutes),
                 Cmd::Event(name, on) => {
                     if *on {
                         self.events.insert(name.clone());
@@ -2312,5 +3161,429 @@ mod tests {
         let (changed, _) = Doc::parse("*a\nn: one!\n");
         assert_ne!(Script::compile(&changed).fingerprint(), s.fingerprint());
         assert_eq!(Script::compile(&changed).cmd_print(9), None);
+    }
+
+    /// A small household for the goal tests: Quince keeps the dock, Cook the
+    /// pantry (until nine, then away), the Young Master the axis.
+    fn household(goals: &str) -> (Doc, Script) {
+        let src = format!(
+            "character m | Marlowe | #96e6a0 | -\ncharacter p | Peregrine | #c8b4ff | p\ncharacter q | Quince | #ffd27f | q\ncharacter c | Cook | #ffb070 | c\n\
+             item key | Key\ninfo secret | A secret\nholds c | key 2\nclock 08:00 | 1\n\
+             schedule p | 07:00 axis\nschedule q | 06:00 dock\nschedule c | 05:00 pantry | 09:00 away\n{}\n\
+             var trust | Trust | 0 | good\n*start\nbg pantry\nn: One.\nn: Two.\nend Done\n",
+            goals
+        );
+        let (doc, errors) = Doc::parse(&src);
+        assert!(errors.is_empty(), "{:?}", errors);
+        let errs: Vec<Problem> = problems(&doc).into_iter().filter(|p| p.level == "error").collect();
+        assert!(errs.is_empty(), "{:#?}", errs);
+        let s = Script::compile(&doc);
+        (doc, s)
+    }
+
+    /// A fresh run with the goals' first look taken, as the game's first line would.
+    fn begun(s: &Script) -> Vm {
+        let mut vm = Vm::new(s);
+        vm.begin_goals(s);
+        vm
+    }
+
+    fn kinds(news: &[GoalNews]) -> Vec<String> {
+        news.iter().map(|n| format!("{} {} {}", n.who, n.goal, n.kind)).collect()
+    }
+
+    #[test]
+    fn goals_and_cheats_round_trip_through_text_and_json() {
+        let (doc, errors) = Doc::parse(include_str!("../assets/example_goals.txt"));
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert!(problems(&doc).iter().all(|p| p.level != "error"), "{:#?}", problems(&doc));
+        let q = &doc.characters[2];
+        assert_eq!(q.goals.len(), 2);
+        let find = &q.goals[0];
+        assert_eq!((find.id.as_str(), find.label.as_str(), find.by, find.hidden), ("find_key", "Find the cellar key", Some(12 * 60), false));
+        assert_eq!(find.done, vec![Cond { var: "q.key".into(), op: ">=".into(), val: 1 }]);
+        assert_eq!(find.steps[2], Action { act: "take".into(), thing: "key".into(), n: 1, who: "c".into(), ..Action::default() });
+        assert_eq!(find.on_done[1], Action { act: "event".into(), var: "key_found".into(), on: true, ..Action::default() });
+        assert!(doc.characters[3].goals[0].hidden);
+        assert_eq!(doc.cheats[0], CheatDef { code: "ROSEBUD".into(), label: "Every key in the house".into(), effects: vec![
+            Action { act: "grant".into(), thing: "key".into(), n: 5, who: "m".into(), ..Action::default() },
+            Action { act: "add".into(), var: "trust".into(), n: 3, ..Action::default() },
+        ] });
+        let (again, errors) = Doc::parse(&doc.to_text());
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert_eq!(again, doc);
+        doc.survives_text().unwrap();
+        // the editor's JSON: an action's kind is "do"
+        let json = serde_json::to_string(&doc).unwrap();
+        assert!(json.contains(r#""do":"take""#), "{}", json);
+        let mut back: Doc = serde_json::from_str(&json).unwrap();
+        back.sanitize();
+        assert_eq!(back, doc);
+        // a goal written by hand: every part, in any order, and several conditions for success
+        let (hand, errors) = Doc::parse("character q | Q\ngoal q a | Do it | hidden | by 7:05 | done x >= 1 | when event alarm | done y == 2 | fail event.dawn == 1\nstep q a | grant key 1 to p\nstep q a | event alarm off\nstep q a | note Words,  spaced | out\non q a fail | set x 3\non q a fail | add y -1\n*start\nend X\n");
+        assert_eq!(errors.len(), 1, "the note's '|' starts another part: {:?}", errors);
+        let g = &hand.characters[0].goals[0];
+        assert_eq!((g.hidden, g.by, g.done.len(), g.when.as_ref().unwrap().var.as_str()), (true, Some(425), 2, "event.alarm"));
+        assert_eq!(g.on_fail.len(), 2);
+        assert_eq!(g.steps.len(), 2);
+        // ... and the editor's leftovers from another kind of action are cleared, and a note kept to one line
+        let mut tidy = doc.clone();
+        tidy.characters[2].goals[0].steps[1].n = 7;
+        tidy.characters[2].goals[0].steps[1].thing = "key".into();
+        tidy.characters[2].goals[0].steps[0].text = "Asking | after\nthe key ".into();
+        tidy.cheats[1].effects[0].var = "trust".into();
+        tidy.sanitize();
+        tidy.survives_text().unwrap();
+        assert_eq!(tidy.characters[2].goals[0].steps[1], Action { act: "go".into(), place: "pantry".into(), ..Action::default() });
+        assert_eq!(tidy.characters[2].goals[0].steps[0].text, "Asking / after the key");
+        // what is incomplete cannot be saved
+        for broken in [
+            |d: &mut Doc| d.characters[2].goals[0].steps[1].place.clear(),
+            |d: &mut Doc| d.characters[2].goals[0].done[0].var.clear(),
+            |d: &mut Doc| d.characters[2].goals[0].steps[0].act = "dance".into(),
+            |d: &mut Doc| d.characters[2].goals[0].id.clear(),
+            |d: &mut Doc| d.cheats[0].code.clear(),
+        ] {
+            let mut d = doc.clone();
+            broken(&mut d);
+            d.sanitize();
+            assert!(d.survives_text().is_err());
+        }
+        // a step for a goal nobody has declared is kept as a note
+        let (orphan, errors) = Doc::parse("character q | Q\nstep q nothing | wait 5\ngoal ghost x | X\n*start\nend X\n");
+        assert_eq!(errors.len(), 2, "{:?}", errors);
+        assert!(orphan.to_text().contains("# UNPARSED: step q nothing | wait 5") && orphan.to_text().contains("# UNPARSED: goal ghost x | X"));
+        // bad lines say what is wrong
+        for bad in ["goal q | X", "goal q a | X | soon", "goal q a | X | by noon", "step q a | go", "step q a | take key from m", "on q a later | add x 1", "cheat  | x", "cheat X | y | go pantry 2"] {
+            assert_eq!(Doc::parse(&format!("character q | Q\ngoal q a | A\n{}\n*start\nend X\n", bad)).1.len(), 1, "{}", bad);
+        }
+    }
+
+    #[test]
+    fn goal_problems_are_found() {
+        let src = "character q | Q | #ffffff | q\ncharacter p | P\nitem key | Key\nvar trust | Trust\n\
+                   goal q a | A | by 10:00 | done z.key >= 1 | when nope >= 1\n\
+                   step q a | go nowhere\nstep q a | take crown 1 from x\nstep q a | give key 0 to q\nstep q a | add clock 1\nstep q a | set bogus 1\nstep q a | event bad-name on\nstep q a | time 5\nstep q a | wait 0\n\
+                   on q a done | go dock\n\
+                   goal q a |\ngoal q b c |\ngoal p e | E | when goal.q.zz == 1 | done goal.x.a == 1\n\
+                   cheat rose bud | R | grant key 1 | go dock\ncheat ROSEBUD | again\n\
+                   *start\nif goal.q.a == 1 goto start\nif goal.q.missing == 1 goto start\nend X\n";
+        let (mut doc, errors) = Doc::parse(src);
+        assert_eq!(errors.len(), 1, "a goal line that cannot be read: {:?}", errors);
+        // (what the text cannot hold, a document from the editor can)
+        doc.characters[0].goals[0].fail = Some(Cond { var: "clock".into(), op: "~".into(), val: 3 });
+        doc.characters[0].goals.push(Goal { id: "a".into(), ..Goal::default() });
+        doc.characters[0].goals.push(Goal { id: "bad id".into(), label: "B".into(), steps: vec![Action { act: "note".into(), ..Action::default() }, Action::default(), Action { act: "go".into(), ..Action::default() }], ..Goal::default() });
+        doc.cheats.push(CheatDef { code: "  ".into(), ..CheatDef::default() });
+        let found: Vec<String> = problems(&doc).into_iter().map(|p| p.msg).collect();
+        for want in [
+            "q's goal 'a' has a deadline but the story keeps no clock",
+            "asks what 'z' has",
+            "unknown property 'nope'",
+            "unknown comparison '~'",
+            "names a place that does not exist: 'nowhere'",
+            "unknown attribute, item or information 'crown'",
+            "unknown character 'x'",
+            "these are the same",
+            "an amount of at least 1",
+            "'clock' cannot be changed like a property",
+            "unknown property 'bogus'",
+            "the event name 'bad-name' is not usable",
+            "'time' cannot be done here",
+            "'wait' needs a number",
+            "when it succeeds 1: 'go' cannot be done here",
+            "q has two goals called 'a'",
+            "whose id 'bad id' is not usable",
+            "'note' needs something to say",
+            "'go' needs a place",
+            "no action is chosen",
+            "'goal.q.zz' names a goal that q does not have",
+            "a goal of 'x', who is not a character",
+            "'goal.q.missing' names a goal that q does not have",
+            "two cheat codes are the same: 'ROSEBUD'",
+            "'grant' needs a character",
+            "cheat code 'rose bud', effect 2: 'go' cannot be done here",
+            "a cheat code is empty",
+            "no label to show the player",
+            "succeeds as soon as it is taken up",
+        ] {
+            assert!(found.iter().any(|m| m.contains(want)), "missing '{}' in {:#?}", want, found);
+        }
+        assert!(!found.iter().any(|m| m.contains("goal.q.a")), "a goal that exists can be asked after: {:#?}", found);
+        // a deadline is fine with a clock, a goal may ask where someone is, and a cheat may move the clock
+        let (_, s) = household("goal q a | A | by 10:00 | when @c.pantry == 1 | done q.key >= 1\nstep q a | go pantry\ncheat late | Later | time 60");
+        assert!(s.goal("q", "a").is_some() && s.goal("q", "b").is_none());
+    }
+
+    #[test]
+    fn going_somewhere_overrides_the_schedule_while_the_goal_lasts() {
+        let (_, s) = household("goal q visit | Visit the pantry\nstep q visit | wait 2\nstep q visit | go pantry\nstep q visit | wait 5\nstep q visit | go away\nstep q visit | wait 5");
+        let mut vm = begun(&s);
+        assert_eq!(vm.where_is(&s, "q"), Some("dock"), "waiting first, still at the dock");
+        assert_eq!(kinds(&vm.take_goal_news()), ["q visit taken"]);
+        vm.pass_time(&s, 2);
+        assert_eq!(vm.where_is(&s, "q"), Some("pantry"));
+        assert_eq!(vm.present(&s, "pantry"), vec!["q", "c"]);
+        vm.place = "pantry".into();
+        assert!(vm.test(&s, &Cond { var: "@q".into(), op: "==".into(), val: 1 }) && vm.test(&s, &Cond { var: "@q.pantry".into(), op: "==".into(), val: 1 }));
+        vm.pass_time(&s, 6);
+        assert_eq!(vm.where_is(&s, "q"), None, "gone away");
+        assert_eq!(vm.goal_status(&s, "q", "visit"), 0);
+        // (a move takes its tick, so what follows it starts on the next)
+        vm.pass_time(&s, 6);
+        // the steps are carried out, so it has succeeded, and they are back to their day
+        assert_eq!(vm.goal_status(&s, "q", "visit"), 1);
+        assert_eq!(vm.value(&s, "goal.q.visit"), 1);
+        assert_eq!(vm.where_is(&s, "q"), Some("dock"));
+        assert_eq!(kinds(&vm.take_goal_news()), ["q visit done"]);
+        // someone with no schedule is somewhere only while a goal takes them
+        let (_, s) = household("goal m look | Look around\nstep m look | go study\nstep m look | wait 3");
+        let mut vm = Vm::new(&s);
+        assert_eq!(vm.where_is(&s, "m"), None);
+        vm.begin_goals(&s);
+        assert_eq!(vm.where_is(&s, "m"), Some("study"));
+        vm.pass_time(&s, 4);
+        assert_eq!(vm.where_is(&s, "m"), None);
+    }
+
+    #[test]
+    fn taking_and_giving_wait_until_they_can() {
+        // Quince must find Cook in the pantry, who leaves at nine; then hand a key to the Young Master
+        let (_, s) = household("goal q fetch | Fetch a key | when trust >= 1\nstep q fetch | take key 1 from c\nstep q fetch | go axis\nstep q fetch | give key 2 to p\nstep q fetch | give key 1 to p");
+        let mut vm = begun(&s);
+        assert!(!vm.goal_state(&s, "q", "fetch").taken, "not until trust comes");
+        vm.vars.insert("trust".into(), 1);
+        vm.pass_time(&s, 10);
+        assert!(vm.goal_state(&s, "q", "fetch").taken);
+        assert_eq!((vm.goal_state(&s, "q", "fetch").step, vm.has(&s, "c", "key")), (0, 2), "Quince is at the dock, Cook in the pantry");
+        // a story without a go step can still bring them together: Cook is sent to the dock
+        let (_, s) = household("goal q fetch | Fetch a key\nstep q fetch | take key 1 from c\nstep q fetch | go axis\nstep q fetch | give key 2 to p\nstep q fetch | give key 1 to p\ninterrupt c | event errand | dock");
+        let mut vm = begun(&s);
+        vm.pass_time(&s, 3);
+        assert_eq!(vm.has(&s, "q", "key"), 0);
+        vm.events.insert("errand".into());
+        vm.pass_time(&s, 1);
+        assert_eq!((vm.has(&s, "q", "key"), vm.has(&s, "c", "key")), (1, 1));
+        // then to the axis; two keys cannot be given with one in hand, so that step waits for ever
+        vm.pass_time(&s, 30);
+        let st = vm.goal_state(&s, "q", "fetch");
+        assert_eq!((st.step, st.status, vm.where_is(&s, "q")), (2, 0, Some("axis")));
+        assert_eq!(vm.has(&s, "p", "key"), 0);
+        // until Quince comes by another key
+        vm.holdings.insert(("q".into(), "key".into()), 2);
+        vm.pass_time(&s, 1);
+        assert_eq!(vm.has(&s, "p", "key"), 2);
+        assert_eq!(vm.goal_status(&s, "q", "fetch"), 0, "one more to give, and none left");
+        vm.pass_time(&s, 1);
+        assert_eq!(vm.goal_status(&s, "q", "fetch"), 0);
+    }
+
+    #[test]
+    fn instant_steps_follow_one_another_in_a_tick() {
+        let (_, s) = household("goal q busy | Busy\nstep q busy | grant key 2\nstep q busy | grant secret 1 to p\nstep q busy | add trust 2\nstep q busy | set trust 5\nstep q busy | add trust -1\nstep q busy | event bell on\nstep q busy | note Quince rings the bell.\nstep q busy | event alarm on\nstep q busy | event alarm off\non q busy done | add trust 10");
+        let mut vm = begun(&s);
+        assert_eq!((vm.has(&s, "q", "key"), vm.has(&s, "p", "secret"), vm.var("trust")), (2, 1, 14));
+        assert!(vm.events.contains("bell") && !vm.events.contains("alarm"));
+        assert_eq!(kinds(&vm.take_goal_news()), ["q busy taken", "q busy note", "q busy done"]);
+        assert!(vm.changes.is_empty(), "the scene's own changes are not mixed with a goal's");
+        // no more than a bounded number of steps in one tick
+        let many = (0..40).map(|_| "step q many | add trust 1").collect::<Vec<_>>().join("\n");
+        let (_, s) = household(&format!("goal q many | Many\n{}", many));
+        let mut vm = begun(&s);
+        assert_eq!(vm.var("trust"), STEPS_PER_TICK as i32);
+        vm.pass_time(&s, 2);
+        assert_eq!((vm.var("trust"), vm.goal_status(&s, "q", "many")), (40, 1));
+    }
+
+    #[test]
+    fn goals_succeed_fail_and_run_out_of_time() {
+        let (_, s) = household(
+            "goal q win | Win | done trust >= 3\nstep q win | wait 1000\non q win done | grant key 1\n\
+             goal p lose | Lose | fail event.storm == 1\nstep p lose | wait 1000\non p lose fail | add trust -10\n\
+             goal c late | Late | by 08:30\nstep c late | wait 45\n\
+             goal m chain | Chain | when goal.c.late == -1\nstep m chain | note Marlowe heard.",
+        );
+        let mut vm = begun(&s);
+        vm.vars.insert("trust".into(), 3);
+        vm.pass_time(&s, 1);
+        assert_eq!((vm.goal_status(&s, "q", "win"), vm.has(&s, "q", "key")), (1, 1), "done when its conditions hold, steps or not");
+        vm.events.insert("storm".into());
+        vm.pass_time(&s, 1);
+        assert_eq!((vm.goal_status(&s, "p", "lose"), vm.var("trust")), (-1, -7));
+        // the deadline: still pursued at 08:30, failed after it, and another goal takes that up in the same tick
+        vm.pass_time(&s, 28);
+        assert_eq!((time_text(vm.clock), vm.goal_status(&s, "c", "late")), ("08:30".to_string(), 0));
+        vm.pass_time(&s, 1);
+        assert_eq!(vm.goal_status(&s, "c", "late"), -1);
+        // (Marlowe comes before Cook in the cast, so hears of it on the next tick)
+        assert_eq!(vm.goal_status(&s, "m", "chain"), 0);
+        vm.pass_time(&s, 1);
+        assert_eq!(vm.goal_status(&s, "m", "chain"), 1);
+        // ended goals stay ended
+        vm.events.clear();
+        vm.vars.insert("trust".into(), 0);
+        vm.pass_time(&s, 60);
+        assert_eq!((vm.goal_status(&s, "q", "win"), vm.goal_status(&s, "p", "lose")), (1, -1));
+        let news = kinds(&vm.take_goal_news());
+        assert_eq!(news, ["p lose taken", "q win taken", "c late taken", "q win done", "p lose failed", "c late failed", "m chain taken", "m chain note", "m chain done"]);
+        // a deadline taken up after its hour is tomorrow's
+        let (_, s) = household("goal q later | Later | when event.go == 1 | by 08:30\nstep q later | wait 2000");
+        let mut vm = begun(&s);
+        vm.time_to(&s, 9 * 60);
+        vm.events.insert("go".into());
+        vm.pass_time(&s, 1);
+        assert_eq!(vm.goal_state(&s, "q", "later").due, Some(DAY + 8 * 60 + 30));
+        vm.time_to(&s, 8 * 60 + 30);
+        assert_eq!(vm.goal_status(&s, "q", "later"), 0);
+        vm.pass_time(&s, 1);
+        assert_eq!(vm.goal_status(&s, "q", "later"), -1);
+    }
+
+    #[test]
+    fn goals_move_a_line_at_a_time_without_a_clock() {
+        let (doc, errors) = Doc::parse("character q | Q | #ffffff | q\nvar n | N\ngoal q count | Count\nstep q count | wait 2\nstep q count | add n 1\n*start\nn: a\nn: b\nif goal.q.count == 1 goto yes\nend No\n*yes\nend Yes\n");
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert!(problems(&doc).iter().all(|p| p.level != "error"), "{:?}", problems(&doc));
+        let s = Script::compile(&doc);
+        let mut vm = Vm::new(&s);
+        let mut said = Vec::new();
+        let end = loop {
+            match vm.next(&s) {
+                Some((_, Cmd::Say { text, .. })) => said.push((text, vm.var("n"))),
+                Some((_, Cmd::End(title, _))) => break title,
+                Some(_) => {}
+                None => panic!("ran off the end"),
+            }
+        };
+        assert_eq!(said, vec![("a".to_string(), 0), ("b".to_string(), 0)]);
+        assert_eq!((end.as_str(), vm.var("n")), ("Yes", 1));
+        // and with a clock that only moves when told to, a line is not a minute
+        let (doc, _) = Doc::parse("character q | Q | #ffffff | q\nclock 08:00 | 0\nvar n | N\ngoal q count | Count\nstep q count | wait 2\nstep q count | add n 1\n*start\nn: a\nn: b\nn: c\npass 2\nn: d\nend X\n");
+        let s = Script::compile(&doc);
+        let mut vm = Vm::new(&s);
+        let mut seen = Vec::new();
+        while let Some((_, cmd)) = vm.next(&s) {
+            match cmd {
+                Cmd::Say { text, .. } => seen.push((text, vm.var("n"))),
+                Cmd::End(..) => break,
+                _ => {}
+            }
+        }
+        assert_eq!(seen.last(), Some(&("d".to_string(), 1)));
+        assert_eq!(seen[2], ("c".to_string(), 0));
+    }
+
+    /// Play the example to its end with fixed picks: (ending, what was said about goals, the VM).
+    fn play_goals(picks: &[usize]) -> (String, Vec<GoalNews>, Vm) {
+        let (doc, _) = Doc::parse(include_str!("../assets/example_goals.txt"));
+        let s = Script::compile(&doc);
+        let mut vm = Vm::new(&s);
+        let (mut news, mut picks) = (Vec::new(), picks.iter());
+        loop {
+            let next = vm.next(&s);
+            news.extend(vm.take_goal_news());
+            match next {
+                Some((_, Cmd::End(title, _))) => return (title, news, vm),
+                Some((_, Cmd::Choice(opts))) => {
+                    let open: Vec<&Opt> = opts.iter().filter(|o| o.cond.as_ref().map_or(true, |c| vm.test(&s, c))).collect();
+                    vm.jump(&s, &open[*picks.next().unwrap_or(&0)].target);
+                }
+                Some(_) => {}
+                None => panic!("ran off the end"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_example_household_pursues_its_goals() {
+        let (doc, _) = Doc::parse(include_str!("../assets/example_goals.txt"));
+        let s = Script::compile(&doc);
+        let (end, news, vm) = play_goals(&[0]);
+        assert_eq!(end, "A Grudge");
+        assert_eq!(
+            kinds(&news),
+            ["q find_key taken", "q find_key note", "q find_key done", "q deliver taken", "c grudge taken", "q deliver done", "c grudge note", "c grudge done"]
+        );
+        assert_eq!(news[1].text, "Quince is asking after the cellar key.");
+        assert_eq!(news[0].text, "Find the cellar key");
+        assert_eq!((vm.has(&s, "p", "key"), vm.has(&s, "c", "key"), vm.var("trust")), (1, 0, 0));
+        assert!(vm.events.contains("key_found"));
+        assert_eq!(vm.where_is(&s, "q"), Some("dock"), "back to the dock once it is all done");
+        // the other way through, and every way through, ends
+        assert_eq!(play_goals(&[1]).0, "Quiet");
+        let mut vm = Vm::new(&s);
+        vm.jump(&s, "start");
+        let (mut endings, mut paths) = (BTreeSet::new(), 0);
+        explore(&s, vm, &mut endings, &mut paths);
+        assert_eq!(endings.into_iter().collect::<Vec<_>>(), ["A Grudge", "Quiet"]);
+        // the same story played twice goes exactly the same way
+        let (a, b) = (play_goals(&[0]), play_goals(&[0]));
+        assert_eq!((a.0, a.1, a.2.clock, a.2.vars, a.2.holdings, a.2.goals), (b.0, b.1, b.2.clock, b.2.vars, b.2.holdings, b.2.goals));
+        // Quince never found the key if Cook had none to take
+        let mut doc2 = doc.clone();
+        doc2.characters[3].holds.clear();
+        let s2 = Script::compile(&doc2);
+        let mut vm = Vm::new(&s2);
+        while let Some((_, cmd)) = vm.next(&s2) {
+            if let Cmd::End(title, _) = cmd {
+                assert_eq!(title, "Nothing");
+                break;
+            }
+        }
+        assert_eq!(vm.goal_state(&s2, "q", "find_key").step, 2, "still waiting to take it");
+        vm.time_to(&s2, 12 * 60 + 1);
+        assert_eq!(vm.value(&s2, "goal.q.find_key"), -1, "and gave up at noon");
+    }
+
+    #[test]
+    fn goal_state_survives_a_save_and_can_be_set() {
+        let (doc, _) = Doc::parse(include_str!("../assets/example_goals.txt"));
+        let s = Script::compile(&doc);
+        for st in [GoalState::default(), GoalState { status: -1, taken: true, step: 3, left: Some(7), due: Some(1500) }] {
+            assert_eq!(GoalState::from_save_text(&st.save_text()), Some(st));
+        }
+        assert_eq!(GoalState::from_save_text("1 1 x - -"), None);
+        let mut vm = Vm::new(&s);
+        // a starting state: ended, with nothing following from it
+        assert!(vm.set_goal_status(&s, "q", "find_key", 1) && !vm.set_goal_status(&s, "q", "nope", 1));
+        assert_eq!((vm.value(&s, "goal.q.find_key"), vm.var("trust")), (1, 0));
+        assert!(vm.set_goal_status(&s, "q", "find_key", 0));
+        assert_eq!(vm.goal_state(&s, "q", "find_key"), GoalState::default());
+        // the console's finish and fail: what follows does follow, once
+        assert!(vm.finish_goal(&s, "q", "find_key", true));
+        assert!(!vm.finish_goal(&s, "q", "find_key", false), "already over");
+        assert_eq!((vm.var("trust"), vm.events.contains("key_found")), (1, true));
+        assert_eq!(kinds(&vm.take_goal_news()), ["q find_key done"]);
+        assert!(vm.finish_goal(&s, "c", "grudge", false) && vm.goal_status(&s, "c", "grudge") == -1);
+        // a step past the end (an edited story) is brought within it
+        assert!(vm.set_goal_state(&s, "q", "deliver", GoalState { taken: true, step: 99, ..GoalState::default() }));
+        assert_eq!(vm.goal_state(&s, "q", "deliver").step, 3);
+    }
+
+    #[test]
+    fn cheat_codes_do_what_they_say() {
+        let (doc, _) = Doc::parse(include_str!("../assets/example_goals.txt"));
+        let s = Script::compile(&doc);
+        let mut vm = Vm::new(&s);
+        vm.begin_goals(&s);
+        assert_eq!(cheat_key(" rose Bud "), "ROSEBUD");
+        assert_eq!(vm.apply_cheat(&s, "rose bud").as_deref(), Some("Every key in the house"));
+        assert_eq!((vm.has(&s, "m", "key"), vm.var("trust")), (5, 3));
+        assert_eq!(vm.changes, vec![("m".to_string(), "key".to_string(), 5)]);
+        assert_eq!(vm.apply_cheat(&s, "nothing"), None);
+        assert_eq!(vm.apply_cheat(&s, "   "), None);
+        // time passes for everyone: Quince's goals are worked on through the hour
+        let before = vm.clock;
+        assert_eq!(vm.apply_cheat(&s, "LATE").as_deref(), Some("An hour later"));
+        assert_eq!(vm.clock, before + 60);
+        assert_eq!((vm.goal_status(&s, "q", "find_key"), vm.goal_status(&s, "q", "deliver"), vm.goal_status(&s, "c", "grudge")), (1, 1, 1));
+        // the other effects
+        let (_, s) = household("cheat all | All | grant secret 1 to q | set trust 4 | add trust 1 | event party on | note A party! | time 5\ncheat off | Off | event party off");
+        let mut vm = Vm::new(&s);
+        vm.apply_cheat(&s, "all");
+        assert_eq!((vm.has(&s, "q", "secret"), vm.var("trust"), vm.events.contains("party"), vm.clock), (1, 5, true, 8 * 60 + 5));
+        assert_eq!(vm.take_goal_news(), vec![GoalNews { who: String::new(), goal: String::new(), kind: "note", text: "A party!".into() }]);
+        vm.apply_cheat(&s, "Off");
+        assert!(!vm.events.contains("party"));
     }
 }
