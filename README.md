@@ -981,16 +981,6 @@ cargo build && node tools/editor_art_e2e.js
 cargo build && node tools/editor_chapters_e2e.js
 ```
 
-Starting in a chosen state (`--set`, `--time`, `--has`) and the save folder
-are checked headless, with no browser:
-
-```bash
-cargo build && node tools/game_start_state_e2e.js
-```
-
-`BSAS_SHOTS=DIR cargo test every_screen` writes the history, settings,
-save/load and "return to title?" screens as pictures, to look at.
-
 ```bash
 cargo build && node tools/editor_qol_e2e.js
 ```
@@ -1000,6 +990,16 @@ server (also needs Python 3); the third covers chapters; the fourth covers
 the keyboard editing, the jump palette and back/forward, "Comes from",
 Find's options, copy and paste between stories, Play from here with chosen
 values, the AI dialog's Stop and kept tries, and remembering where you were.
+
+Starting in a chosen state (`--set`, `--time`, `--has`) and the save folder
+are checked headless, with no browser:
+
+```bash
+cargo build && node tools/game_start_state_e2e.js
+```
+
+`BSAS_SHOTS=DIR cargo test every_screen` writes the history, settings,
+save/load and "return to title?" screens as pictures, to look at.
 
 The ComfyUI suite has its own tests (no network or GPU needed):
 
