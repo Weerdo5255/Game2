@@ -181,14 +181,19 @@ pub struct Action {
 
 /// What an action can be: go (place), wait (n), take (thing n from who),
 /// give (thing n to who), grant (thing n, to who if set), add / set (var n),
-/// event (var on), note (text) and time (n minutes; cheat codes only).
-pub const ACTIONS: [&str; 10] = ["go", "wait", "take", "give", "grant", "add", "set", "event", "note", "time"];
+/// event (var on), note (text), time (n minutes; cheat codes only) and
+/// craft (the recipe in thing).
+pub const ACTIONS: [&str; 11] = ["go", "wait", "take", "give", "grant", "add", "set", "event", "note", "time", "craft"];
 /// What a goal's steps can do.
-pub const STEP_ACTIONS: [&str; 9] = ["go", "wait", "take", "give", "grant", "add", "set", "event", "note"];
-/// What can follow a goal's success or failure: done at once (a take or give that cannot be is skipped).
-pub const OUTCOME_ACTIONS: [&str; 7] = ["take", "give", "grant", "add", "set", "event", "note"];
+pub const STEP_ACTIONS: [&str; 10] = ["go", "wait", "take", "give", "grant", "add", "set", "event", "note", "craft"];
+/// What can follow a goal's success or failure: done at once (a take, give or craft that cannot be is skipped).
+pub const OUTCOME_ACTIONS: [&str; 8] = ["take", "give", "grant", "add", "set", "event", "note", "craft"];
 /// What a cheat code can do.
-pub const CHEAT_ACTIONS: [&str; 6] = ["grant", "add", "set", "event", "note", "time"];
+pub const CHEAT_ACTIONS: [&str; 7] = ["grant", "add", "set", "event", "note", "time", "craft"];
+/// What can follow a quest's success or failure (a grant with nobody named goes to the player, and so does a craft).
+pub const QUEST_ACTIONS: [&str; 6] = ["grant", "add", "set", "event", "note", "craft"];
+/// What else making something can do (a grant with nobody named goes to whoever made it).
+pub const RECIPE_ACTIONS: [&str; 5] = ["grant", "add", "set", "event", "note"];
 
 impl Action {
     /// Clear the fields this kind of action does not use, so what the
@@ -200,6 +205,7 @@ impl Action {
         match self.act.as_str() {
             "go" => self.place = id(&old.place),
             "wait" | "time" => self.n = old.n,
+            "craft" => self.thing = id(&old.thing),
             "take" | "give" | "grant" => {
                 self.thing = id(&old.thing);
                 self.n = old.n;
@@ -238,6 +244,163 @@ pub fn cheat_key(code: &str) -> String {
     code.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase()
 }
 
+/// So many of one thing: what a recipe uses up or makes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Amount {
+    pub thing: String,
+    #[serde(default)]
+    pub n: i32,
+}
+
+/// One part of a quest: something the player is to do, ticked off in the journal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Objective {
+    /// Unique within its quest; conditions read it as `quest.<quest>.<id>`.
+    pub id: String,
+    /// What the journal says.
+    #[serde(default)]
+    pub text: String,
+    /// Met when this holds; none: only when a scene's Quest block says so ("meet").
+    #[serde(default)]
+    pub done: Option<Cond>,
+    /// Hidden (and not yet to be met) until the objective before it is met.
+    #[serde(default)]
+    pub after: bool,
+    /// Not needed for the quest to succeed.
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// A quest of the player's own: taken up when a condition holds (or a
+/// scene says so), worked through objective by objective, and ended in
+/// success or failure, with what follows either. Conditions read how it
+/// stands as `quest.<id>`: 0 not taken up, 1 under way, 2 succeeded, -1 failed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuestDef {
+    pub id: String,
+    /// What the journal calls it.
+    #[serde(default)]
+    pub title: String,
+    /// A description for the journal.
+    #[serde(default)]
+    pub about: String,
+    /// Not listed in the journal until it is taken up.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Taken up when this holds; none: only by a scene's Quest block.
+    #[serde(default)]
+    pub when: Option<Cond>,
+    /// Failed when this holds.
+    #[serde(default)]
+    pub fail: Option<Cond>,
+    /// A deadline, minutes after midnight: failed if not done by then (needs a clock).
+    #[serde(default)]
+    pub by: Option<i32>,
+    #[serde(default)]
+    pub objectives: Vec<Objective>,
+    /// Extra conditions: it succeeds when every objective that is not optional is met and all of these hold.
+    #[serde(default)]
+    pub done: Vec<Cond>,
+    #[serde(default)]
+    pub on_done: Vec<Action>,
+    #[serde(default)]
+    pub on_fail: Vec<Action>,
+}
+
+/// Something that can be made from other things: what it uses up, what
+/// it needs to hand without using it, what it makes, where and how long.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecipeDef {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    /// Used up.
+    #[serde(default)]
+    pub inputs: Vec<Amount>,
+    /// Needed, but kept (a needle, an oven).
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub outputs: Vec<Amount>,
+    /// Where it must be made ("" anywhere): the player is where the story is, anyone else where they are.
+    #[serde(default)]
+    pub place: String,
+    /// Minutes on the clock that making it takes.
+    #[serde(default)]
+    pub minutes: i32,
+    /// Known when this holds; none: known from the start.
+    #[serde(default)]
+    pub known: Option<Cond>,
+    /// What else follows making it.
+    #[serde(default)]
+    pub effects: Vec<Action>,
+}
+
+/// A place on the story's map.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MapPlace {
+    /// A background name.
+    pub place: String,
+    #[serde(default)]
+    pub label: String,
+    /// Where it is drawn, 0..1 across and down the frame.
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    /// On the map only while this holds; none: always.
+    #[serde(default)]
+    pub show: Option<Cond>,
+    /// Can be gone to only while this holds (shown locked otherwise); none: always.
+    #[serde(default)]
+    pub open: Option<Cond>,
+    /// The scene the story goes on from on arriving.
+    #[serde(default)]
+    pub scene: String,
+    /// How long the journey takes, in minutes on the clock.
+    #[serde(default)]
+    pub minutes: i32,
+    /// Shown as a hint while it is locked.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// The story's map: places the player can travel between.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MapDef {
+    #[serde(default)]
+    pub title: String,
+    /// A background drawn faded under the map; "" for drawn parchment.
+    #[serde(default)]
+    pub image: String,
+    /// While this holds the player may open the map at any time (M) and leave the scene; none: never.
+    #[serde(default)]
+    pub roam: Option<Cond>,
+    #[serde(default)]
+    pub places: Vec<MapPlace>,
+    /// Roads drawn between two places (for the look of it: travel is from anywhere to anywhere open).
+    #[serde(default)]
+    pub paths: Vec<[String; 2]>,
+}
+
+/// A place as the map screen shows it now (see `Vm::map_places`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapSpot {
+    pub place: String,
+    pub label: String,
+    pub x: f32,
+    pub y: f32,
+    /// Can be gone to now.
+    pub open: bool,
+    /// The hint shown while it is locked.
+    pub note: String,
+    /// Journey time in minutes.
+    pub minutes: i32,
+}
+
+/// What a scene's Quest block can do to a quest.
+pub const QUEST_ACTS: [&str; 4] = ["start", "done", "fail", "meet"];
+
 /// The story's clock: when the day starts, and how long a line of dialogue takes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClockDef {
@@ -267,10 +430,23 @@ pub fn time_text(minutes: i32) -> String {
 /// (1 while that event is on), `@<who>` (1 while that character is in the
 /// place the story is in), `@<who>.<place>`, `<who>.<thing>` (how much
 /// of an attribute, item or piece of information that character has) and
-/// `goal.<who>.<id>` (how a character's goal went: 0 not yet, 1 done, -1 failed).
+/// `goal.<who>.<id>` (how a character's goal went: 0 not yet, 1 done, -1 failed),
+/// `quest.<id>` (the player's quest: 0 not taken up, 1 under way, 2 succeeded,
+/// -1 failed), `quest.<id>.<objective>` (1 once met), `crafted.<recipe>` (how
+/// many times it was made) and `visited.<place>` (arrivals there by the map).
+/// The second part returned is the character, quest, recipe or place named.
 pub fn special_var(name: &str) -> Option<(&str, &str)> {
     if name == "clock" || name == "day" {
         return Some((name, ""));
+    }
+    if let Some(rest) = name.strip_prefix("quest.") {
+        let (quest, objective) = rest.split_once('.').unwrap_or((rest, ""));
+        return (valid_id(quest) && (objective.is_empty() || valid_id(objective))).then_some(("quest", quest));
+    }
+    for kind in ["crafted", "visited"] {
+        if let Some(id) = name.strip_prefix(kind).and_then(|r| r.strip_prefix('.')) {
+            return valid_id(id).then_some((kind, id));
+        }
     }
     // (`goal.key` is what a character called "goal" holds: a goal's name has two parts after it)
     if let Some((who, id)) = name.strip_prefix("goal.").and_then(|rest| rest.split_once('.')) {
@@ -346,6 +522,16 @@ pub enum Item {
     Card { title: String, sub: String },
     End { title: String, text: String },
     Choice { options: Vec<Opt> },
+    /// Do something to one of the player's quests: `act` is start, done,
+    /// fail or meet (an objective, named in `objective`).
+    Quest {
+        act: String,
+        quest: String,
+        #[serde(default)]
+        objective: String,
+    },
+    /// The story stops and the player picks somewhere to go on the map.
+    Travel {},
     Comment { text: String },
 }
 
@@ -425,6 +611,18 @@ pub struct Doc {
     /// Codes the player can type in the game's console.
     #[serde(default)]
     pub cheats: Vec<CheatDef>,
+    /// The character the player plays ("" none): what they hold is the inventory.
+    #[serde(default)]
+    pub player: String,
+    /// The player's own quests, shown in the journal.
+    #[serde(default)]
+    pub quests: Vec<QuestDef>,
+    /// What can be made, and from what.
+    #[serde(default)]
+    pub recipes: Vec<RecipeDef>,
+    /// The places the player can travel between, if the story has a map.
+    #[serde(default)]
+    pub map: Option<MapDef>,
     #[serde(default)]
     pub scenes: Vec<Scene>,
 }
@@ -487,7 +685,7 @@ fn parse_goal_cond(text: &str) -> Result<Cond, String> {
 /// One action of a goal's steps, its outcome or a cheat code:
 /// `go pantry`, `wait 30`, `take key 1 from m`, `give key 1 to p`,
 /// `grant key 1` (or `... to p`), `add trust 1`, `set trust 3`,
-/// `event alarm on` / `off`, `note Some words.`, `time 30`.
+/// `event alarm on` / `off`, `note Some words.`, `time 30`, `craft pie`.
 fn parse_action(text: &str) -> Result<Action, String> {
     let text = text.trim();
     let toks: Vec<&str> = text.split_whitespace().collect();
@@ -495,6 +693,7 @@ fn parse_action(text: &str) -> Result<Action, String> {
     let mut a = Action { act: toks.first().copied().unwrap_or("").to_string(), ..Action::default() };
     match toks.as_slice() {
         ["go", place] => a.place = place.to_string(),
+        ["craft", recipe] => a.thing = recipe.to_string(),
         ["wait" | "time", n] => a.n = number(n)?,
         ["take", thing, n, "from", who] | ["give", thing, n, "to", who] | ["grant", thing, n, "to", who] => {
             a.thing = thing.to_string();
@@ -516,7 +715,7 @@ fn parse_action(text: &str) -> Result<Action, String> {
         ["event", name, "off"] => a.var = name.to_string(),
         ["note", _, ..] => a.text = text["note".len()..].trim().to_string(),
         [] => return Err("an action is missing".into()),
-        _ => return Err(format!("cannot understand the action '{}' (go, wait, take, give, grant, add, set, event, note, time)", text)),
+        _ => return Err(format!("cannot understand the action '{}' (go, wait, take, give, grant, add, set, event, note, time, craft)", text)),
     }
     Ok(a)
 }
@@ -525,6 +724,7 @@ fn parse_action(text: &str) -> Result<Action, String> {
 fn action_text(a: &Action) -> String {
     match a.act.as_str() {
         "go" => format!("go {}", a.place),
+        "craft" => format!("craft {}", a.thing),
         "wait" | "time" => format!("{} {}", a.act, a.n),
         "take" => format!("take {} {} from {}", a.thing, a.n, a.who),
         "give" => format!("give {} {} to {}", a.thing, a.n, a.who),
@@ -536,6 +736,34 @@ fn action_text(a: &Action) -> String {
         // (written as it is, so that reading it back reports it)
         other => other.to_string(),
     }
+}
+
+/// `cloth 2, thread 1` (an amount of 1 where none is given).
+fn parse_amounts(text: &str) -> Result<Vec<Amount>, String> {
+    let mut out = Vec::new();
+    for part in text.split(',').map(str::trim) {
+        match part.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [thing] => out.push(Amount { thing: thing.to_string(), n: 1 }),
+            [thing, n] => out.push(Amount { thing: thing.to_string(), n: n.parse().map_err(|_| format!("bad number '{}'", n))? }),
+            _ => return Err(format!("'{}' should be a thing and an amount (cloth 2)", part)),
+        }
+    }
+    Ok(out)
+}
+
+fn amounts_text(list: &[Amount]) -> String {
+    list.iter().map(|a| format!("{} {}", a.thing, a.n)).collect::<Vec<_>>().join(", ")
+}
+
+/// A number from 0 to 1 that says where something is across or down the frame.
+fn parse_fraction(text: &str) -> Result<f32, String> {
+    text.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or(format!("bad position '{}' (a number from 0 to 1)", text))
+}
+
+/// The `key value` parts after the first ones of a header line, each
+/// split into its key and the rest.
+fn keyed<'a>(parts: &[&'a str]) -> Vec<(&'a str, &'a str)> {
+    parts.iter().filter(|p| !p.is_empty()).map(|part| part.split_once(char::is_whitespace).map_or((*part, ""), |(k, v)| (k, v.trim()))).collect()
 }
 
 fn split_pair(rest: &str) -> (String, String) {
@@ -563,6 +791,21 @@ enum Line {
     /// `on who id done|fail | actions`: (who, id, succeeded?, actions)
     On(String, String, bool, Vec<Action>),
     Cheat(CheatDef),
+    /// `player p`
+    Player(String),
+    /// `quest id | title | parts`
+    Quest(QuestDef),
+    /// `about quest | description`
+    About(String, String),
+    /// `objective quest id | text | parts`
+    Objective(String, Objective),
+    /// `on quest id done|fail | actions`: (quest, succeeded?, actions)
+    QuestOn(String, bool, Vec<Action>),
+    Recipe(RecipeDef),
+    /// `map title | image ... | roam ...` (its places and paths come on their own lines)
+    Map(MapDef),
+    MapPlace(MapPlace),
+    MapPath(String, String),
     /// `render 3d` for the whole story, `render <place> 3d` for one place.
     Render(Option<String>, String),
     Chapter(ChapterDef),
@@ -776,6 +1019,11 @@ fn parse_line(line: &str) -> Result<Line, String> {
             let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
             let head: Vec<&str> = parts[0].split_whitespace().collect();
             return match (toks[0], head.as_slice()) {
+                // on quest find done | add trust 1      (what follows one of the player's quests)
+                ("on", ["quest", id, outcome @ ("done" | "fail")]) => {
+                    let actions = parts[1..].iter().filter(|p| !p.is_empty()).map(|p| parse_action(p)).collect::<Result<Vec<_>, _>>()?;
+                    Ok(Line::QuestOn(id.to_string(), *outcome == "done", actions))
+                }
                 ("step", [who, id]) if parts.len() == 2 => Ok(Line::Step(who.to_string(), id.to_string(), parse_action(parts[1])?)),
                 ("on", [who, id, outcome @ ("done" | "fail")]) => {
                     let actions = parts[1..].iter().filter(|p| !p.is_empty()).map(|p| parse_action(p)).collect::<Result<Vec<_>, _>>()?;
@@ -794,6 +1042,155 @@ fn parse_line(line: &str) -> Result<Line, String> {
             let effects = parts.iter().skip(2).filter(|p| !p.is_empty()).map(|p| parse_action(p)).collect::<Result<Vec<_>, _>>()?;
             return Ok(Line::Cheat(CheatDef { code: parts[0].to_string(), label: parts.get(1).unwrap_or(&"").to_string(), effects }));
         }
+        "player" if toks.len() == 2 => return Ok(Line::Player(toks[1].to_string())),
+        // quest start find / quest meet find get_key: a scene's Quest block (never a '|' in it)
+        "quest" if !line.contains('|') && (toks.len() == 3 || toks.len() == 4) => {
+            let act = toks[1];
+            if !QUEST_ACTS.contains(&act) {
+                return Err(format!("a quest block is quest start, done, fail or meet, not '{}'", act));
+            }
+            match (act, toks.len()) {
+                ("meet", 4) => Item::Quest { act: act.into(), quest: toks[2].into(), objective: toks[3].into() },
+                ("meet", _) => return Err("quest meet needs the quest and the objective: quest meet find get_key".into()),
+                (_, 3) => Item::Quest { act: act.into(), quest: toks[2].into(), objective: String::new() },
+                _ => return Err(format!("quest {} needs just the quest: quest {} find", act, act)),
+            }
+        }
+        "quest" => {
+            // quest find | Find the brass key | when heat >= 1 | done ... | fail ... | by 18:00 | hidden
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let [id] = parts[0].split_whitespace().collect::<Vec<_>>()[..] else {
+                return Err("quest needs: id | title | when ... | done ... | fail ... | by HH:MM | hidden".into());
+            };
+            let mut q = QuestDef { id: id.to_string(), title: parts.get(1).unwrap_or(&"").to_string(), ..QuestDef::default() };
+            for (key, value) in keyed(parts.get(2..).unwrap_or(&[])) {
+                let once = |had: bool| if had { Err(format!("a quest has one '{}' part (only done may be given several times)", key)) } else { Ok(()) };
+                match key {
+                    "when" => {
+                        once(q.when.is_some())?;
+                        q.when = Some(parse_goal_cond(value)?)
+                    }
+                    "done" => q.done.push(parse_goal_cond(value)?),
+                    "fail" => {
+                        once(q.fail.is_some())?;
+                        q.fail = Some(parse_goal_cond(value)?)
+                    }
+                    "by" => {
+                        once(q.by.is_some())?;
+                        q.by = Some(parse_time(value).ok_or(format!("a deadline is a time such as 18:00, not '{}'", value))?)
+                    }
+                    "hidden" if value.is_empty() => q.hidden = true,
+                    _ => return Err(format!("a quest's '{} {}' should start with when, done, fail, by or hidden", key, value)),
+                }
+            }
+            return Ok(Line::Quest(q));
+        }
+        "about" => {
+            // about find | Quince says the key was lost in the pantry.
+            let (id, about) = rest.split_once('|').ok_or("about needs: quest | description")?;
+            return Ok(Line::About(id.trim().to_string(), about.trim().to_string()));
+        }
+        "objective" => {
+            // objective find get_key | Find the brass key | done p.key >= 1 | after | optional
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let [quest, id] = parts[0].split_whitespace().collect::<Vec<_>>()[..] else {
+                return Err("objective needs: quest id | text | done ... | after | optional".into());
+            };
+            let mut o = Objective { id: id.to_string(), text: parts.get(1).unwrap_or(&"").to_string(), ..Objective::default() };
+            for (key, value) in keyed(parts.get(2..).unwrap_or(&[])) {
+                match key {
+                    "done" if o.done.is_none() => o.done = Some(parse_goal_cond(value)?),
+                    "after" if value.is_empty() => o.after = true,
+                    "optional" if value.is_empty() => o.optional = true,
+                    _ => return Err(format!("an objective's '{} {}' should be done ... (once), after or optional", key, value)),
+                }
+            }
+            return Ok(Line::Objective(quest.to_string(), o));
+        }
+        "recipe" => {
+            // recipe disguise | A disguise | needs cloth 2, thread 1 | tools needle | makes disguise 1 | at workshop | takes 30 | known ... | then add favor 1
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let [id] = parts[0].split_whitespace().collect::<Vec<_>>()[..] else {
+                return Err("recipe needs: id | label | needs ... | tools ... | makes ... | at place | takes minutes | known ... | then action".into());
+            };
+            let mut r = RecipeDef { id: id.to_string(), label: parts.get(1).unwrap_or(&"").to_string(), ..RecipeDef::default() };
+            let (mut at, mut takes) = (false, false);
+            for (key, value) in keyed(parts.get(2..).unwrap_or(&[])) {
+                let once = |had: bool| if had { Err(format!("a recipe has one '{}' part", key)) } else { Ok(()) };
+                match key {
+                    "needs" => r.inputs.extend(parse_amounts(value)?),
+                    "makes" => r.outputs.extend(parse_amounts(value)?),
+                    "tools" => r.tools.extend(value.split(',').map(|t| t.trim().to_string())),
+                    "at" => {
+                        once(std::mem::replace(&mut at, true))?;
+                        r.place = value.to_string();
+                    }
+                    "takes" => {
+                        once(std::mem::replace(&mut takes, true))?;
+                        r.minutes = number(value)?;
+                    }
+                    "known" => {
+                        once(r.known.is_some())?;
+                        r.known = Some(parse_goal_cond(value)?);
+                    }
+                    "then" => r.effects.push(parse_action(value)?),
+                    _ => return Err(format!("a recipe's '{} {}' should start with needs, tools, makes, at, takes, known or then", key, value)),
+                }
+            }
+            return Ok(Line::Recipe(r));
+        }
+        "map" => {
+            // map Halcyon Reach | image vista | roam heat >= 0
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let mut m = MapDef { title: parts[0].to_string(), ..MapDef::default() };
+            for (key, value) in keyed(parts.get(1..).unwrap_or(&[])) {
+                match key {
+                    "image" if m.image.is_empty() && !value.is_empty() => m.image = value.to_string(),
+                    "roam" if m.roam.is_none() => m.roam = Some(parse_goal_cond(value)?),
+                    _ => return Err(format!("the map's '{} {}' should be image ... or roam ... (once each)", key, value)),
+                }
+            }
+            return Ok(Line::Map(m));
+        }
+        "map_place" => {
+            // map_place pantry | The pantry | 0.30 0.60 | scene pantry_visit | show ... | open ... | minutes 10 | note Locked.
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            let xy: Vec<&str> = parts.get(2).map_or(Vec::new(), |p| p.split_whitespace().collect());
+            if parts.len() < 3 || xy.len() != 2 || parts[0].split_whitespace().count() != 1 {
+                return Err("map_place needs: place | label | x y | scene ... | show ... | open ... | minutes ... | note ...".into());
+            }
+            let mut p = MapPlace { place: parts[0].to_string(), label: parts[1].to_string(), x: parse_fraction(xy[0])?, y: parse_fraction(xy[1])?, ..MapPlace::default() };
+            for (key, value) in keyed(&parts[3..]) {
+                let once = |had: bool| if had { Err(format!("a map place has one '{}' part", key)) } else { Ok(()) };
+                match key {
+                    "scene" => {
+                        once(!p.scene.is_empty())?;
+                        p.scene = value.to_string();
+                    }
+                    "show" => {
+                        once(p.show.is_some())?;
+                        p.show = Some(parse_goal_cond(value)?);
+                    }
+                    "open" => {
+                        once(p.open.is_some())?;
+                        p.open = Some(parse_goal_cond(value)?);
+                    }
+                    "minutes" => {
+                        once(p.minutes != 0)?;
+                        p.minutes = number(value)?;
+                    }
+                    "note" => {
+                        once(!p.note.is_empty())?;
+                        p.note = value.to_string();
+                    }
+                    _ => return Err(format!("a map place's '{} {}' should start with scene, show, open, minutes or note", key, value)),
+                }
+            }
+            return Ok(Line::MapPlace(p));
+        }
+        "map_path" if toks.len() == 3 => return Ok(Line::MapPath(toks[1].to_string(), toks[2].to_string())),
+        "map_path" => return Err("map_path needs two places: map_path pantry axis".into()),
+        "travel" if toks.len() == 1 => Item::Travel {},
         "render" => {
             // render 2d|3d            - the whole story
             // render <place> 2d|3d    - one place
@@ -887,6 +1284,8 @@ impl Doc {
                 Line::Holds(who, _) | Line::Model(who, _, _) | Line::Goal(who, _) if !doc.characters.iter().any(|c| c.id == *who) => Some(format!("'{}', who is not a character", who)),
                 // a step belongs to a goal declared above it
                 Line::Step(who, id, _) | Line::On(who, id, _, _) if !doc.characters.iter().any(|c| c.id == *who && c.goals.iter().any(|g| g.id == *id)) => Some(format!("goal '{}' of '{}', which is not", id, who)),
+                // ... and a quest's description, objectives and outcomes to a quest
+                Line::About(id, _) | Line::Objective(id, _) | Line::QuestOn(id, _, _) if !doc.quests.iter().any(|q| q.id == *id) => Some(format!("quest '{}', which is not", id)),
                 _ => None,
             };
             let parsed = match orphan {
@@ -949,6 +1348,36 @@ impl Doc {
                     }
                 }
                 Line::Cheat(c) => doc.cheats.push(c),
+                Line::Player(who) => doc.player = who,
+                Line::Quest(q) => doc.quests.push(q),
+                // (to the latest quest of that name, as with goals)
+                Line::About(id, about) => {
+                    if let Some(q) = doc.quests.iter_mut().rev().find(|q| q.id == id) {
+                        q.about = about;
+                    }
+                }
+                Line::Objective(id, o) => {
+                    if let Some(q) = doc.quests.iter_mut().rev().find(|q| q.id == id) {
+                        q.objectives.push(o);
+                    }
+                }
+                Line::QuestOn(id, done, actions) => {
+                    if let Some(q) = doc.quests.iter_mut().rev().find(|q| q.id == id) {
+                        if done {
+                            q.on_done.extend(actions);
+                        } else {
+                            q.on_fail.extend(actions);
+                        }
+                    }
+                }
+                Line::Recipe(r) => doc.recipes.push(r),
+                // a map's places and paths may come before its own line: the map is made when first needed
+                Line::Map(m) => {
+                    let had = doc.map.take().unwrap_or_default();
+                    doc.map = Some(MapDef { places: had.places, paths: had.paths, ..m });
+                }
+                Line::MapPlace(p) => doc.map.get_or_insert_with(MapDef::default).places.push(p),
+                Line::MapPath(a, b) => doc.map.get_or_insert_with(MapDef::default).paths.push([a, b]),
                 Line::Render(None, mode) => doc.render = mode,
                 Line::Render(Some(place), mode) => {
                     doc.locales.insert(place, mode);
@@ -1066,6 +1495,55 @@ impl Doc {
             pipe_free(&mut cheat.label);
             cheat.effects.iter_mut().for_each(Action::tidy);
         }
+        // (a condition not filled in yet is kept, as for goals: the checks say so)
+        let tidy_cond = |c: &mut Cond| {
+            c.var = c.var.trim().to_string();
+            c.op = c.op.trim().to_string();
+        };
+        id(&mut self.player);
+        for q in &mut self.quests {
+            id(&mut q.id);
+            pipe_free(&mut q.title);
+            q.about = last_field(&q.about);
+            q.when.iter_mut().chain(q.fail.iter_mut()).chain(q.done.iter_mut()).for_each(tidy_cond);
+            q.by = q.by.map(|t| t.clamp(0, DAY - 1));
+            for o in &mut q.objectives {
+                id(&mut o.id);
+                pipe_free(&mut o.text);
+                o.done.iter_mut().for_each(tidy_cond);
+            }
+            q.on_done.iter_mut().chain(q.on_fail.iter_mut()).for_each(Action::tidy);
+        }
+        for r in &mut self.recipes {
+            id(&mut r.id);
+            pipe_free(&mut r.label);
+            // (a comma would start another thing in the list)
+            r.inputs.iter_mut().chain(r.outputs.iter_mut()).for_each(|a| a.thing = a.thing.trim().replace(',', ""));
+            r.tools.iter_mut().for_each(|t| *t = t.trim().replace(',', ""));
+            id(&mut r.place);
+            r.minutes = r.minutes.clamp(0, 7 * DAY);
+            r.known.iter_mut().for_each(tidy_cond);
+            r.effects.iter_mut().for_each(Action::tidy);
+        }
+        if let Some(m) = &mut self.map {
+            pipe_free(&mut m.title);
+            id(&mut m.image);
+            m.roam.iter_mut().for_each(tidy_cond);
+            // positions are kept to three places, within the frame
+            let fraction = |v: f32| if v.is_finite() { (v.clamp(0.0, 1.0) * 1000.0).round() / 1000.0 } else { 0.5 };
+            for p in &mut m.places {
+                id(&mut p.place);
+                pipe_free(&mut p.label);
+                p.x = fraction(p.x);
+                p.y = fraction(p.y);
+                p.show.iter_mut().chain(p.open.iter_mut()).for_each(tidy_cond);
+                id(&mut p.scene);
+                p.minutes = p.minutes.clamp(0, 7 * DAY);
+                pipe_free(&mut p.note);
+            }
+            m.paths.iter_mut().flatten().for_each(id);
+            m.paths.retain(|[a, b]| !a.is_empty() && !b.is_empty());
+        }
         for t in &mut self.things {
             id(&mut t.id);
             id(&mut t.kind);
@@ -1174,6 +1652,15 @@ impl Doc {
                             }
                         }
                     }
+                    Item::Quest { act, quest, objective } => {
+                        id(act);
+                        id(quest);
+                        id(objective);
+                        if act != "meet" {
+                            objective.clear();
+                        }
+                    }
+                    Item::Travel {} => {}
                     Item::Comment { text } => {
                         *text = comment_line(text);
                         if text.starts_with("@pos ") || text.starts_with("@chapter ") {
@@ -1208,6 +1695,9 @@ impl Doc {
             let sprite = if c.sprite.is_empty() { "-" } else { &c.sprite };
             out.push_str(format!("character {} | {} | {} | {} | {}", c.id, c.name, c.color, sprite, look.join(" ")).trim_end_matches([' ', '|']));
             out.push('\n');
+        }
+        if !self.player.is_empty() {
+            out.push_str(&format!("player {}\n", self.player));
         }
         for c in self.characters.iter().filter(|c| !c.model.is_empty()) {
             out.push_str(&if c.model_scale > 0.0 { format!("model {} | {} | {}\n", c.id, c.model, c.model_scale) } else { format!("model {} | {}\n", c.id, c.model) });
@@ -1267,6 +1757,95 @@ impl Doc {
                         out.push_str(&format!("on {} {} {} | {}\n", c.id, g.id, outcome, list.join(" | ")));
                     }
                 }
+            }
+        }
+        let line = |out: &mut String, parts: Vec<String>| {
+            out.push_str(parts.join(" | ").trim_end_matches([' ', '|']));
+            out.push('\n');
+        };
+        if !self.quests.is_empty() {
+            out.push('\n');
+        }
+        for q in &self.quests {
+            let mut parts = vec![format!("quest {}", q.id), q.title.clone()];
+            parts.extend(q.when.iter().map(|w| format!("when {}", cond_text(w))));
+            parts.extend(q.done.iter().map(|d| format!("done {}", cond_text(d))));
+            parts.extend(q.fail.iter().map(|f| format!("fail {}", cond_text(f))));
+            parts.extend(q.by.map(|t| format!("by {}", time_text(t))));
+            if q.hidden {
+                parts.push("hidden".into());
+            }
+            line(&mut out, parts);
+            if !q.about.is_empty() {
+                out.push_str(&format!("about {} | {}\n", q.id, q.about));
+            }
+            for o in &q.objectives {
+                let mut parts = vec![format!("objective {} {}", q.id, o.id), o.text.clone()];
+                parts.extend(o.done.iter().map(|d| format!("done {}", cond_text(d))));
+                if o.after {
+                    parts.push("after".into());
+                }
+                if o.optional {
+                    parts.push("optional".into());
+                }
+                line(&mut out, parts);
+            }
+            for (outcome, actions) in [("done", &q.on_done), ("fail", &q.on_fail)] {
+                if !actions.is_empty() {
+                    let list: Vec<String> = actions.iter().map(action_text).collect();
+                    out.push_str(&format!("on quest {} {} | {}\n", q.id, outcome, list.join(" | ")));
+                }
+            }
+        }
+        if !self.recipes.is_empty() {
+            out.push('\n');
+        }
+        for r in &self.recipes {
+            let mut parts = vec![format!("recipe {}", r.id), r.label.clone()];
+            if !r.inputs.is_empty() {
+                parts.push(format!("needs {}", amounts_text(&r.inputs)));
+            }
+            if !r.tools.is_empty() {
+                parts.push(format!("tools {}", r.tools.join(", ")));
+            }
+            if !r.outputs.is_empty() {
+                parts.push(format!("makes {}", amounts_text(&r.outputs)));
+            }
+            if !r.place.is_empty() {
+                parts.push(format!("at {}", r.place));
+            }
+            if r.minutes != 0 {
+                parts.push(format!("takes {}", r.minutes));
+            }
+            parts.extend(r.known.iter().map(|k| format!("known {}", cond_text(k))));
+            parts.extend(r.effects.iter().map(|a| format!("then {}", action_text(a))));
+            line(&mut out, parts);
+        }
+        if let Some(m) = &self.map {
+            out.push('\n');
+            let mut parts = vec![format!("map {}", m.title)];
+            if !m.image.is_empty() {
+                parts.push(format!("image {}", m.image));
+            }
+            parts.extend(m.roam.iter().map(|r| format!("roam {}", cond_text(r))));
+            line(&mut out, parts);
+            for p in &m.places {
+                let mut parts = vec![format!("map_place {}", p.place), p.label.clone(), format!("{} {}", p.x, p.y)];
+                if !p.scene.is_empty() {
+                    parts.push(format!("scene {}", p.scene));
+                }
+                parts.extend(p.show.iter().map(|c| format!("show {}", cond_text(c))));
+                parts.extend(p.open.iter().map(|c| format!("open {}", cond_text(c))));
+                if p.minutes != 0 {
+                    parts.push(format!("minutes {}", p.minutes));
+                }
+                if !p.note.is_empty() {
+                    parts.push(format!("note {}", p.note));
+                }
+                line(&mut out, parts);
+            }
+            for [a, b] in &m.paths {
+                out.push_str(&format!("map_path {} {}\n", a, b));
             }
         }
         if !self.vars.is_empty() {
@@ -1357,6 +1936,8 @@ impl Doc {
                             out.push_str(&format!("- {}{} => {}\n", cond, o.text, o.target));
                         }
                     }
+                    Item::Quest { act, quest, objective } => out.push_str(&format!("{}\n", format!("quest {} {} {}", act, quest, objective).trim_end())),
+                    Item::Travel {} => out.push_str("travel\n"),
                     Item::Comment { text } => comment(&mut out, text),
                 }
             }
@@ -1385,6 +1966,14 @@ impl Doc {
                     open = false;
                     break;
                 }
+                Item::Travel {} => {
+                    let (targets, settled) = self.travel_exits();
+                    out.extend(targets);
+                    if settled {
+                        open = false;
+                        break;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1405,12 +1994,21 @@ impl Doc {
                     out.push(target.clone());
                     return out;
                 }
-                Item::Say { .. } | Item::Choice { .. } | Item::Card { .. } | Item::End { .. } => return out,
+                Item::Say { .. } | Item::Choice { .. } | Item::Card { .. } | Item::End { .. } | Item::Travel {} => return out,
                 _ => {}
             }
         }
         out.push(self.scenes.get(i + 1).map(|s| s.label.clone()).unwrap_or_default());
         out
+    }
+
+    /// Where a Travel block can lead: every map place's scene, and whether
+    /// the story surely stops there (some place is always shown and open;
+    /// with none open, the story would go straight on past it).
+    fn travel_exits(&self) -> (Vec<String>, bool) {
+        let places = self.map.as_ref().map_or(&[][..], |m| &m.places[..]);
+        let targets = places.iter().map(|p| p.scene.clone()).collect();
+        (targets, places.iter().any(|p| p.show.is_none() && p.open.is_none()))
     }
 
     /// Whether writing this document as text and reading it back gives the
@@ -1579,6 +2177,7 @@ impl Doc {
                 }
             }
         }
+        self.adventure_problems(&push, &vars, &labels, bgs);
         for c in self.characters.iter().filter(|c| !c.model.is_empty() && c.model != "figure" && !crate::places::model_file(&c.model)) {
             push("error", "", None, format!("{}'s 3D model '{}' should be 'figure' or a .glb/.gltf file name", c.id, c.model));
         }
@@ -1758,6 +2357,31 @@ impl Doc {
                         }
                         ended = matches!(item, Item::End { .. });
                     }
+                    Item::Quest { act, quest, objective } => {
+                        if !QUEST_ACTS.contains(&act.as_str()) {
+                            err(format!("a quest block is start, done, fail or meet, not '{}'", act));
+                        }
+                        match self.quests.iter().find(|q| q.id == *quest) {
+                            None if quest.is_empty() => err("which quest is not chosen".into()),
+                            None => err(format!("unknown quest '{}'", quest)),
+                            Some(q) if act == "meet" && !q.objectives.iter().any(|o| o.id == *objective) => {
+                                err(if objective.is_empty() { "which objective is met is not chosen".to_string() } else { format!("quest '{}' has no objective '{}'", quest, objective) })
+                            }
+                            _ => {}
+                        }
+                    }
+                    Item::Travel {} => match &self.map {
+                        None => err("the story has no map to travel on: make one in the Map view".into()),
+                        Some(m) if m.places.is_empty() => err("the map has no places to travel to".into()),
+                        Some(_) => {
+                            let (_, settled) = self.travel_exits();
+                            if settled {
+                                ended = true;
+                            } else {
+                                push("warning", s, Some(i), "every place on the map has a condition: if none is open the story goes straight on past this".into());
+                            }
+                        }
+                    },
                     Item::Comment { text } => {
                         if text.starts_with("UNPARSED: ") {
                             err("this line could not be understood".into());
@@ -1798,6 +2422,10 @@ impl Doc {
         // scenes nothing leads to
         let mut reached = vec![false; self.scenes.len()];
         let mut stack: Vec<usize> = index.get("start").copied().into_iter().collect();
+        // (a map the player may open at any time leads to all its places' scenes)
+        if let Some(m) = self.map.as_ref().filter(|m| m.roam.is_some()) {
+            stack.extend(m.places.iter().filter_map(|p| index.get(p.scene.as_str()).copied()));
+        }
         while let Some(i) = stack.pop() {
             if std::mem::replace(&mut reached[i], true) {
                 continue;
@@ -1839,6 +2467,10 @@ pub enum Cmd {
     Goto(String),
     Card(String, String),
     End(String, String),
+    /// A scene's Quest block (carried out by the VM; never handed to the game).
+    Quest { act: String, quest: String, objective: String },
+    /// The player picks a place on the map: the game shows `Vm::map_places` and calls `Vm::travel`.
+    Travel,
 }
 
 pub struct Script {
@@ -1856,6 +2488,11 @@ pub struct Script {
     pub scenes: Vec<(String, usize)>,
     /// Codes the player can type in the console.
     pub cheats: Vec<CheatDef>,
+    /// The character the player plays ("" none).
+    pub player: String,
+    pub quests: Vec<QuestDef>,
+    pub recipes: Vec<RecipeDef>,
+    pub map: Option<MapDef>,
 }
 
 /// A 64-bit FNV-1a hash: a cheap, stable fingerprint for saves and read lines.
@@ -1902,6 +2539,16 @@ impl Doc {
                     _ => None,
                 }
             }
+            Some(("quest", id)) => {
+                let objective = name["quest.".len()..].split_once('.').map_or("", |(_, o)| o);
+                match self.quests.iter().find(|q| q.id == id) {
+                    None => Some(format!("'{}' asks after a quest '{}' that the story does not have", name, id)),
+                    Some(q) if !objective.is_empty() && !q.objectives.iter().any(|o| o.id == objective) => Some(format!("'{}' names an objective that quest '{}' does not have", name, id)),
+                    _ => None,
+                }
+            }
+            Some(("crafted", id)) if !self.recipes.iter().any(|r| r.id == id) => Some(format!("'{}' counts a recipe that the story does not have", name)),
+            Some(("visited", place)) if !bgs.contains(&place) => Some(format!("'{}' names a place that does not exist", name)),
             Some(("clock" | "day", _)) if self.clock.is_none() => Some(format!("'{}' is tested but the story keeps no clock", name)),
             Some(_) => None,
             None => Some(format!("unknown property '{}'", name)),
@@ -1991,9 +2638,215 @@ impl Doc {
             }
             "event" if !valid_id(&a.var) => out.push(if a.var.is_empty() { "'event' needs the event's name".to_string() } else { format!("the event name '{}' is not usable (letters, digits and _ only)", a.var) }),
             "note" if a.text.is_empty() => out.push("'note' needs something to say".into()),
+            "craft" => {
+                if a.thing.is_empty() {
+                    out.push("'craft' needs a recipe".into());
+                } else if !self.recipes.iter().any(|r| r.id == a.thing) {
+                    out.push(format!("unknown recipe '{}'", a.thing));
+                }
+                // (a goal's character makes it; anywhere else, the player)
+                if me.map_or(true, str::is_empty) && self.player.is_empty() {
+                    out.push("'craft' here is done by the player, and the story has no player character".into());
+                }
+            }
             _ => {}
         }
         out
+    }
+
+    /// What is wrong with the player character, quests, recipes and the map.
+    fn adventure_problems(&self, push: &dyn Fn(&'static str, &str, Option<usize>, String), vars: &HashSet<&str>, labels: &HashSet<&str>, bgs: &[&str]) {
+        let error = |msg: String| push("error", "", None, msg);
+        let warn = |msg: String| push("warning", "", None, msg);
+        let cond = |at: &str, c: &Cond| {
+            if let Some(msg) = self.goal_cond_problem(c, vars, bgs) {
+                error(format!("{}: {}", at, msg));
+            }
+        };
+        let actions = |at: &str, list: &[Action], me: Option<&str>, allowed: &[&str]| {
+            for (i, a) in list.iter().enumerate() {
+                for msg in self.action_problems(a, me, allowed, vars, bgs) {
+                    error(format!("{} {}: {}", at, i + 1, msg));
+                }
+            }
+        };
+        let scene = |at: &str, label: &str| {
+            if label.is_empty() {
+                error(format!("{} goes to no scene", at));
+            } else if !labels.contains(label) {
+                error(format!("{} goes to '{}', which does not exist", at, label));
+            }
+        };
+        let place = |at: &str, p: &str| {
+            if !bgs.contains(&p) {
+                error(format!("{} names a place that does not exist: '{}'", at, p));
+            }
+        };
+        if !self.player.is_empty() && !self.characters.iter().any(|c| c.id == self.player) {
+            error(format!("the player character '{}' is not a character", self.player));
+        }
+        // names that conditions read in their own way
+        for (word, used) in [("quest", !self.quests.is_empty()), ("crafted", !self.recipes.is_empty()), ("visited", self.map.is_some())] {
+            if self.characters.iter().any(|c| c.id == word && (used || (word == "quest" && !c.goals.is_empty()))) {
+                error(format!("a character cannot have the id '{}' here: '{}.x' means something else", word, word));
+            }
+        }
+        // the player's quests
+        let player = Some(self.player.as_str()).filter(|p| !p.is_empty());
+        let mut ids = HashSet::new();
+        let blocks: Vec<(&str, &str)> = self.scenes.iter().flat_map(|s| &s.items).filter_map(|i| if let Item::Quest { act, quest, .. } = i { Some((act.as_str(), quest.as_str())) } else { None }).collect();
+        for q in &self.quests {
+            let at = format!("quest '{}'", q.id);
+            if !valid_id(&q.id) {
+                error(format!("a quest's id '{}' is not usable (letters, digits and _ only)", q.id));
+            }
+            if !ids.insert(q.id.as_str()) {
+                error(format!("two quests are called '{}'", q.id));
+            }
+            if q.title.is_empty() {
+                warn(format!("{} has no title to show in the journal", at));
+            }
+            if q.by.is_some() && self.clock.is_none() {
+                error(format!("{} has a deadline but the story keeps no clock: give it one under Scenes > This story", at));
+            }
+            for (what, c) in q.when.iter().map(|w| ("when it is taken up", w)).chain(q.fail.iter().map(|f| ("failing", f))).chain(q.done.iter().map(|d| ("success", d))) {
+                cond(&format!("{}, {}", at, what), c);
+            }
+            if q.when.is_none() && !blocks.iter().any(|(act, id)| *id == q.id && *act != "meet") {
+                warn(format!("{} is never taken up: it has no condition for it, and no Quest block starts it", at));
+            }
+            let mut seen = HashSet::new();
+            for (i, o) in q.objectives.iter().enumerate() {
+                let here = format!("{}, objective '{}'", at, o.id);
+                if !valid_id(&o.id) {
+                    error(format!("{} has an objective whose id '{}' is not usable (letters, digits and _ only)", at, o.id));
+                }
+                if !seen.insert(o.id.as_str()) {
+                    error(format!("{} has two objectives called '{}'", at, o.id));
+                }
+                if o.text.is_empty() {
+                    warn(format!("{} has no text for the journal", here));
+                }
+                if o.after && i == 0 {
+                    warn(format!("{} comes after the one before it, but it is the first", here));
+                }
+                if let Some(c) = &o.done {
+                    cond(&here, c);
+                } else if !self.scenes.iter().flat_map(|s| &s.items).any(|it| matches!(it, Item::Quest { act, quest, objective } if act == "meet" && *quest == q.id && *objective == o.id)) {
+                    warn(format!("{} is never met: it has no condition, and no Quest block meets it", here));
+                }
+            }
+            if q.done.is_empty() && q.objectives.iter().all(|o| o.optional) {
+                warn(format!("{} has no objectives that must be met and no conditions for success, so it succeeds as soon as it is taken up", at));
+            }
+            actions(&format!("{}, when it succeeds", at), &q.on_done, player, &QUEST_ACTIONS);
+            actions(&format!("{}, when it fails", at), &q.on_fail, player, &QUEST_ACTIONS);
+        }
+        // crafting
+        if !self.recipes.is_empty() && self.player.is_empty() {
+            error("the story has recipes but no player character to make them: choose one under Scenes > This story".into());
+        }
+        let thing = |at: &str, id: &str| {
+            if id.is_empty() {
+                error(format!("{} has a thing not filled in", at));
+            } else if !self.things.iter().any(|t| t.id == id) {
+                error(format!("{}: unknown attribute, item or information '{}'", at, id));
+            }
+        };
+        ids.clear();
+        for r in &self.recipes {
+            let at = format!("recipe '{}'", r.id);
+            if !valid_id(&r.id) {
+                error(format!("a recipe's id '{}' is not usable (letters, digits and _ only)", r.id));
+            }
+            if !ids.insert(r.id.as_str()) {
+                error(format!("two recipes are called '{}'", r.id));
+            }
+            if r.label.is_empty() {
+                warn(format!("{} has no label to show on the crafting screen", at));
+            }
+            for a in r.inputs.iter().chain(&r.outputs) {
+                thing(&at, &a.thing);
+                if a.n < 1 {
+                    error(format!("{}: '{}' needs an amount of at least 1", at, a.thing));
+                }
+            }
+            for t in &r.tools {
+                thing(&at, t);
+            }
+            let mut uses = HashSet::new();
+            for t in r.inputs.iter().map(|a| a.thing.as_str()).chain(r.tools.iter().map(String::as_str)) {
+                if !uses.insert(t) {
+                    warn(format!("{} names '{}' twice among what it needs", at, t));
+                }
+            }
+            if r.outputs.is_empty() && r.effects.is_empty() {
+                warn(format!("{} makes nothing", at));
+            }
+            if r.inputs.is_empty() && r.tools.is_empty() {
+                warn(format!("{} needs nothing at all, so it can be made again and again from nothing", at));
+            }
+            if !r.place.is_empty() {
+                place(&at, &r.place);
+            }
+            if r.minutes < 0 {
+                error(format!("{} cannot take less than no time", at));
+            } else if r.minutes > 0 && self.clock.is_none() {
+                warn(format!("{} takes {} minutes, but the story keeps no clock, so it takes none", at, r.minutes));
+            }
+            if let Some(c) = &r.known {
+                cond(&format!("{}, when it is known", at), c);
+            }
+            actions(&format!("{}, effect", at), &r.effects, Some(""), &RECIPE_ACTIONS);
+        }
+        // the map
+        let Some(m) = &self.map else { return };
+        if !m.image.is_empty() {
+            place("the map's picture", &m.image);
+        }
+        if let Some(c) = &m.roam {
+            cond("the map, when it can be opened", c);
+        }
+        let mut on_map = HashSet::new();
+        for p in &m.places {
+            let at = format!("map place '{}'", p.place);
+            place(&at, &p.place);
+            if !on_map.insert(p.place.as_str()) {
+                error(format!("'{}' is on the map twice", p.place));
+            }
+            if p.label.is_empty() {
+                warn(format!("{} has no label", at));
+            }
+            if !(p.x.is_finite() && p.y.is_finite() && (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)) {
+                error(format!("{} is off the map: its position must be from 0 to 1 across and down ({} {})", at, p.x, p.y));
+            }
+            scene(&at, &p.scene);
+            for (what, c) in p.show.iter().map(|c| ("when it is shown", c)).chain(p.open.iter().map(|c| ("when it is open", c))) {
+                cond(&format!("{}, {}", at, what), c);
+            }
+            if p.minutes < 0 {
+                error(format!("{}: a journey cannot take less than no time", at));
+            } else if p.minutes > 0 && self.clock.is_none() {
+                warn(format!("{}: the journey takes {} minutes, but the story keeps no clock, so it takes none", at, p.minutes));
+            }
+        }
+        let mut roads = HashSet::new();
+        for [a, b] in &m.paths {
+            for end in [a, b] {
+                if !on_map.contains(end.as_str()) {
+                    error(format!("a path on the map goes to '{}', which is not on the map", end));
+                }
+            }
+            if a == b {
+                warn(format!("a path on the map goes from '{}' to itself", a));
+            } else if !roads.insert(if a < b { (a, b) } else { (b, a) }) {
+                warn(format!("the map has the path between '{}' and '{}' twice", a, b));
+            }
+        }
+        let travels = self.scenes.iter().flat_map(|s| &s.items).any(|i| matches!(i, Item::Travel {}));
+        if !m.places.is_empty() && !travels && m.roam.is_none() {
+            warn("the map is never opened: no scene has a Travel block, and the player is never allowed to roam".into());
+        }
     }
 
     /// Is this place shown as a 3D world to walk through?
@@ -2037,6 +2890,8 @@ impl Script {
                     Item::Card { title, sub } => Cmd::Card(title, sub),
                     Item::End { title, text } => Cmd::End(title, text),
                     Item::Choice { options } => Cmd::Choice(options),
+                    Item::Quest { act, quest, objective } => Cmd::Quest { act, quest, objective },
+                    Item::Travel {} => Cmd::Travel,
                     Item::Comment { .. } => continue,
                 });
             }
@@ -2047,7 +2902,23 @@ impl Script {
         for c in &mut characters {
             c.schedule.sort_by_key(|stop| stop.at);
         }
-        Script { title: doc.title.clone(), subtitle: doc.subtitle.clone(), cmds, labels, characters, vars: doc.vars.clone(), world, clock: doc.clock.clone(), things: doc.things.clone(), scenes, cheats: doc.cheats.clone() }
+        Script {
+            title: doc.title.clone(),
+            subtitle: doc.subtitle.clone(),
+            cmds,
+            labels,
+            characters,
+            vars: doc.vars.clone(),
+            world,
+            clock: doc.clock.clone(),
+            things: doc.things.clone(),
+            scenes,
+            cheats: doc.cheats.clone(),
+            player: doc.player.clone(),
+            quests: doc.quests.clone(),
+            recipes: doc.recipes.clone(),
+            map: doc.map.clone(),
+        }
     }
 
     /// A fingerprint of what the story does (its commands and where its
@@ -2107,9 +2978,17 @@ impl Script {
                 g.when.iter().chain(&g.done).chain(&g.fail).for_each(&mut tested);
             }
         }
+        for q in &self.quests {
+            q.when.iter().chain(&q.done).chain(&q.fail).chain(q.objectives.iter().filter_map(|o| o.done.as_ref())).for_each(&mut tested);
+        }
+        self.recipes.iter().filter_map(|r| r.known.as_ref()).for_each(&mut tested);
+        if let Some(m) = &self.map {
+            m.roam.iter().chain(m.places.iter().flat_map(|p| p.show.iter().chain(&p.open))).for_each(&mut tested);
+        }
         names.extend(self.cmds.iter().filter_map(|c| if let Cmd::Event(name, _) = c { Some(name.clone()) } else { None }));
         // ... and those that goals and cheat codes start or end
         let actions = self.characters.iter().flat_map(|c| &c.goals).flat_map(|g| g.steps.iter().chain(&g.on_done).chain(&g.on_fail)).chain(self.cheats.iter().flat_map(|c| &c.effects));
+        let actions = actions.chain(self.quests.iter().flat_map(|q| q.on_done.iter().chain(&q.on_fail))).chain(self.recipes.iter().flat_map(|r| &r.effects));
         names.extend(actions.filter(|a| a.act == "event" && !a.var.is_empty()).map(|a| a.var.clone()));
         names
     }
@@ -2126,6 +3005,37 @@ impl Script {
     /// Whether anyone has a goal (if nobody does, time passing has nothing to work on).
     pub fn has_goals(&self) -> bool {
         self.characters.iter().any(|c| !c.goals.is_empty())
+    }
+
+    /// Whether time passing has anything to work on: characters' goals or the player's quests.
+    fn has_ticks(&self) -> bool {
+        self.has_goals() || !self.quests.is_empty()
+    }
+
+    /// One of the player's quests, by its id.
+    pub fn quest(&self, id: &str) -> Option<&QuestDef> {
+        self.quests.iter().find(|q| q.id == id)
+    }
+
+    pub fn recipe(&self, id: &str) -> Option<&RecipeDef> {
+        self.recipes.iter().find(|r| r.id == id)
+    }
+
+    /// What the player is to be told a thing is called: its label (lower case, as
+    /// in "needs 1 more thread", unless it starts with a capitalised word like a
+    /// name) or else its id.
+    pub fn thing_name(&self, id: &str) -> String {
+        let label = self.things.iter().find(|t| t.id == id).map_or("", |t| t.label.as_str());
+        if label.is_empty() {
+            return id.to_string();
+        }
+        // "Brass key" reads as "brass key"; "NASA" and "Captain's Log" are left as they are
+        let ordinary = label.chars().nth(1).map_or(false, char::is_lowercase) && label.split_whitespace().skip(1).all(|w| !w.starts_with(char::is_uppercase));
+        let mut chars = label.chars();
+        match chars.next() {
+            Some(first) if ordinary => first.to_lowercase().chain(chars).collect(),
+            _ => label.to_string(),
+        }
     }
 
     pub fn var_def(&self, id: &str) -> Option<&VarDef> {
@@ -2170,9 +3080,12 @@ impl GoalState {
 pub struct GoalNews {
     pub who: String,
     pub goal: String,
-    /// "taken", "done", "failed" or "note".
+    /// A character's goal: "taken", "done", "failed" or "note". The player's
+    /// quest (`who` is "", `goal` the quest's id): "quest_taken", "objective",
+    /// "quest_done" or "quest_failed". Something made (`goal` the recipe's id,
+    /// `who` who made it): "crafted".
     pub kind: &'static str,
-    /// The goal's label, or what a note says.
+    /// The goal's label, the quest's title, the objective's text, the recipe's label, or what a note says.
     pub text: String,
 }
 
@@ -2204,6 +3117,9 @@ pub struct Vm {
     /// The goals have had their first look (done as the story starts, after any starting state is set).
     pub goals_begun: bool,
     news: Vec<GoalNews>,
+    /// When each of the player's quests under way with a deadline falls, on the running clock.
+    /// (How the quests stand is kept with the properties, as `quest.<id>` and `quest.<id>.<objective>`.)
+    pub quest_due: BTreeMap<String, i32>,
 }
 
 impl Vm {
@@ -2222,6 +3138,7 @@ impl Vm {
             goals: s.characters.iter().map(|c| vec![GoalState::default(); c.goals.len()]).collect(),
             goals_begun: false,
             news: Vec::new(),
+            quest_due: BTreeMap::new(),
         }
     }
 
@@ -2496,6 +3413,12 @@ impl Vm {
                 self.events.remove(&a.var);
             }
             "note" => self.tell(who, goal, "note", &a.text),
+            // made at once, if it can be (a goal's character makes it; with nobody, the player)
+            "craft" => {
+                let by = if who.is_empty() { s.player.as_str() } else { who };
+                let Some(r) = s.recipe(&a.thing).filter(|_| self.can_craft(s, by, &a.thing).is_ok()) else { return false };
+                self.make(s, by, r, false);
+            }
             _ => {}
         }
         true
@@ -2532,6 +3455,7 @@ impl Vm {
                 self.tick_goal(s, ci, gi);
             }
         }
+        self.check_quests(s);
         self.changes = kept;
     }
 
@@ -2569,6 +3493,30 @@ impl Vm {
                     st.step += 1;
                     false
                 }
+                // made when it can be (like a take, it waits until then), and then it takes
+                // its minutes on the clock, as a wait would, before the next step
+                "craft" => match st.left {
+                    None => {
+                        self.put(s, ci, gi, st.clone());
+                        let minutes = s.recipe(&a.thing).filter(|_| s.clock.is_some()).map_or(0, |r| r.minutes.max(0));
+                        let made = self.act(s, &c.id, &g.id, a);
+                        if made && minutes > 0 {
+                            st.left = Some(minutes);
+                        } else if made {
+                            st.step += 1;
+                        }
+                        made && minutes == 0
+                    }
+                    Some(left) if left <= 1 => {
+                        st.left = None;
+                        st.step += 1;
+                        true
+                    }
+                    Some(left) => {
+                        st.left = Some(left - 1);
+                        false
+                    }
+                },
                 "wait" => {
                     let left = match st.left {
                         None => a.n,
@@ -2605,7 +3553,7 @@ impl Vm {
     /// Let time pass on the clock, minute by minute when anyone has a goal to work on.
     fn advance(&mut self, s: &Script, minutes: i32) {
         let minutes = minutes.max(0);
-        if !s.has_goals() {
+        if !s.has_ticks() {
             self.clock = self.clock.saturating_add(minutes);
             return;
         }
@@ -2629,7 +3577,7 @@ impl Vm {
     /// The goals' first look, before the first line: whoever has a goal
     /// from the start takes it up. (Done once, by `next`.)
     fn begin_goals(&mut self, s: &Script) {
-        if !std::mem::replace(&mut self.goals_begun, true) && s.has_goals() {
+        if !std::mem::replace(&mut self.goals_begun, true) && s.has_ticks() {
             self.tick(s);
         }
     }
@@ -2650,12 +3598,306 @@ impl Vm {
                 }
                 // (a cheat code must say who is granted something)
                 "grant" if a.who.is_empty() => {}
+                // the player makes it, taking its time
+                "craft" => {
+                    let kept = std::mem::take(&mut self.changes);
+                    let _ = self.craft(s, &s.player, &a.thing);
+                    self.changes = kept.into_iter().chain(std::mem::take(&mut self.changes)).collect();
+                }
                 _ => {
                     self.act(s, "", "", a);
                 }
             }
         }
         Some(if cheat.label.is_empty() { cheat.code.clone() } else { cheat.label.clone() })
+    }
+
+    // ------------------------------------------------- the player's quests
+
+    /// 0 not taken up, 1 under way, 2 succeeded, -1 failed (what `quest.<id>` reads).
+    pub fn quest_status(&self, id: &str) -> i32 {
+        self.var(&format!("quest.{}", id))
+    }
+
+    /// Whether an objective of a quest has been met (`quest.<quest>.<objective>`).
+    pub fn objective_met(&self, quest: &str, objective: &str) -> bool {
+        self.var(&format!("quest.{}.{}", quest, objective)) == 1
+    }
+
+    /// Whether the journal shows a quest's objective (by its place in the
+    /// list) yet: one that comes after another shows once that one is met.
+    pub fn objective_shown(&self, s: &Script, quest: &str, index: usize) -> bool {
+        let Some(q) = s.quest(quest) else { return false };
+        match (q.objectives.get(index), index.checked_sub(1).and_then(|i| q.objectives.get(i))) {
+            (Some(o), Some(before)) if o.after => self.objective_met(quest, &before.id),
+            (Some(_), _) => true,
+            _ => false,
+        }
+    }
+
+    /// The deadline the next time that hour comes round: today's, or tomorrow's if it has gone.
+    fn due(&self, s: &Script, by: Option<i32>) -> Option<i32> {
+        by.filter(|_| s.clock.is_some()).map(|by| {
+            let today = self.clock - self.clock.rem_euclid(DAY);
+            let due = today.saturating_add(by.rem_euclid(DAY));
+            if due < self.clock { due.saturating_add(DAY) } else { due }
+        })
+    }
+
+    fn set_quest(&mut self, id: &str, status: i32) {
+        self.vars.insert(format!("quest.{}", id), status);
+    }
+
+    /// Take up a quest now (a scene's `quest start`). False if there is no
+    /// such quest or it has already been taken up.
+    pub fn start_quest(&mut self, s: &Script, id: &str) -> bool {
+        let Some(q) = s.quest(id).filter(|_| self.quest_status(id) == 0) else { return false };
+        self.set_quest(id, 1);
+        if let Some(due) = self.due(s, q.by) {
+            self.quest_due.insert(id.to_string(), due);
+        }
+        self.tell("", id, "quest_taken", &q.title);
+        // (what already holds counts at once: objectives met, or the whole quest)
+        self.check_quests(s);
+        true
+    }
+
+    /// End a quest now, success or failure (a scene's `quest done` / `quest
+    /// fail`, or the console), with what follows from it. One not yet taken
+    /// up is taken up first. False if there is no such quest or it is over.
+    pub fn finish_quest(&mut self, s: &Script, id: &str, success: bool) -> bool {
+        let Some(q) = s.quest(id) else { return false };
+        if self.quest_status(id) == 0 {
+            self.set_quest(id, 1);
+            self.tell("", id, "quest_taken", &q.title);
+        }
+        if self.quest_status(id) != 1 {
+            return false;
+        }
+        self.end_quest(s, q, success);
+        self.check_quests(s);
+        true
+    }
+
+    /// Mark an objective met (a scene's `quest meet`), whether or not its
+    /// condition holds, and whether or not the quest has been taken up yet
+    /// (it counts once it is). False if there is no such objective, or it was met already.
+    pub fn meet_objective(&mut self, s: &Script, quest: &str, objective: &str) -> bool {
+        let Some(o) = s.quest(quest).and_then(|q| q.objectives.iter().find(|o| o.id == objective)) else { return false };
+        if self.objective_met(quest, objective) || self.quest_status(quest) < 0 || self.quest_status(quest) == 2 {
+            return false;
+        }
+        self.vars.insert(format!("quest.{}.{}", quest, objective), 1);
+        if self.quest_status(quest) == 1 {
+            self.tell("", quest, "objective", &o.text);
+        }
+        self.check_quests(s);
+        true
+    }
+
+    /// A quest ends: what follows from it is done (by the player), and the player is told.
+    fn end_quest(&mut self, s: &Script, q: &QuestDef, success: bool) {
+        self.set_quest(&q.id, if success { 2 } else { -1 });
+        self.quest_due.remove(&q.id);
+        for a in if success { &q.on_done } else { &q.on_fail } {
+            match a.act.as_str() {
+                // (heard by the player, like a cheat code's note: it belongs to no character's goal)
+                "note" => self.tell("", &q.id, "note", &a.text),
+                // (with no character named, a grant goes to the player, who also makes what a craft makes)
+                _ => {
+                    self.act(s, &s.player, &q.id, a);
+                }
+            }
+        }
+        self.tell("", &q.id, if success { "quest_done" } else { "quest_failed" }, &q.title);
+    }
+
+    /// Look at every quest, in the order the story lists them: take up those
+    /// whose condition holds, meet objectives, and end those that have
+    /// succeeded, failed or run out of time. Done again while that changes
+    /// anything (one quest's outcome can be what another waits for), a few times at most.
+    fn check_quests(&mut self, s: &Script) {
+        for _ in 0..=s.quests.len().min(16) {
+            let mut changed = false;
+            for q in &s.quests {
+                changed |= self.check_quest(s, q);
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// One quest's look: whether anything changed.
+    fn check_quest(&mut self, s: &Script, q: &QuestDef) -> bool {
+        let mut changed = false;
+        if self.quest_status(&q.id) == 0 {
+            if !q.when.as_ref().map_or(false, |w| self.test(s, w)) {
+                return false;
+            }
+            self.set_quest(&q.id, 1);
+            if let Some(due) = self.due(s, q.by) {
+                self.quest_due.insert(q.id.clone(), due);
+            }
+            self.tell("", &q.id, "quest_taken", &q.title);
+            changed = true;
+        }
+        if self.quest_status(&q.id) != 1 {
+            return changed;
+        }
+        if q.fail.as_ref().map_or(false, |f| self.test(s, f)) || self.quest_due.get(&q.id).map_or(false, |due| self.clock > *due) {
+            self.end_quest(s, q, false);
+            return true;
+        }
+        // objectives in order: one that comes after another waits for it
+        for (i, o) in q.objectives.iter().enumerate() {
+            if self.objective_met(&q.id, &o.id) || !self.objective_shown(s, &q.id, i) {
+                continue;
+            }
+            if o.done.as_ref().map_or(false, |c| self.test(s, c)) {
+                self.vars.insert(format!("quest.{}.{}", q.id, o.id), 1);
+                self.tell("", &q.id, "objective", &o.text);
+                changed = true;
+            }
+        }
+        let needed = q.objectives.iter().filter(|o| !o.optional).all(|o| self.objective_met(&q.id, &o.id));
+        if needed && q.done.iter().all(|c| self.test(s, c)) {
+            self.end_quest(s, q, true);
+            return true;
+        }
+        changed
+    }
+
+    // ------------------------------------------------- making things
+
+    /// Where someone is, for making things: the player is wherever the story is.
+    fn crafter_place<'a>(&'a self, s: &'a Script, who: &str) -> Option<&'a str> {
+        if !who.is_empty() && who == s.player {
+            Some(self.place.as_str()).filter(|p| !p.is_empty())
+        } else {
+            self.where_is(s, who)
+        }
+    }
+
+    /// Whether a recipe is known now.
+    pub fn knows_recipe(&self, s: &Script, id: &str) -> bool {
+        s.recipe(id).map_or(false, |r| r.known.as_ref().map_or(true, |c| self.test(s, c)))
+    }
+
+    /// Whether `who` can make a recipe now; if not, why not, as the crafting
+    /// screen says it ("not known", "must be at the workshop", "needs 1 more thread").
+    pub fn can_craft(&self, s: &Script, who: &str, id: &str) -> Result<(), String> {
+        let r = s.recipe(id).ok_or_else(|| format!("there is no recipe '{}'", id))?;
+        if s.character(who).is_none() {
+            return Err("nobody to make it".into());
+        }
+        if !self.knows_recipe(s, id) {
+            return Err("not known".into());
+        }
+        if !r.place.is_empty() && self.crafter_place(s, who) != Some(r.place.as_str()) {
+            return Err(format!("must be at the {}", r.place));
+        }
+        for a in &r.inputs {
+            let short = a.n.max(1) - self.has(s, who, &a.thing);
+            if short > 0 {
+                return Err(format!("needs {} more {}", short, s.thing_name(&a.thing)));
+            }
+        }
+        for t in r.tools.iter().filter(|t| self.has(s, who, t) < 1) {
+            return Err(format!("needs the {}", s.thing_name(t)));
+        }
+        Ok(())
+    }
+
+    /// Make it: what it needs is used up, what it makes is handed over, and
+    /// (`pass`) its minutes go by, then its effects follow; counted, and told.
+    fn make(&mut self, s: &Script, who: &str, r: &RecipeDef, pass: bool) {
+        for a in &r.inputs {
+            self.alter(s, who, &a.thing, -a.n.max(1));
+        }
+        for a in &r.outputs {
+            self.alter(s, who, &a.thing, a.n.max(1));
+        }
+        if pass && r.minutes > 0 && s.clock.is_some() {
+            let kept = std::mem::take(&mut self.changes);
+            self.pass_time(s, r.minutes);
+            self.changes = kept;
+        }
+        for a in &r.effects {
+            match a.act.as_str() {
+                "note" => self.tell("", "", "note", &a.text),
+                _ => {
+                    self.act(s, who, "", a);
+                }
+            }
+        }
+        let n = self.var(&format!("crafted.{}", r.id)).saturating_add(1);
+        self.vars.insert(format!("crafted.{}", r.id), n);
+        self.tell(who, &r.id, "crafted", &r.label);
+    }
+
+    /// `who` makes a recipe now (the crafting screen, for the player): see
+    /// `can_craft` for why it cannot be. Its minutes pass, with everyone's
+    /// goals and the quests worked on as they do; what changed hands is left in `changes`.
+    pub fn craft(&mut self, s: &Script, who: &str, id: &str) -> Result<(), String> {
+        self.can_craft(s, who, id)?;
+        let r = s.recipe(id).expect("checked by can_craft");
+        self.changes.clear();
+        self.make(s, who, r, true);
+        self.check_quests(s);
+        Ok(())
+    }
+
+    /// A known recipe that uses both of these things (among what it uses up
+    /// or needs to hand): what the game tries when one is used on the other.
+    #[allow(dead_code)] // (for the game's inventory)
+    pub fn recipe_combining<'a>(&self, s: &'a Script, a: &str, b: &str) -> Option<&'a RecipeDef> {
+        let uses = |r: &RecipeDef, t: &str| r.inputs.iter().any(|i| i.thing == t) || r.tools.iter().any(|x| x == t);
+        s.recipes.iter().filter(|r| self.knows_recipe(s, &r.id)).find(|r| a != b && uses(r, a) && uses(r, b))
+    }
+
+    // ------------------------------------------------- the map
+
+    /// The places the map shows now, in the order the story lists them.
+    pub fn map_places(&self, s: &Script) -> Vec<MapSpot> {
+        let Some(m) = &s.map else { return Vec::new() };
+        let holds = |c: &Option<Cond>| c.as_ref().map_or(true, |c| self.test(s, c));
+        m.places
+            .iter()
+            .filter(|p| holds(&p.show))
+            .map(|p| MapSpot { place: p.place.clone(), label: p.label.clone(), x: p.x, y: p.y, open: holds(&p.open), note: p.note.clone(), minutes: p.minutes })
+            .collect()
+    }
+
+    /// Whether the player may open the map now and leave the scene for somewhere on it.
+    #[allow(dead_code)] // (for the game's map screen)
+    pub fn can_roam(&self, s: &Script) -> bool {
+        s.map.as_ref().and_then(|m| m.roam.as_ref()).map_or(false, |c| self.test(s, c))
+    }
+
+    /// Go to a place on the map: the journey's minutes pass (with everyone's
+    /// goals and the quests worked on), the arrival is counted as
+    /// `visited.<place>`, and the story goes on from the place's scene.
+    pub fn travel(&mut self, s: &Script, place: &str) -> Result<(), String> {
+        let spot = self.map_places(s).into_iter().find(|p| p.place == place).ok_or_else(|| format!("'{}' is not on the map", place))?;
+        if !spot.open {
+            return Err(if spot.note.is_empty() { format!("{} cannot be reached yet", if spot.label.is_empty() { &spot.place } else { &spot.label }) } else { spot.note });
+        }
+        let scene = s.map.as_ref().and_then(|m| m.places.iter().find(|p| p.place == place)).map_or("", |p| p.scene.as_str());
+        if !s.labels.contains_key(scene) {
+            return Err(format!("'{}' leads to no scene", place));
+        }
+        if spot.minutes > 0 && s.clock.is_some() {
+            let kept = std::mem::take(&mut self.changes);
+            self.pass_time(s, spot.minutes);
+            self.changes = kept;
+        }
+        let n = self.var(&format!("visited.{}", place)).saturating_add(1);
+        self.vars.insert(format!("visited.{}", place), n);
+        self.place = place.to_string();
+        self.jump(s, scene);
+        self.check_quests(s);
+        Ok(())
     }
 
     pub fn jump(&mut self, s: &Script, label: &str) {
@@ -2673,9 +3915,12 @@ impl Vm {
             match &s.clock {
                 Some(c) => self.advance(s, c.per_line.clamp(0, 120)),
                 // with no clock, goals move on a line at a time
-                None if s.has_goals() => self.tick(s),
+                None if s.has_ticks() => self.tick(s),
                 None => {}
             }
+            // the player's quests are looked at with every line, whether or not the clock moved
+            // (what the scene just did, a key found, should not wait for the next minute)
+            self.check_quests(s);
         }
         for _ in 0..100_000 {
             let i = self.pc;
@@ -2718,6 +3963,14 @@ impl Vm {
                     }
                 }
                 Cmd::Goto(l) => self.jump(s, l),
+                Cmd::Quest { act, quest, objective } => {
+                    match act.as_str() {
+                        "start" => self.start_quest(s, quest),
+                        "done" => self.finish_quest(s, quest, true),
+                        "fail" => self.finish_quest(s, quest, false),
+                        _ => self.meet_objective(s, quest, objective),
+                    };
+                }
                 _ => return Some((i, cmd)),
             }
         }
@@ -2764,6 +4017,12 @@ mod tests {
                         explore(s, branch, endings, paths);
                     }
                     return;
+                }
+                // as a headless run goes: the first place open on the map
+                Some((_, Cmd::Travel)) => {
+                    if let Some(spot) = vm.map_places(s).into_iter().find(|p| p.open) {
+                        vm.travel(s, &spot.place).unwrap();
+                    }
                 }
                 _ => {}
             }
@@ -3630,5 +4889,497 @@ mod tests {
         assert_eq!(vm.take_goal_news(), vec![GoalNews { who: String::new(), goal: String::new(), kind: "note", text: "A party!".into() }]);
         vm.apply_cheat(&s, "Off");
         assert!(!vm.events.contains("party"));
+    }
+
+    // ------------------------------------------- player, quests, crafting, the map
+
+    const ADVENTURE: &str = include_str!("../assets/example_adventure.txt");
+
+    /// A small house for the player's own adventure: Peregrine (the player)
+    /// and Cook in the pantry, with cloth and thread about. `header` goes
+    /// under the cast, `scenes` after the opening one.
+    fn manor(header: &str, scenes: &str) -> (Doc, Script) {
+        let src = format!(
+            "character p | Peregrine | #c8b4ff | p\ncharacter c | Cook | #ffb070 | c\nplayer p\n\
+             item key | Key\nitem cloth | Cloth\nitem thread | Thread\nitem needle | Needle\nitem coat | Warm coat\n\
+             holds p | cloth 3 | thread 1\nholds c | cloth 2 | thread 1 | needle 1\n\
+             clock 08:00 | 1\nschedule c | 05:00 pantry\nvar trust | Trust | 0 | good\n{}\n\
+             *start\nbg pantry\nn: One.\nn: Two.\nn: Three.\nend Done\n{}",
+            header, scenes
+        );
+        let (doc, errors) = Doc::parse(&src);
+        assert!(errors.is_empty(), "{:?}", errors);
+        let errs: Vec<Problem> = problems(&doc).into_iter().filter(|p| p.level == "error").collect();
+        assert!(errs.is_empty(), "{:#?}", errs);
+        let s = Script::compile(&doc);
+        (doc, s)
+    }
+
+    #[test]
+    fn the_adventure_round_trips_through_text_and_json() {
+        let (doc, errors) = Doc::parse(ADVENTURE);
+        assert!(errors.is_empty(), "{:?}", errors);
+        let p = problems(&doc);
+        assert!(p.is_empty(), "{:#?}", p);
+        assert_eq!(doc.player, "p");
+        let find = &doc.quests[0];
+        assert_eq!((find.id.as_str(), find.title.as_str(), find.by, find.hidden), ("find", "Find the brass key", Some(18 * 60), false));
+        assert_eq!(find.about, "Quince lost the brass key somewhere below stairs. Cook may know.");
+        assert_eq!(find.when, Some(Cond { var: "event.heard".into(), op: "==".into(), val: 1 }));
+        assert_eq!(find.objectives[1], Objective { id: "get_key".into(), text: "Get the key from Cook".into(), done: Some(Cond { var: "p.key".into(), op: ">=".into(), val: 1 }), after: true, optional: false });
+        assert!(find.objectives[2].optional);
+        assert_eq!(find.on_done[1], Action { act: "note".into(), text: "Quince will be pleased.".into(), ..Action::default() });
+        assert_eq!((doc.quests[1].hidden, doc.quests[1].objectives[1].done.is_none()), (true, true));
+        let r = &doc.recipes[0];
+        assert_eq!(r.inputs, vec![Amount { thing: "cloth".into(), n: 2 }, Amount { thing: "thread".into(), n: 1 }]);
+        assert_eq!((r.tools.clone(), r.outputs.clone(), r.place.as_str(), r.minutes), (vec!["needle".to_string()], vec![Amount { thing: "disguise".into(), n: 1 }], "study", 30));
+        assert_eq!(r.effects, vec![Action { act: "add".into(), var: "trust".into(), n: 1, ..Action::default() }]);
+        assert_eq!(doc.characters[2].goals[0].steps[0], Action { act: "craft".into(), thing: "pie".into(), ..Action::default() });
+        let m = doc.map.as_ref().unwrap();
+        assert_eq!((m.title.as_str(), m.image.as_str(), m.places.len(), m.paths.clone()), ("Below Stairs", "vista", 3, vec![["pantry".to_string(), "study".to_string()], ["study".to_string(), "ballroom".to_string()]]));
+        assert_eq!(m.places[0], MapPlace {
+            place: "ballroom".into(),
+            label: "The ballroom".into(),
+            x: 0.5,
+            y: 0.2,
+            show: None,
+            open: Some(Cond { var: "p.key".into(), op: ">=".into(), val: 1 }),
+            scene: "ball".into(),
+            minutes: 5,
+            note: "Locked: you need the brass key.".into(),
+        });
+        assert!(doc.scenes[0].items.contains(&Item::Quest { act: "start".into(), quest: "ball".into(), objective: String::new() }));
+        assert!(doc.scenes[0].items.contains(&Item::Travel {}));
+        // the file is in the editor's own layout, and comes back the same through text and JSON
+        assert_eq!(doc.to_text(), ADVENTURE);
+        doc.survives_text().unwrap();
+        let json = serde_json::to_string(&doc).unwrap();
+        assert!(json.contains(r#""t":"travel""#) && json.contains(r#""t":"quest","act":"start""#), "{}", json);
+        let mut back: Doc = serde_json::from_str(&json).unwrap();
+        back.sanitize();
+        assert_eq!(back, doc);
+        // a story without any of it still writes the fields, so the editor can count on them
+        let plain = serde_json::to_string(&story()).unwrap();
+        for key in [r#""player":"""#, r#""quests":[]"#, r#""recipes":[]"#, r#""map":null"#] {
+            assert!(plain.contains(key), "{}", key);
+        }
+        // ... and JSON from before them still reads
+        let old: Doc = serde_json::from_str(r#"{"scenes":[{"label":"start","items":[{"t":"end","title":"X","text":""}]}]}"#).unwrap();
+        assert_eq!((old.player.as_str(), old.quests.len(), old.map.is_none()), ("", 0, true));
+    }
+
+    #[test]
+    fn adventure_lines_written_by_hand_are_read_or_reported() {
+        // every part, in any order; a map's places before its own line
+        let (doc, errors) = Doc::parse(
+            "character p | P\nplayer p\nitem cloth | Cloth\n\
+             quest a | A | hidden | by 7:05 | done x >= 1 | when event alarm | done y == 2 | fail event.dawn == 1\n\
+             objective a one | One | optional | after | done event go\nobjective a two |\non quest a fail | set x 3\non quest a fail | add y -1\non quest a done | craft r\n\
+             recipe r | R | takes 5 | needs cloth, cloth 2 | tools a, b | makes cloth 1 | then add x 1 | then event e on | at pantry\n\
+             map_place dock |  | 1 0 | note Closed for now | minutes 3\nmap | roam x >= 1\nmap_path dock pantry\n*start\nquest meet a one\nquest fail a\ntravel\nend X\n",
+        );
+        assert!(errors.is_empty(), "{:?}", errors);
+        let q = &doc.quests[0];
+        assert_eq!((q.hidden, q.by, q.done.len(), q.when.as_ref().unwrap().var.as_str(), q.fail.as_ref().unwrap().var.as_str()), (true, Some(425), 2, "event.alarm", "event.dawn"));
+        assert_eq!(q.objectives[0], Objective { id: "one".into(), text: "One".into(), done: Some(Cond { var: "event.go".into(), op: "==".into(), val: 1 }), after: true, optional: true });
+        assert_eq!(q.objectives[1], Objective { id: "two".into(), ..Objective::default() });
+        assert_eq!((q.on_fail.len(), q.on_done[0].act.as_str()), (2, "craft"));
+        let r = &doc.recipes[0];
+        assert_eq!((r.inputs.len(), r.inputs[0].n, r.tools.len(), r.effects.len(), r.place.as_str()), (2, 1, 2, 2, "pantry"));
+        let m = doc.map.as_ref().unwrap();
+        assert_eq!((m.title.as_str(), m.roam.is_some(), m.places[0].label.as_str(), m.places[0].x, m.places[0].note.as_str(), m.paths.len()), ("", true, "", 1.0, "Closed for now", 1));
+        assert_eq!(doc.scenes[0].items[0], Item::Quest { act: "meet".into(), quest: "a".into(), objective: "one".into() });
+        let (again, errors) = Doc::parse(&doc.to_text());
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert_eq!(again, doc);
+        // parts that belong to a quest nobody declared above are kept as notes
+        let (orphan, errors) = Doc::parse("objective z one | One\nabout z | Z\non quest z done | add x 1\nquest z | Z\n*start\nend X\n");
+        assert_eq!(errors.len(), 3, "{:?}", errors);
+        assert!(orphan.to_text().contains("# UNPARSED: objective z one | One"));
+        // bad lines say what is wrong
+        for bad in [
+            "quest | X",
+            "quest a b | X",
+            "quest a | X | soon",
+            "quest a | X | by noon",
+            "quest a | X | when x >= 1 | when y >= 1",
+            "objective a | X",
+            "objective a b | X | maybe",
+            "objective a b | X | done x >= 1 | done y >= 1",
+            "about a",
+            "recipe r | R | needs cloth two",
+            "recipe r | R | takes long",
+            "recipe r | R | at a | at b",
+            "recipe r | R | then dance",
+            "recipe r | R | brews ale",
+            "map M | image",
+            "map M | roam x",
+            "map_place dock | Dock | 0.5",
+            "map_place dock | Dock | 0.5 far",
+            "map_place dock | Dock | 0.5 0.5 | smells nice",
+            "map_path dock",
+            "player",
+            "*s\nquest begin a",
+            "*s\nquest meet a",
+            "*s\nquest start a b",
+            "*s\ntravel now",
+            "on quest a later | add x 1",
+        ] {
+            assert_eq!(Doc::parse(&format!("quest a | A\n{}\n*start\nend X\n", bad)).1.len(), 1, "{}", bad);
+        }
+        // what the editor leaves half done is tidied, or kept for the checks to point out
+        let mut d = doc.clone();
+        d.quests[0].title = "Two | parts\nlines".into();
+        d.quests[0].about = "About |".into();
+        d.quests[0].objectives[0].text = "x | y".into();
+        d.quests[0].on_done[0].n = 4;
+        d.recipes[0].inputs[0].thing = " cloth, ".into();
+        let map = d.map.as_mut().unwrap();
+        map.places[0].x = 1.23456;
+        map.places[0].y = f32::NAN;
+        map.places[0].note = "a | b".into();
+        map.paths.push([String::new(), "dock".into()]);
+        d.scenes[0].items[1] = Item::Quest { act: " fail ".into(), quest: "a".into(), objective: "one".into() };
+        d.sanitize();
+        d.survives_text().unwrap();
+        assert_eq!((d.quests[0].title.as_str(), d.quests[0].about.as_str(), d.quests[0].objectives[0].text.as_str()), ("Two / parts lines", "About", "x / y"));
+        assert_eq!((d.quests[0].on_done[0].n, d.recipes[0].inputs[0].thing.as_str()), (0, "cloth"));
+        let map = d.map.as_ref().unwrap();
+        assert_eq!((map.places[0].x, map.places[0].y, map.places[0].note.as_str(), map.paths.len()), (1.0, 0.5, "a / b", 1));
+        assert_eq!(d.scenes[0].items[1], Item::Quest { act: "fail".into(), quest: "a".into(), objective: String::new() });
+        for broken in [
+            |d: &mut Doc| d.quests[0].id.clear(),
+            |d: &mut Doc| d.quests[0].objectives[0].id.clear(),
+            |d: &mut Doc| d.recipes[0].id = "two words".into(),
+            |d: &mut Doc| d.recipes[0].outputs[0].thing.clear(),
+            |d: &mut Doc| d.map.as_mut().unwrap().places[0].place.clear(),
+            |d: &mut Doc| d.scenes[0].items[0] = Item::Quest { act: "meet".into(), quest: "a".into(), objective: String::new() },
+        ] {
+            let mut d = doc.clone();
+            broken(&mut d);
+            d.sanitize();
+            assert!(d.survives_text().is_err());
+        }
+    }
+
+    #[test]
+    fn adventure_problems_are_found() {
+        let src = "character p | P | #ffffff | p\ncharacter quest | Q\ncharacter visited | V\nplayer nobody\nitem key | Key\nvar trust | Trust\n\
+                   quest a | A | by 10:00 | done nope >= 1\nobjective a one | One | after\nobjective a one | | done quest.zz == 1\nobjective a two | Two | done quest.a.three == 1\n\
+                   on quest a done | go dock\non quest a fail | craft zz\n\
+                   quest b |\nquest b | B | when crafted.zz >= 1 | fail visited.attic >= 1\n\
+                   recipe r | | needs key 0, crown 1, key 1 | tools spoon | at attic | takes 30 | known quest.a.nine == 1 | then craft r\nrecipe r | R\n\
+                   map M | image attic | roam nope >= 1\nmap_place pantry | | 1.5 0.5 | scene nowhere\nmap_place pantry | Pantry | 0 0 | minutes -3\nmap_place attic | Attic | 0.5 0.5 | scene start\n\
+                   map_path pantry pantry\nmap_path pantry cellar\n\
+                   *start\nquest start zz\nquest meet a nine\nend X\n";
+        let (mut doc, errors) = Doc::parse(src);
+        assert!(errors.is_empty(), "{:?}", errors);
+        doc.quests[0].objectives[0].done = Some(Cond { var: "trust".into(), op: "~".into(), val: 1 });
+        doc.scenes[0].items[0] = Item::Quest { act: "dance".into(), quest: String::new(), objective: String::new() };
+        doc.scenes[0].items.insert(1, Item::Quest { act: "meet".into(), quest: "a".into(), objective: String::new() });
+        let found: Vec<String> = problems(&doc).into_iter().map(|p| p.msg).collect();
+        for want in [
+            "the player character 'nobody' is not a character",
+            "a character cannot have the id 'quest' here",
+            "a character cannot have the id 'visited' here",
+            "quest 'a' has a deadline but the story keeps no clock",
+            "quest 'a', success: unknown property 'nope'",
+            "quest 'a' has two objectives called 'one'",
+            "objective 'one' comes after the one before it, but it is the first",
+            "objective 'one': unknown comparison '~'",
+            "asks after a quest 'zz' that the story does not have",
+            "names an objective that quest 'a' does not have",
+            "quest 'a', when it succeeds 1: 'go' cannot be done here",
+            "quest 'a', when it fails 1: unknown recipe 'zz'",
+            "two quests are called 'b'",
+            "quest 'b' has no title to show in the journal",
+            "quest 'b' is never taken up",
+            "'crafted.zz' counts a recipe that the story does not have",
+            "'visited.attic' names a place that does not exist",
+            "recipe 'r': 'key' needs an amount of at least 1",
+            "recipe 'r': unknown attribute, item or information 'crown'",
+            "recipe 'r': unknown attribute, item or information 'spoon'",
+            "recipe 'r' names 'key' twice among what it needs",
+            "recipe 'r' names a place that does not exist: 'attic'",
+            "recipe 'r' takes 30 minutes, but the story keeps no clock",
+            "recipe 'r', when it is known: 'quest.a.nine' names an objective",
+            "recipe 'r', effect 1: 'craft' cannot be done here",
+            "two recipes are called 'r'",
+            "recipe 'r' has no label",
+            "recipe 'r' makes nothing",
+            "the map's picture names a place that does not exist: 'attic'",
+            "the map, when it can be opened: unknown property 'nope'",
+            "map place 'pantry' is off the map",
+            "map place 'pantry' goes to 'nowhere', which does not exist",
+            "map place 'pantry' goes to no scene",
+            "'pantry' is on the map twice",
+            "map place 'pantry': a journey cannot take less than no time",
+            "map place 'attic' names a place that does not exist",
+            "a path on the map goes from 'pantry' to itself",
+            "a path on the map goes to 'cellar', which is not on the map",
+            "a quest block is start, done, fail or meet, not 'dance'",
+            "which quest is not chosen",
+            "quest 'a' has no objective 'nine'",
+            "which objective is met is not chosen",
+        ] {
+            assert!(found.iter().any(|f| f.contains(want)), "missing '{}' in {:#?}", want, found);
+        }
+        // features that need the player's holdings, with no player
+        let (doc, _) = Doc::parse("item cloth | Cloth\nrecipe r | R | needs cloth 1 | makes cloth 2\ncheat x | X | craft r\n*start\ntravel\nend X\n");
+        let found: Vec<String> = problems(&doc).into_iter().map(|p| p.msg).collect();
+        for want in ["the story has recipes but no player character", "'craft' here is done by the player, and the story has no player character", "the story has no map to travel on"] {
+            assert!(found.iter().any(|f| f.contains(want)), "missing '{}' in {:#?}", want, found);
+        }
+        // a travel with every place behind a condition may be passed straight by
+        let (doc, _) = Doc::parse("map M\nmap_place pantry | P | 0.5 0.5 | scene start | open trust >= 1\nvar trust | T\n*start\ntravel\nend X\n");
+        let p = problems(&doc);
+        assert!(p.iter().any(|p| p.level == "warning" && p.msg.contains("every place on the map has a condition")), "{:#?}", p);
+        // a map nobody can open
+        let (doc, _) = Doc::parse("map M\nmap_place pantry | P | 0.5 0.5 | scene start\n*start\nend X\n");
+        assert!(problems(&doc).iter().any(|p| p.msg.contains("the map is never opened")), "{:#?}", problems(&doc));
+        // scenes reached only by roaming the map are reached all the same
+        let (doc, _) = Doc::parse("map M | roam trust >= 1\nmap_place pantry | P | 0.5 0.5 | scene far\nvar trust | T\n*start\nend X\n*far\nend Y\n");
+        assert!(problems(&doc).iter().all(|p| !p.msg.contains("nothing leads")), "{:#?}", problems(&doc));
+    }
+
+    fn quest_news(news: &[GoalNews]) -> Vec<String> {
+        news.iter().map(|n| format!("{} {} {}", n.kind, n.goal, n.text)).collect()
+    }
+
+    #[test]
+    fn quests_are_taken_up_worked_through_and_ended() {
+        let (_, s) = manor(
+            "quest a | Find the key | when trust >= 1 | by 09:00\n\
+             objective a look | Look around | done event.looked == 1\nobjective a get | Get the key | done p.key >= 1 | after\nobjective a extra | Something extra | done trust >= 50 | optional\n\
+             on quest a done | add trust 10 | grant coat 1 | note Well done.\non quest a fail | set trust -5\n\
+             quest b | Be told\nobjective b told | Be told\n\
+             quest c | Keep calm | when trust >= 1 | fail event.panic == 1 | done event.calm == 1",
+            "",
+        );
+        let mut vm = begun(&s);
+        assert_eq!((vm.quest_status("a"), vm.value(&s, "quest.a")), (0, 0));
+        vm.vars.insert("trust".into(), 1);
+        vm.check_quests(&s);
+        assert_eq!((vm.quest_status("a"), vm.quest_due.get("a").copied()), (1, Some(9 * 60)));
+        assert_eq!(quest_news(&vm.take_goal_news()), ["quest_taken a Find the key", "quest_taken c Keep calm"]);
+        // an objective that comes after another waits for it, even when its own condition holds
+        vm.alter(&s, "p", "key", 1);
+        vm.check_quests(&s);
+        assert!(!vm.objective_met("a", "get") && !vm.objective_shown(&s, "a", 1) && vm.objective_shown(&s, "a", 0));
+        vm.events.insert("looked".into());
+        vm.check_quests(&s);
+        // ... and the optional one is not waited for
+        assert_eq!((vm.value(&s, "quest.a.look"), vm.value(&s, "quest.a.get"), vm.value(&s, "quest.a.extra")), (1, 1, 0));
+        assert_eq!((vm.quest_status("a"), vm.var("trust"), vm.has(&s, "p", "coat")), (2, 11, 1));
+        assert_eq!(quest_news(&vm.take_goal_news()), ["objective a Look around", "objective a Get the key", "note a Well done.", "quest_done a Find the key"]);
+        assert!(vm.quest_due.is_empty());
+        // over is over
+        assert!(!vm.finish_quest(&s, "a", false) && vm.quest_status("a") == 2);
+        vm.events.insert("panic".into());
+        vm.check_quests(&s);
+        assert_eq!((vm.quest_status("c"), quest_news(&vm.take_goal_news())), (-1, vec!["quest_failed c Keep calm".to_string()]));
+        // out of time: failed, with what follows
+        let mut vm = begun(&s);
+        vm.vars.insert("trust".into(), 1);
+        vm.check_quests(&s);
+        vm.time_to(&s, 9 * 60);
+        assert_eq!(vm.quest_status("a"), 1, "still the very minute");
+        vm.pass_time(&s, 1);
+        assert_eq!((vm.quest_status("a"), vm.var("trust")), (-1, -5));
+        // taken up after its hour, the deadline is the next day's
+        let mut vm = begun(&s);
+        vm.time_to(&s, 10 * 60);
+        vm.vars.insert("trust".into(), 1);
+        vm.check_quests(&s);
+        assert_eq!(vm.quest_due.get("a").copied(), Some(DAY + 9 * 60));
+        // a quest with no condition is taken up only when a scene says so, and its objective met the same way
+        let mut vm = begun(&s);
+        vm.pass_time(&s, 60);
+        assert_eq!(vm.quest_status("b"), 0);
+        assert!(vm.start_quest(&s, "b") && !vm.start_quest(&s, "b") && !vm.start_quest(&s, "nope"));
+        assert!(vm.meet_objective(&s, "b", "told") && !vm.meet_objective(&s, "b", "told") && !vm.meet_objective(&s, "b", "nope"));
+        assert_eq!(vm.quest_status("b"), 2, "its one objective met");
+        assert_eq!(quest_news(&vm.take_goal_news()), ["quest_taken b Be told", "objective b Be told", "quest_done b Be told"]);
+        // met before it was taken up: it counts once it is (with nothing said of it before)
+        let mut vm = begun(&s);
+        assert!(vm.meet_objective(&s, "b", "told"));
+        assert!(vm.take_goal_news().is_empty());
+        vm.start_quest(&s, "b");
+        assert_eq!(vm.quest_status("b"), 2);
+        // ended by a scene before it was even taken up
+        let mut vm = begun(&s);
+        assert!(vm.finish_quest(&s, "a", false));
+        assert_eq!((vm.quest_status("a"), quest_news(&vm.take_goal_news())), (-1, vec!["quest_taken a Find the key".to_string(), "quest_failed a Find the key".to_string()]));
+    }
+
+    #[test]
+    fn quest_blocks_run_in_scenes_and_are_looked_at_with_every_line() {
+        // a clock that does not move with lines: the quests are looked at all the same
+        let (doc, errors) = Doc::parse(
+            "character p | P | #ffffff | p\nplayer p\nitem key | Key\nclock 08:00 | 0\n\
+             quest k | Key | when p.key >= 1 | done event.never == 1\nquest s | Story\nobjective s one | One\nobjective s two | Two | optional\n\
+             *start\nn: One.\ngrant p key 1\nn: Two.\nquest start s\nquest meet s one\nn: Three.\nquest fail s\nquest done s\nend X\n",
+        );
+        assert!(errors.is_empty() && problems(&doc).iter().all(|p| p.level != "error"), "{:?} {:#?}", errors, problems(&doc));
+        let s = Script::compile(&doc);
+        let mut vm = Vm::new(&s);
+        let mut said = Vec::new();
+        while let Some((_, cmd)) = vm.next(&s) {
+            if let Cmd::Say { text, .. } = &cmd {
+                said.push((text.clone(), vm.quest_status("k"), vm.quest_status("s")));
+            }
+            if matches!(cmd, Cmd::End(..)) {
+                break;
+            }
+        }
+        assert_eq!(said, [("One.".to_string(), 0, 0), ("Two.".to_string(), 0, 0), ("Three.".to_string(), 1, 2)]);
+        assert_eq!(vm.clock, 8 * 60);
+        assert_eq!(vm.quest_status("s"), 2, "a quest that is over stays over");
+    }
+
+    #[test]
+    fn things_are_made_from_other_things() {
+        let (_, s) = manor(
+            "recipe coat | A coat | needs cloth 2, thread 1 | tools needle | makes coat 1 | at pantry | takes 30 | known trust >= 1 | then add trust 1 | then note Snug.\n\
+             recipe rag | A rag | needs cloth 1 | makes key 1\ncheat sew | Sewn | craft rag",
+            "",
+        );
+        let mut vm = begun(&s);
+        assert_eq!(vm.can_craft(&s, "p", "coat"), Err("not known".into()));
+        assert_eq!(vm.can_craft(&s, "p", "nope"), Err("there is no recipe 'nope'".into()));
+        assert_eq!(vm.can_craft(&s, "nobody", "rag"), Err("nobody to make it".into()));
+        vm.vars.insert("trust".into(), 1);
+        assert_eq!(vm.can_craft(&s, "p", "coat"), Err("must be at the pantry".into()));
+        vm.place = "pantry".into();
+        assert_eq!(vm.can_craft(&s, "p", "coat"), Err("needs the needle".into()));
+        assert_eq!(vm.craft(&s, "p", "coat"), Err("needs the needle".into()));
+        vm.alter(&s, "p", "needle", 1);
+        assert_eq!(vm.can_craft(&s, "p", "coat"), Ok(()));
+        let before = vm.clock;
+        vm.take_goal_news();
+        vm.craft(&s, "p", "coat").unwrap();
+        assert_eq!((vm.has(&s, "p", "cloth"), vm.has(&s, "p", "thread"), vm.has(&s, "p", "needle"), vm.has(&s, "p", "coat")), (1, 0, 1, 1));
+        assert_eq!((vm.clock - before, vm.var("trust"), vm.value(&s, "crafted.coat")), (30, 2, 1));
+        assert_eq!(vm.changes, vec![("p".to_string(), "cloth".to_string(), -2), ("p".to_string(), "thread".to_string(), -1), ("p".to_string(), "coat".to_string(), 1)]);
+        assert_eq!(vm.take_goal_news(), vec![
+            GoalNews { who: String::new(), goal: String::new(), kind: "note", text: "Snug.".into() },
+            GoalNews { who: "p".into(), goal: "coat".into(), kind: "crafted", text: "A coat".into() },
+        ]);
+        assert_eq!(vm.can_craft(&s, "p", "coat"), Err("needs 1 more cloth".into()));
+        assert_eq!(s.thing_name("coat"), "warm coat");
+        // two things used together: a recipe that knows them both
+        assert_eq!(vm.recipe_combining(&s, "cloth", "needle").map(|r| r.id.as_str()), Some("coat"));
+        assert_eq!(vm.recipe_combining(&s, "needle", "thread").map(|r| r.id.as_str()), Some("coat"));
+        assert!(vm.recipe_combining(&s, "cloth", "cloth").is_none() && vm.recipe_combining(&s, "key", "cloth").is_none());
+        vm.vars.insert("trust".into(), 0);
+        assert!(vm.recipe_combining(&s, "cloth", "needle").is_none(), "not known any more");
+        // a cheat code makes it as the player
+        assert_eq!(vm.apply_cheat(&s, "SEW").as_deref(), Some("Sewn"));
+        assert_eq!((vm.has(&s, "p", "cloth"), vm.has(&s, "p", "key"), vm.value(&s, "crafted.rag")), (0, 1, 1));
+        assert_eq!(vm.changes.len(), 2);
+        // someone else makes it where they are, as a step of a goal: when they can, and it takes its time
+        let (_, s) = manor(
+            "recipe coat | A coat | needs cloth 2, thread 1 | tools needle | makes coat 1 | at pantry | takes 30 | known trust >= 1\n\
+             goal c sew | Sew a coat | when trust >= 1\nstep c sew | craft coat\nstep c sew | note Cook is wearing a new coat.",
+            "",
+        );
+        let mut vm = begun(&s);
+        vm.pass_time(&s, 5);
+        assert_eq!(vm.has(&s, "c", "coat"), 0, "not known yet");
+        vm.vars.insert("trust".into(), 1);
+        vm.pass_time(&s, 1);
+        assert_eq!((vm.has(&s, "c", "coat"), vm.has(&s, "c", "cloth"), vm.goal_status(&s, "c", "sew")), (1, 0, 0));
+        vm.pass_time(&s, 29);
+        assert_eq!(vm.goal_status(&s, "c", "sew"), 0, "still at it");
+        vm.pass_time(&s, 1);
+        assert_eq!(vm.goal_status(&s, "c", "sew"), 1);
+        assert_eq!(kinds(&vm.take_goal_news()), ["c sew taken", "c coat crafted", "c sew note", "c sew done"]);
+    }
+
+    #[test]
+    fn the_map_shows_places_and_takes_the_player_there() {
+        let (_, s) = manor(
+            "map House | image vista | roam trust >= 1\n\
+             map_place pantry | The pantry | 0.2 0.3 | scene pantry_s | minutes 15\n\
+             map_place study | The study | 0.8 0.4 | scene study_s | open p.key >= 1 | note Locked.\n\
+             map_place dock | The dock | 0.5 0.9 | scene study_s | show trust >= 2\nmap_path pantry study",
+            "*pantry_s\nn: The pantry.\ntravel\n*study_s\nend Study\n",
+        );
+        let mut vm = begun(&s);
+        let spots = vm.map_places(&s);
+        assert_eq!(spots.iter().map(|p| (p.place.as_str(), p.open)).collect::<Vec<_>>(), [("pantry", true), ("study", false)]);
+        assert_eq!(spots[1], MapSpot { place: "study".into(), label: "The study".into(), x: 0.8, y: 0.4, open: false, note: "Locked.".into(), minutes: 0 });
+        assert!(!vm.can_roam(&s));
+        vm.vars.insert("trust".into(), 2);
+        assert!(vm.can_roam(&s) && vm.map_places(&s).len() == 3);
+        assert_eq!(vm.travel(&s, "study"), Err("Locked.".into()));
+        assert_eq!(vm.travel(&s, "attic"), Err("'attic' is not on the map".into()));
+        vm.vars.insert("trust".into(), 0);
+        assert!(vm.travel(&s, "dock").is_err(), "not shown now");
+        let before = vm.clock;
+        vm.travel(&s, "pantry").unwrap();
+        assert_eq!((vm.clock - before, vm.value(&s, "visited.pantry"), vm.place.as_str()), (15, 1, "pantry"));
+        assert_eq!(s.label_at(vm.pc).map(|(l, _)| l), Some("pantry_s"));
+        // a Travel block stops the story for the player to pick
+        let mut stops = Vec::new();
+        while let Some((_, cmd)) = vm.next(&s) {
+            match cmd {
+                Cmd::Travel => {
+                    stops.push("travel");
+                    vm.alter(&s, "p", "key", 1);
+                    vm.travel(&s, "study").unwrap();
+                }
+                Cmd::End(title, _) => {
+                    assert_eq!(title, "Study");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((stops, vm.value(&s, "visited.study")), (vec!["travel"], 1));
+        // no map: nowhere to go, and nothing to roam
+        let (_, s) = manor("", "");
+        assert!(Vm::new(&s).map_places(&s).is_empty() && !Vm::new(&s).can_roam(&s) && Vm::new(&s).travel(&s, "pantry").is_err());
+    }
+
+    #[test]
+    fn the_example_adventure_plays_to_its_endings() {
+        let (doc, _) = Doc::parse(ADVENTURE);
+        let s = Script::compile(&doc);
+        let mut vm = Vm::new(&s);
+        vm.jump(&s, "start");
+        let (mut endings, mut paths) = (BTreeSet::new(), 0);
+        explore(&s, vm, &mut endings, &mut paths);
+        assert_eq!(endings.into_iter().collect::<Vec<_>>(), ["Kept", "Thanks"]);
+        // one way through, with what was said about the quests and the pie
+        let mut vm = Vm::new(&s);
+        let mut news = Vec::new();
+        loop {
+            let next = vm.next(&s);
+            news.extend(vm.take_goal_news());
+            match next {
+                Some((_, Cmd::Travel)) => {
+                    let first = vm.map_places(&s).into_iter().find(|p| p.open).unwrap();
+                    vm.travel(&s, &first.place).unwrap();
+                }
+                Some((_, Cmd::Choice(opts))) => vm.jump(&s, &opts[0].target),
+                Some((_, Cmd::End(title, _))) => {
+                    assert_eq!(title, "Thanks");
+                    break;
+                }
+                Some(_) => {}
+                None => panic!("ran off the end"),
+            }
+        }
+        assert_eq!(
+            news.iter().map(|n| format!("{} {}", n.kind, n.goal)).collect::<Vec<_>>(),
+            ["quest_taken ball", "quest_taken find", "taken bake", "crafted pie", "objective find", "objective find", "note find", "quest_done find", "note bake", "done bake", "objective ball", "objective ball", "quest_done ball"]
+        );
+        assert_eq!((vm.quest_status("find"), vm.quest_status("ball"), vm.var("trust"), vm.has(&s, "c", "pie")), (2, 2, 2, 1));
+        assert_eq!((vm.value(&s, "visited.pantry"), vm.value(&s, "visited.ballroom"), vm.value(&s, "visited.study")), (1, 1, 0));
+        // the disguise can be made in the study, and is counted
+        vm.place = "study".into();
+        vm.craft(&s, "p", "disguise").unwrap();
+        assert_eq!((vm.has(&s, "p", "disguise"), vm.value(&s, "crafted.disguise")), (1, 1));
     }
 }

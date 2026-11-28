@@ -944,8 +944,10 @@ impl Game {
         let stamp = crate::script::time_text(self.vm.clock);
         for n in self.vm.take_goal_news() {
             let when = if self.script.clock.is_some() { format!("{} ", stamp) } else { String::new() };
-            // (a cheat code's note belongs to nobody's goal)
-            if n.who.is_empty() {
+            // (a cheat code's note belongs to nobody's goal; the player's quests are nobody's either)
+            if n.kind.starts_with("quest_") || n.kind == "objective" || n.kind == "crafted" {
+                self.goal_log.push(format!("{}{} {}", when, n.kind, n.goal));
+            } else if n.who.is_empty() {
                 self.goal_log.push(format!("{}note {}", when, n.text));
             } else {
                 self.goal_log.push(format!("{}{} {} {}", when, n.who, n.goal, n.kind));
@@ -959,17 +961,24 @@ impl Game {
                 // kept even for a hidden goal: the console's "goals" shows those too
                 self.rumours.push((n.who.clone(), n.goal.clone(), n.text.clone()));
             }
-            let hidden = !n.who.is_empty() && self.script.goal(&n.who, &n.goal).map_or(true, |g| g.hidden);
+            let hidden = !n.who.is_empty() && n.kind != "crafted" && self.script.goal(&n.who, &n.goal).map_or(true, |g| g.hidden);
             if hidden {
                 continue;
             }
-            self.count(|s| s.journal += 1);
+            if n.kind != "crafted" {
+                self.count(|s| s.journal += 1);
+            }
             let name = self.script.character(&n.who).map_or(String::new(), |c| c.name.clone());
             let label = if n.text.is_empty() { n.goal.clone() } else { n.text.clone() };
             let (text, col) = match n.kind {
                 "taken" => (format!("{} sets out: {}", name, label), rgb(170, 200, 255)),
                 "done" => (format!("{} succeeded: {}", name, label), rgb(150, 240, 160)),
                 "failed" => (format!("{} failed: {}", name, label), rgb(255, 170, 120)),
+                "quest_taken" => (format!("New quest: {}", label), rgb(170, 200, 255)),
+                "objective" => (format!("Done: {}", label), rgb(150, 240, 160)),
+                "quest_done" => (format!("Quest complete: {}", label), rgb(150, 240, 160)),
+                "quest_failed" => (format!("Quest failed: {}", label), rgb(255, 170, 120)),
+                "crafted" => (format!("{} made: {}", name, label), rgb(150, 240, 160)),
                 _ => (format!("Heard: {}", n.text), rgb(230, 220, 190)),
             };
             self.toasts.push((fit_text(&text, 68), col, 4.0));
@@ -1121,6 +1130,13 @@ impl Game {
                     }
                     self.tell_changes(&changes);
                 }
+                // (until the map screen is drawn: the first place open, as a headless run goes)
+                Cmd::Travel => {
+                    if let Some(spot) = self.vm.map_places(&self.script).into_iter().find(|p| p.open) {
+                        let _ = self.vm.travel(&self.script, &spot.place);
+                        self.collect_goal_news();
+                    }
+                }
                 Cmd::Card(title, sub) => {
                     self.reset_scene();
                     self.cur_pc = i;
@@ -1190,6 +1206,10 @@ impl Game {
             for g in &c.goals {
                 s += &format!("goal.{}.{}={}\n", c.id, g.id, self.vm.goal_state(&self.script, &c.id, &g.id).save_text());
             }
+        }
+        // (how the player's quests stand is among the properties: only their deadlines are kept apart)
+        for (quest, due) in &self.vm.quest_due {
+            s += &format!("quest_due.{}={}\n", quest, due);
         }
         // what was heard of them, and what the console showed for this run
         for (who, goal, text) in &self.rumours {
@@ -1316,6 +1336,10 @@ impl Game {
                 // (a goal the story no longer has is let go)
                 if let Some(st) = crate::script::GoalState::from_save_text(v) {
                     vm.set_goal_state(&self.script, who, goal, st);
+                }
+            } else if let Some(quest) = k.strip_prefix("quest_due.") {
+                if let Ok(due) = v.parse() {
+                    vm.quest_due.insert(quest.to_string(), due);
                 }
             } else if let Some(name) = k.strip_prefix("var.") {
                 vm.vars.insert(name.to_string(), v.parse().unwrap_or(0));
@@ -2767,6 +2791,44 @@ end Done | .
         g.new_game();
         settle(&mut g);
         assert_eq!((g.vm.goal_status(&g.script, "q", "fetch"), g.vm.has(&g.script, "q", "key")), (1, 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_players_quests_and_the_map_run_during_play_and_are_saved() {
+        let dir = temp("adventure");
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        // (the quest is taken up as the story moves past the event that starts it)
+        advance(&mut g);
+        assert_eq!(g.vm.quest_status("find"), 1);
+        assert!(g.goal_log.iter().any(|l| l.ends_with("quest_taken find")), "{:?}", g.goal_log);
+        press(&mut g, Input { save: true, ..Input::default() });
+        let saved = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
+        assert!(saved.contains("var.quest.find=1") && saved.contains("quest_due.find=1080"), "{}", saved);
+        // until the map screen is drawn, a Travel block goes to the first place open
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Looking for this? It was in the flour."));
+        assert_eq!(g.vm.value(&g.script, "visited.pantry"), 1);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!((g.vm.quest_status("find"), g.vm.quest_due.get("find").copied(), g.vm.value(&g.script, "visited.pantry")), (1, Some(1080), 0));
+        for _ in 0..12 {
+            if g.ending_title().is_some() {
+                break;
+            }
+            if matches!(g.mode, Mode::Choice { .. }) {
+                g.pick(0);
+                settle(&mut g);
+            } else {
+                advance(&mut g);
+            }
+        }
+        assert_eq!(g.ending_title(), Some("Thanks"));
+        assert_eq!((g.vm.quest_status("find"), g.vm.quest_status("ball")), (2, 2));
         let _ = std::fs::remove_dir_all(dir);
     }
 

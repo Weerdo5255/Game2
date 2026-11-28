@@ -1,0 +1,88 @@
+# A small adventure: the player's quests, crafting and a map.
+
+title The Brass Key | an adventure below stairs
+
+character p | Peregrine | #c8b4ff | p
+character q | Quince | #ffd27f | q
+character c | Cook | #ffb070 | c
+player p
+
+item key | Brass key | 0
+item cloth | Cloth | 0
+item thread | Thread | 0
+item needle | Needle | 0
+item disguise | Disguise | 0
+item flour | Flour | 0
+item pie | Pie | 0
+holds p | cloth 2 | needle 1 | thread 1
+holds c | flour 1 | key 1
+
+clock 08:00 | 2
+schedule q | 06:00 axis
+schedule c | 05:00 pantry
+
+goal c bake | Bake a pie | when event.heard == 1
+step c bake | craft pie
+step c bake | note Cook has a pie in the oven.
+
+quest find | Find the brass key | when event.heard == 1 | by 18:00
+about find | Quince lost the brass key somewhere below stairs. Cook may know.
+objective find search | Search the pantry | done visited.pantry >= 1
+objective find get_key | Get the key from Cook | done p.key >= 1 | after
+objective find dress | Sew a disguise for the ball | done crafted.disguise >= 1 | optional
+on quest find done | add trust 2 | note Quince will be pleased.
+on quest find fail | add trust -1
+quest ball | Go to the ball | hidden
+objective ball arrive | Get into the ballroom | done visited.ballroom >= 1
+objective ball dance | Dance
+
+recipe disguise | A disguise | needs cloth 2, thread 1 | tools needle | makes disguise 1 | at study | takes 30 | known event.heard == 1 | then add trust 1
+recipe pie | A pie | needs flour 1 | makes pie 1 | at pantry | takes 20
+
+map Below Stairs | image vista | roam event.heard == 1
+map_place ballroom | The ballroom | 0.5 0.2 | scene ball | open p.key >= 1 | minutes 5 | note Locked: you need the brass key.
+map_place pantry | The pantry | 0.3 0.7 | scene pantry_visit | show visited.pantry == 0 | minutes 10
+map_place study | The study | 0.75 0.45 | scene study_visit | minutes 5
+map_path pantry study
+map_path study ballroom
+
+var trust | Trust | 0 | meter=5 good
+
+*start
+bg axis
+show q worried center
+q: I have lost the brass key, and the ball is tonight.
+q: Cook may have seen it. Will you look?
+event heard
+quest start ball
+n: The map of the house is yours now: M opens it.
+travel
+
+*pantry_visit
+bg pantry
+show c neutral center
+c: Looking for this? It was in the flour.
+give c p key 1
+n: The key is cold in your hand.
+travel
+
+*study_visit
+bg study
+n: A sewing basket sits by the fire. There is a needle in it, and a disguise could be made here.
+travel
+
+*ball
+bg ballroom
+n: The doors of the ballroom open to the brass key.
+quest meet ball dance
+n: You dance until the candles gutter.
+choice
+- [quest.find == 2] Give Quince back the key => thanks
+- Keep the key => keep
+
+*thanks
+q: You found it! Thank you.
+end Thanks | Quince has the key again.
+
+*keep
+end Kept | The brass key stays in your pocket.

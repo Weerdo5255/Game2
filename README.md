@@ -754,6 +754,138 @@ Anything else is answered "Not a command or a code". A code or command
 that does something marks the run as cheated: the save keeps it, and the
 Stats screen says so and counts it.
 
+## The player character
+
+A story can say which character the player plays:
+
+```
+player p
+```
+
+What that character holds is the player's inventory: crafting works from
+it, and anything else that needs the player's own things (making something,
+taking something) points out a problem while the story has no player. In
+the editor it is chosen under **Scenes > This story**.
+
+## Quests
+
+Besides the goals characters set themselves, the player can have quests of
+their own, kept in the journal: each has objectives to tick off, what counts
+as success or failure, and what follows either.
+
+```
+quest find | Find the brass key | when event.heard == 1 | by 18:00
+about find | Quince lost the brass key somewhere below stairs. Cook may know.
+objective find search | Search the pantry | done visited.pantry >= 1
+objective find get_key | Get the key from Cook | done p.key >= 1 | after
+objective find dress | Sew a disguise for the ball | done crafted.disguise >= 1 | optional
+on quest find done | add trust 2 | note Quince will be pleased.
+on quest find fail | add trust -1
+quest ball | Go to the ball | hidden
+objective ball arrive | Get into the ballroom | done visited.ballroom >= 1
+objective ball dance | Dance
+```
+
+After the id and the title (what the journal calls it), in any order:
+
+| Part | Means |
+|---|---|
+| `when event.heard == 1` | taken up when this holds; without one, only when a scene's Quest block starts it |
+| `done trust >= 3` | an extra condition for success (several may be given; all must hold) |
+| `fail event.dawn == 1` | failed when this holds |
+| `by 18:00` | a deadline (the story needs a clock): failed if not done by then; taken up after that hour, it is the next day's |
+| `hidden` | not listed in the journal until it is taken up |
+
+`about` gives the journal a description. Each `objective` has an id (unique
+in its quest), the journal's text, and any of `done <condition>` (met when it
+holds; without one, only when a scene says so), `after` (hidden, and not
+met, until the objective before it is) and `optional` (not needed for
+success). A quest succeeds once every objective that is not optional is met
+and its `done` conditions hold. What follows (`on quest ... done` and `on
+quest ... fail`) can be `grant` (to the player when nobody is named), `add`,
+`set`, `event`, `note` (the player hears it) and `craft` (the player makes
+it). The word `quest` after `on` is what tells these from a goal's
+(`on q find_key done`), so no character may be called `quest`.
+
+In a scene:
+
+| Block | Does |
+|---|---|
+| `quest start find` | takes it up now |
+| `quest done find` | it succeeds now (taken up first, if it was not) |
+| `quest fail find` | it fails now |
+| `quest meet find get_key` | that objective is met now (one met before the quest is taken up counts once it is) |
+
+Quests are looked at as the story's time passes, at the same moments as
+characters' goals, and also with every line the player moves past (so a
+key found in a scene ticks off its objective even when the clock does not
+move), in the order the story lists them. Conditions anywhere read
+`quest.find` (0 not taken up, 1 under way, 2 succeeded, -1 failed) and
+`quest.find.get_key` (1 once met). The game says what happened ("New
+quest: ...", "Done: ...", "Quest complete: ...") and keeps it in the
+journal; a save keeps how every quest stands.
+
+## Crafting
+
+Things can be made from other things:
+
+```
+recipe disguise | A disguise | needs cloth 2, thread 1 | tools needle | makes disguise 1 | at study | takes 30 | known event.heard == 1 | then add trust 1
+recipe pie | A pie | needs flour 1 | makes pie 1 | at pantry | takes 20
+```
+
+| Part | Means |
+|---|---|
+| `needs cloth 2, thread 1` | used up |
+| `tools needle` | needed to hand, but kept (several, separated by commas) |
+| `makes disguise 1` | what it makes |
+| `at study` | only there (the player is where the story is; anyone else where they are); without it, anywhere |
+| `takes 30` | minutes on the clock it takes, with everyone's goals and the quests worked on meanwhile |
+| `known event.heard == 1` | known only while this holds; without it, known from the start |
+| `then add trust 1` | what else follows (several may be given): `grant`, `add`, `set`, `event`, `note` |
+
+The player makes things on the crafting screen, from what they hold; a
+recipe that cannot be made says why ("not known", "must be at the study",
+"needs 1 more thread", "needs the needle"). A character can make something
+as a step of a goal (`step c bake | craft pie`): the step waits until they
+can, and then they are busy for its minutes. `craft pie` can also follow a
+goal's or a quest's outcome, or be a cheat code's effect (made by the
+player). Conditions read `crafted.pie`: how many times it has been made, by
+anyone. A story with recipes needs a player character.
+
+## The map
+
+A story can have a map of places for the player to travel between:
+
+```
+map Below Stairs | image vista | roam event.heard == 1
+map_place ballroom | The ballroom | 0.5 0.2 | scene ball | open p.key >= 1 | minutes 5 | note Locked: you need the brass key.
+map_place pantry | The pantry | 0.3 0.7 | scene pantry_visit | show visited.pantry == 0 | minutes 10
+map_place study | The study | 0.75 0.45 | scene study_visit | minutes 5
+map_path pantry study
+map_path study ballroom
+```
+
+The `map` line has the map's title, then `image <background>` (a painting
+drawn faded under the map; without one, the map is drawn on parchment) and
+`roam <condition>` (while it holds the player may open the map with M at any
+time and leave the scene for somewhere on it). Each `map_place` names a
+place (a background), its label, where it is drawn (two numbers from 0 to 1
+across and down the frame), and any of `scene` (where the story goes on on
+arriving: needed), `show` (on the map only while this holds), `open` (can be
+gone to only while this holds; shown locked otherwise), `minutes` (how long
+the journey takes, with everyone's goals and the quests worked on) and
+`note` (the hint shown while it is locked). A `map_path` draws a road
+between two places.
+
+A scene's `travel` block stops the story for the player to pick an open
+place on the map, as a choice does; where everyone is on the map is shown
+too. If no place is open the story goes straight on past it. Conditions
+read `visited.pantry`: how many times the player has arrived there by the
+map. Played without a window, a `travel` goes to the first open place.
+`assets/example_adventure.txt` is a small story that uses the player
+character, quests, crafting and the map.
+
 ## Walking through the story in 3D
 
 A story's places can be shown as paintings, or as a 3D world you walk
@@ -1212,7 +1344,9 @@ cargo test
 The tests validate the story, play every possible combination of choices to
 check that each one reaches an ending and that all five endings are
 reachable, and check that the story file survives a round trip through the
-editor's formats unchanged.
+editor's formats unchanged. The example stories in `assets` are checked the
+same way; `assets/example_adventure.txt` also plays its quests, crafting
+and map (`--story assets/example_adventure.txt --autoplay 0`).
 
 The editor has a browser test (needs Node with Playwright):
 
