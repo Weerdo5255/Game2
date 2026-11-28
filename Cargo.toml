@@ -22,6 +22,8 @@ bevy = { version = "0.16", optional = true, default-features = false, features =
 bevy_mod_openxr = { version = "0.3", optional = true }
 bevy_mod_xr = { version = "0.3", optional = true }
 bevy_xr_utils = { version = "0.3", optional = true }
+# (already part of the above; named here for the controllers' pointing poses, which need its types)
+openxr = { version = "0.19", optional = true }
 
 [features]
 # Sound needs an audio library at build time (on Linux: ALSA development
@@ -35,7 +37,7 @@ world3d = ["dep:bevy"]
 # The same world in a VR headset, through OpenXR (needs an OpenXR runtime
 # such as SteamVR or Monado at run time):
 #   cargo run --release --features vr -- --vr
-vr = ["world3d", "dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:bevy_xr_utils"]
+vr = ["world3d", "dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:bevy_xr_utils", "dep:openxr"]
 
 [profile.dev]
 opt-level = 2

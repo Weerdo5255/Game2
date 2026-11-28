@@ -295,6 +295,7 @@ dependencies = [
  "bevy_xr_utils",
  "font8x8",
  "minifb",
+ "openxr",
  "png 0.17.16",
  "rodio",
  "serde",

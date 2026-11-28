@@ -12,6 +12,8 @@
 //!   cargo run --release -- --export-godot godot   write the game as a Godot 4 project (--force to overwrite scenes and pictures;
 //!                                                 --godot-mode 2d or 3d for a game that is all paintings, or all 3D)
 //!   cargo run --release --features world3d   places marked 3D become a world to walk through
+//!   cargo run --release --features world3d -- --edit-world [PLACE]
+//!       edit a place from inside it (with --vr: in a headset), saved as the story's world/PLACE.json
 //!   cargo run --release -- --2d            show paintings even where the story asks for 3D
 //!   cargo run --release --features vr -- --vr   the same world in a VR headset (OpenXR)
 //!   cargo run --release -- --format-story  tidy the story file's layout
@@ -261,14 +263,28 @@ fn main() {
         }
     }
     // (in a headset every story is shown by the 3D engine: paintings hang on a panel)
-    if (game.has_world() || (flag("--vr") && cfg!(feature = "vr"))) && !flag("--2d") {
+    // --edit-world [PLACE]: edit a place from inside it (that one, or the first 3D place the story shows)
+    let edit_world = flag("--edit-world").then(|| arg("--edit-world").filter(|p| !p.starts_with('-')));
+    if let Some(Some(place)) = &edit_world {
+        if !bg_names.contains(&place.as_str()) {
+            eprintln!("--edit-world: there is no place called '{}' (places: {})", place, bg_names.join(", "));
+            std::process::exit(1);
+        }
+    }
+    if edit_world.is_some() && (!cfg!(feature = "world3d") || flag("--2d")) {
+        eprintln!("--edit-world needs a build with the 3D engine (--features world3d) and no --2d");
+        std::process::exit(2);
+    }
+    if (game.has_world() || (flag("--vr") && cfg!(feature = "vr")) || edit_world.is_some()) && !flag("--2d") {
         #[cfg(feature = "world3d")]
         {
             let shot = arg("--world-shot").map(|file| (file, arg("--world-shot-lines").and_then(|n| n.parse().ok()).unwrap_or(1)));
             if shot.is_some() && start.is_none() {
                 game.new_game();
             }
-            world3d::run(game, world3d::Options { title: "Below Stairs, Above Stars".into(), size, shot, vr: flag("--vr"), world_dir: world_dir.clone() });
+            // (saved where the editor keeps the story's places, made if need be)
+            let edit = edit_world.map(|place| world3d::Edit { place, save_to: places::world_dir(&story_path) });
+            world3d::run(game, world3d::Options { title: "Below Stairs, Above Stars".into(), size, shot, vr: flag("--vr"), world_dir: world_dir.clone(), edit });
             return;
         }
         #[cfg(not(feature = "world3d"))]
