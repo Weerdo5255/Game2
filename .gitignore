@@ -13,3 +13,6 @@ __pycache__/
 .removed/
 # Godot's own cache of imported files
 /godot/.godot/
+
+# temporary working copies made by agent workflows
+/.claude/worktrees/
