@@ -9,7 +9,8 @@ OLLAMA_HOST=<address>. It answers:
 
 - POST /v1/messages: a streamed answer (server-sent events), as the Claude
   API sends one, holding a made-up character or place that fits the schema
-  it was asked for. A brief containing "refuse" gets a refusal; "busy" gets
+  it was asked for (or, asked with the object schema, a small table with
+  a candle on it). A brief containing "refuse" gets a refusal; "busy" gets
   one 529 first.
 - GET /api/tags and POST /api/chat: as Ollama does.
 
@@ -37,6 +38,19 @@ def made(system, user, schema):
                      "width": 58, "jaw": 0.8, "age": 0.8, "blush": 0.1, "shoulders": 110, "lashes": 0.2, "lips": 0.3},
             "bio": "The housekeeper. She keeps every key.",
             "art_prompt": "a stern housekeeper in her fifties, grey hair under a cap, black dress, a ring of keys",
+        }
+    if "parts" in props and "layers" not in props:
+        def part(name, shape, at, size, color, solid=True, glow=0):
+            return {"shape": shape, "at": dict(zip("xyz", at)), "size": dict(zip("xyz", size)), "turn": {"x": 0, "y": 0, "z": 0},
+                    "color": color, "glow": glow, "roughness": 0.7, "metal": 0, "solid": solid, "name": name}
+        legs = [part("leg", "box", (x, 0.36, z), (0.06, 0.72, 0.06), "#5a3a20") for x in (-0.55, 0.55) for z in (-0.3, 0.3)]
+        return {
+            "name": "candle table",
+            "parts": [part("top", "box", (0, 0.74, 0), (1.2, 0.04, 0.7), "#6a4a2a")] + legs + [
+                part("candle", "cylinder", (0, 0.86, 0), (0.05, 0.2, 0.05), "#f0e8d0", solid=False),
+                part("flame", "sphere", (0, 0.99, 0), (0.03, 0.05, 0.03), "#ffd070", solid=False, glow=3),
+            ],
+            "lights": [{"at": {"x": 0, "y": 1.1, "z": 0}, "color": "#ffc060", "power": 20000}],
         }
     out = {
         "name": "servants_stair", "title": "The servants' stair", "prompt": "a narrow servants' staircase at night, one candle",

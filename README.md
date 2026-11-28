@@ -849,6 +849,33 @@ they travel with an exported bundle.
   the view so that you can see in ("See in", on by default).
 - "An empty room" starts from nothing; "The game's own" goes back to the
   built-in place (this story's version is set aside, not deleted).
+- **Snap to grid** (on by default; **G** turns it on and off): moving
+  something, adding it, and the arrows of the position and turn fields keep
+  to a grid of 0.1, 0.25, 0.5 (the default) or 1 metre, counted from the
+  place's origin, and turns to multiples of 15° (the default), 45° or 90°.
+  A part snaps by its middle on x and z, and on y when moved up and down
+  (Shift); its size is never snapped, and a number typed into a field is
+  kept as typed. Hold **Alt** while dragging to place freely. The grid is
+  drawn faintly on the floor at its step. The game's 3D edit mode follows
+  the same rule.
+- **✦ Make with AI** asks Claude or Ollama (the same choice of provider and
+  model as the other AI dialogs) for an object, or a group of them: "a
+  grandfather clock", "a long dining table set for six", "market stalls
+  along the left wall". The model is told the place's size and what is in
+  it, and builds the object from boxes, cylinders, spheres and capsules at
+  real-world sizes about its own base, with a lamp or two of its own if it
+  gives light. It is shown highlighted in the view, standing where the
+  middle of the view meets the floor, or on top of the selected part, on
+  the grid; "Place it again" follows the view or the selection, "Turn"
+  turns it. **Add to the place** puts it in as one step that Undo takes
+  back, its parts named after it (`clock: case`, `clock: face`) so that the
+  list keeps them together. What the model sends is cleaned by the rules
+  for a place, and kept to one object's size (at most 200 parts and 4
+  lights, within 40 m of its base).
+- **Objects.** Parts whose names share what comes before a colon are one
+  object: with "Move the whole object" (in the part's panel, on by
+  default), dragging one of them, or changing its position fields, moves
+  them all.
 
 The view there is a plain sketch (flat light, model files shown as
 placeholder boxes); the game lights the same description with shadows, lamps
@@ -1148,6 +1175,14 @@ cargo build && node tools/editor_ai_e2e.js
 ```bash
 cargo build && node tools/editor_world3d_e2e.js
 ```
+
+```bash
+cargo build && node tools/editor_world_ai_e2e.js
+```
+
+The last covers the World view's grid (snapping a drag, the field arrows,
+G and Alt) and making an object with AI, against the stand-in for Claude
+and Ollama (needs Python 3).
 
 The 3D world has its own unit tests (`cargo test --features world3d`) and
 the picture script described above.

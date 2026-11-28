@@ -356,6 +356,119 @@ pub fn place_schema(want3d: bool) -> Value {
     obj(props, &required)
 }
 
+/// The shape of a new object for a 3D place: a name, and the plain parts it is built of.
+pub fn object_schema() -> Value {
+    let v3 = || obj(json!({ "x": num(), "y": num(), "z": num() }), &["x", "y", "z"]);
+    let part = obj(
+        json!({
+            "shape": { "type": "string", "enum": ["box", "cylinder", "sphere", "capsule"] },
+            "at": v3(), "size": v3(), "turn": v3(), "color": hex(),
+            "glow": num(), "roughness": num(), "metal": num(), "solid": { "type": "boolean" }, "name": s("what this piece is, in a word or two"),
+        }),
+        &["shape", "at", "size", "turn", "color", "glow", "roughness", "metal", "solid", "name"],
+    );
+    let light = obj(json!({ "at": v3(), "color": hex(), "power": num() }), &["at", "color", "power"]);
+    obj(
+        json!({ "name": s("what the object is called, in a few words"), "parts": { "type": "array", "items": part }, "lights": { "type": "array", "items": light } }),
+        &["name", "parts", "lights"],
+    )
+}
+
+pub const OBJECT_SYSTEM: &str = "You build objects for a 3D place in a visual novel out of plain shapes: box, cylinder (upright), sphere and capsule (an upright post with round ends). Metres, y up.
+Build the object (or the group of objects asked for) around its own base: x 0, z 0 is the middle of its footprint and y 0 is the floor it stands on, so nothing goes below y 0. at is the middle of a part, size its width (x), height (y) and depth (z), turn its degrees about x, y and z (usually only y). The front of the object faces +z.
+Give everything a plausible real-world size: a door is 2.1 high, a table 0.75, a chair seat 0.45. Use as many parts as the object needs to read well, from 3 for a crate to 60 for something elaborate; at most 150. Parts may overlap.
+color is #rrggbb; glow 0 to 3 for things that shine by themselves (a flame, a lit screen), else 0; roughness 0 (polished) to 1 (matt); metal 0 or 1. solid is true for parts you could not walk through (a table top, a cabinet), false for small or high things.
+lights: none for most objects; one or two point lights for a lamp, a candle or a fire, just above where the light comes from, with power about 20000 for a candle, 150000 for a lamp and 600000 for a chandelier.
+Name each part plainly (top, leg, door); name the object in a few words.";
+
+/// Where a new object is going, told to the model: the place's size, what is in it, and the spot.
+pub fn object_context(place: &crate::places::PlaceData, on: &str) -> String {
+    let f = place.floor;
+    let mut out = format!("The place's walkable floor runs from x {:.1} to {:.1} and z {:.1} to {:.1}.\n", f[0][0], f[1][0], f[0][1], f[1][1]);
+    if !place.parts.is_empty() {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in &place.parts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p.at[k] - p.size[k] / 2.0);
+                hi[k] = hi[k].max(p.at[k] + p.size[k] / 2.0);
+            }
+        }
+        out += &format!("What is built there spans x {:.1} to {:.1}, y {:.1} to {:.1}, z {:.1} to {:.1}.\n", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+        // the names say what kind of place it is; the same name many times over is said once
+        let mut names: Vec<&str> = Vec::new();
+        for p in &place.parts {
+            let n = p.name.trim();
+            if !n.is_empty() && !names.contains(&n) && names.len() < 80 {
+                names.push(n);
+            }
+        }
+        if !names.is_empty() {
+            out += &format!("It has: {}.\n", names.join(", "));
+        }
+    }
+    let on = on.trim();
+    if !on.is_empty() {
+        out += &format!("The new object will stand on top of the {}: make it fit there.\n", on.chars().take(60).collect::<String>());
+    }
+    out
+}
+
+/// The most parts and lights one made object may have, and how big it may be (metres from its base).
+pub const OBJECT_PARTS: usize = 200;
+pub const OBJECT_LIGHTS: usize = 4;
+pub const OBJECT_REACH: f32 = 40.0;
+
+/// An object from what the model made: its name, and its parts and lights about its base,
+/// cleaned by the same rules as a whole place, and kept to the size of one object.
+pub fn object_from(v: &Value) -> Result<(String, Vec<crate::places::Part>, Vec<crate::places::Light>), String> {
+    use crate::places::{Light, Part, PlaceData};
+    let f = |v: &Value, d: f32| v.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).unwrap_or(d);
+    let v3 = |v: &Value, d: [f32; 3]| [f(&v["x"], d[0]), f(&v["y"], d[1]), f(&v["z"], d[2])];
+    let text = |v: &Value, most: usize| v.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(most).collect::<String>();
+    // (a colon would split the name the editor puts in front of each part's)
+    let name = text(&v["name"], 40).replace(':', " ").trim().to_string();
+    let name = if name.is_empty() { "object".to_string() } else { name };
+    let reach = |p: [f32; 3]| p.map(|x| x.clamp(-OBJECT_REACH, OBJECT_REACH));
+    let parts: Vec<Part> = v["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p.is_object())
+        .take(OBJECT_PARTS)
+        .map(|p| Part {
+            shape: p["shape"].as_str().unwrap_or("box").to_string(),
+            at: reach(v3(&p["at"], [0.0, 0.5, 0.0])),
+            rot: v3(&p["turn"], [0.0; 3]),
+            size: v3(&p["size"], [0.5; 3]).map(|s| s.min(OBJECT_REACH)),
+            color: text(&p["color"], 7),
+            glow: f(&p["glow"], 0.0).min(10.0),
+            rough: f(&p["roughness"], 0.8),
+            metal: f(&p["metal"], 0.0),
+            shadow: true,
+            solid: p["solid"].as_bool().unwrap_or(false),
+            file: String::new(),
+            name: text(&p["name"], 40).trim().to_string(),
+        })
+        .collect();
+    if parts.is_empty() {
+        return Err("the model built nothing usable; try describing the object differently".into());
+    }
+    let lights: Vec<Light> = v["lights"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| l.is_object())
+        .take(OBJECT_LIGHTS)
+        .map(|l| Light { kind: "point".into(), at: reach(v3(&l["at"], [0.0, 1.0, 0.0])), color: text(&l["color"], 7), power: f(&l["power"], 150_000.0).min(5.0e6), range: 12.0, shadows: false })
+        .collect();
+    // the rules for a whole place: known shapes, finite numbers, real colours
+    let mut place = PlaceData::blank();
+    place.parts = parts;
+    place.lights = lights;
+    place.clean();
+    Ok((name, place.parts, place.lights))
+}
+
 /// What a story is about, told briefly, so that what is made belongs in it.
 pub fn story_context(doc: &crate::script::Doc) -> String {
     let mut out = String::new();
@@ -599,6 +712,42 @@ mod tests {
         closed(&character_schema());
         closed(&place_schema(true));
         closed(&place_schema(false));
+        closed(&object_schema());
+    }
+
+    #[test]
+    fn a_made_object_is_cleaned_to_one_objects_size() {
+        let made = json!({ "name": "Grandfather: clock\u{7}",
+            "parts": [
+                { "shape": "box", "at": {"x":0,"y":1,"z":0}, "size": {"x":0.5,"y":2,"z":0.3}, "turn": {"x":0,"y":15,"z":0}, "color": "#5A3A20", "glow": 0, "roughness": 0.6, "metal": 0, "solid": true, "name": "case" },
+                { "shape": "teapot", "at": {"x":1e9,"y":"high","z":-1e9}, "size": {"x":500,"y":-3,"z":0}, "turn": {"x":0,"y":1e9,"z":0}, "color": "red", "glow": 1e6, "roughness": 7, "metal": -1, "solid": false, "name": "face\u{0}" },
+                { "shape": "model", "at": {"x":0,"y":0,"z":0}, "size": {"x":1,"y":1,"z":1}, "turn": {"x":0,"y":0,"z":0}, "color": "#ffffff", "glow": 0, "roughness": 1, "metal": 0, "solid": false, "name": "x" },
+                "not a part"
+            ],
+            "lights": [ { "at": {"x":0,"y":1.8,"z":0.2}, "color": "#ffd080", "power": 1e12 }, {}, {}, {}, {}, {} ] });
+        let (name, parts, lights) = object_from(&made).unwrap();
+        assert_eq!(name, "Grandfather  clock", "no colon, no control characters");
+        assert_eq!(parts.len(), 3, "what is not a part is left out");
+        let case = &parts[0];
+        assert_eq!((case.shape.as_str(), case.at, case.rot, case.color.as_str(), case.rough, case.solid, case.name.as_str()), ("box", [0.0, 1.0, 0.0], [0.0, 15.0, 0.0], "#5a3a20", 0.6, true, "case"));
+        let odd = &parts[1];
+        assert_eq!(odd.shape, "box", "an unknown shape is a box");
+        assert_eq!(odd.at, [OBJECT_REACH, 0.5, -OBJECT_REACH], "an object stays within reach of its base");
+        assert!(odd.size.iter().all(|s| *s >= 0.005 && *s <= OBJECT_REACH), "{:?}", odd.size);
+        assert_eq!((odd.rot[1], odd.color.as_str(), odd.glow, odd.rough, odd.metal, odd.name.as_str()), (360.0, "#ffffff", 10.0, 1.0, 0.0, "face"));
+        assert_eq!((parts[2].shape.as_str(), parts[2].file.as_str()), ("box", ""), "a model file cannot be asked for");
+        assert_eq!(lights.len(), OBJECT_LIGHTS);
+        assert!(lights.iter().all(|l| l.kind == "point" && l.power <= 5.0e6 && l.range > 0.0));
+        assert!(object_from(&json!({ "name": "nothing", "parts": [], "lights": [] })).is_err());
+        let many: Vec<Value> = (0..500).map(|_| json!({ "shape": "sphere" })).collect();
+        let (name, parts, _) = object_from(&json!({ "parts": many })).unwrap();
+        assert_eq!((name.as_str(), parts.len()), ("object", OBJECT_PARTS));
+        // the model is told about the place it is building for
+        let mut place = crate::places::PlaceData::blank();
+        place.parts[0].name = "floor".into();
+        place.parts.push(place.parts[0].clone());
+        let told = object_context(&place, "dining table");
+        assert!(told.contains("x -6.0 to 6.0") && told.contains("It has: floor.") && told.contains("on top of the dining table"), "{}", told);
     }
 
     #[test]

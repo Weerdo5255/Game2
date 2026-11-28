@@ -1483,6 +1483,30 @@ impl State {
                 })();
                 answer(stream, made)
             }
+            ("POST", "/api/ai/object") => {
+                // an object for a 3D place: the page places it, and adds it with its own undo
+                let made = (|| -> Result<Value, String> {
+                    let provider = crate::ai::Provider::parse(body["provider"].as_str().unwrap_or("")).ok_or("ask Claude or Ollama")?;
+                    let model = body["model"].as_str().unwrap_or("");
+                    let brief: String = body["brief"].as_str().unwrap_or("").chars().filter(|c| !c.is_control() || *c == '\n').take(2000).collect();
+                    if brief.trim().is_empty() {
+                        return Err("say what to make".into());
+                    }
+                    let name = body["place"].as_str().unwrap_or("");
+                    if !known_place(&story, name) {
+                        return Err(format!("there is no place called '{}'", name));
+                    }
+                    // the place as the page has it (perhaps not yet saved), else as it was saved or built
+                    let place = serde_json::to_vec(&body["room"]).ok().and_then(|b| place_from(&b)).or_else(|| crate::places::load(Some(&crate::places::world_dir(&story)), name)).unwrap_or_else(crate::places::PlaceData::blank);
+                    let (doc, _) = self.load(&story)?;
+                    let user = format!("{}This is for the place '{}'. {}Make this: {}", crate::ai::story_context(&doc), name, crate::ai::object_context(&place, body["on"].as_str().unwrap_or("")), brief.trim());
+                    let schema = crate::ai::object_schema();
+                    let v = crate::ai::ask(provider, model, &crate::ai::Ask { system: crate::ai::OBJECT_SYSTEM, user: &user, schema: &schema, max_tokens: 16000 })?;
+                    let (name, parts, lights) = crate::ai::object_from(&v)?;
+                    Ok(json!({ "name": name, "parts": parts, "lights": lights }))
+                })();
+                answer(stream, made)
+            }
             ("POST", "/api/ai/place/save") => {
                 // a place that was made (and looked at): its painting, and its room if it has one
                 let saved = (|| -> Result<Value, String> {
