@@ -647,6 +647,34 @@ how a goal went as `goal.q.find_key`: 0 not yet, 1 succeeded, -1 failed.
 A goal's own conditions may ask where someone is (`@c.pantry == 1`), as
 well as properties, events, the clock and who has what.
 
+In the editor, each character's card in **Cast** has a **Goals** section
+below their Interruptions. A goal shows its label (what the journal calls
+it), its id, whether it is hidden, and then:
+
+- **Takes it up**: from the start, or (ticked) only when a condition holds.
+- **Succeeds when**: one or more conditions, all of which must hold; with
+  none, once every step has been carried out.
+- **Gives up**: never, or when a condition holds, and (in a story with a
+  clock) if it is not done by a time.
+- **Steps, in order**: each step picks its action (Go to, Wait, Take, Give,
+  Find or make, Change or Set a property, Event, Rumour) and shows only that
+  action's fields: places (and "away"), things, properties, events and
+  characters to choose from, numbers, and the rumour's text.
+- **When it succeeds** and **When it fails**: what follows, picked the same
+  way.
+
+The conditions are the same controls as a Condition block's, and every
+condition in the editor offers each goal (with a 🎯) as "has succeeded",
+"has failed", "is not over yet" or "is over". Goals and steps can be moved
+up and down and removed, and it is all undoable. What the checks find wrong
+with a goal is shown on it, and clicking the problem in the problems list
+opens it. Renaming a goal, a character, a property or a thing changes
+whatever asks after it. The day table at the top of Cast notes where a goal
+can take someone ("Quince → pantry for 'Find the cellar key'"), since a go
+step overrides their schedule while the goal lasts. **with…**, beside Play
+from here, can start a run with goals already succeeded or failed
+(`--set goal.q.find_key=1`).
+
 Played without a window the game prints what came of them:
 `goals: 08:00 q find_key taken; 08:05 q find_key done; ...`.
 `assets/example_goals.txt` is a small story that uses all of it.
@@ -666,6 +694,11 @@ here), `add`, `set`, `event ... on|off`, `note ...` and `time n` (minutes
 pass, with everyone's goals worked on as they do). Two codes that are the
 same, an empty code, or an effect naming something the story does not
 have is pointed out by the checks.
+
+In the editor they are under **Scenes > This story > Cheat codes**: each
+code has what the player types, what the game says it did, and a list of
+effects picked like a goal's steps (Grant, Change or Set a property, Event,
+Tell the player, Clock on). Find searches their labels too.
 
 ## Walking through the story in 3D
 
@@ -869,7 +902,8 @@ headset's frame rate are all unverified until someone puts one on.
 Two more conveniences:
 
 - **Find** (Ctrl+F) searches all dialogue, choices, cards, endings and
-  notes; a result opens its line, and "Replace all" is one undoable step.
+  notes, and the labels and rumours of characters' goals and the labels of
+  cheat codes; a result opens its line (or its goal or cheat code), and "Replace all" is one undoable step.
   It can match whole words only, or a regular expression (the replacement
   may use `$1`, `$2`… and `$&`), and look in the whole story, the chapter you
   are in, or the selected scene. Enter and Shift+Enter (or the arrows) step
@@ -1074,11 +1108,18 @@ cargo build && node tools/editor_chapters_e2e.js
 cargo build && node tools/editor_qol_e2e.js
 ```
 
+```bash
+cargo build && node tools/editor_goals_e2e.js
+```
+
 The second covers the story library and the Art view, against a mock ComfyUI
 server (also needs Python 3); the third covers chapters; the fourth covers
 the keyboard editing, the jump palette and back/forward, "Comes from",
 Find's options, copy and paste between stories, Play from here with chosen
-values, the AI dialog's Stop and kept tries, and remembering where you were.
+values, the AI dialog's Stop and kept tries, and remembering where you were;
+the fifth makes goals and cheat codes in the editor, undoes them, saves,
+plays the goals in the game, reloads them, and checks that their problems
+are shown and that Find looks in them.
 
 Starting in a chosen state (`--set`, `--time`, `--has`) and the save folder
 are checked headless, with no browser:

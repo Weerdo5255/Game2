@@ -1712,11 +1712,17 @@ impl State {
     }
 }
 
-/// Every event the story names: started or ended in a scene, or waited for
-/// by a condition or an interruption. (The same list the editor offers.)
+/// Every event the story names: started or ended in a scene, by a goal or
+/// a cheat code, or waited for by a condition, an interruption or a goal.
+/// (The same list the editor offers.)
 fn event_names(doc: &Doc) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut asked: Vec<&str> = doc.characters.iter().flat_map(|c| c.interrupts.iter().map(|i| i.when.var.as_str())).collect();
+    for g in doc.characters.iter().flat_map(|c| &c.goals) {
+        asked.extend(g.when.iter().chain(&g.done).chain(&g.fail).map(|c| c.var.as_str()));
+    }
+    let actions = doc.characters.iter().flat_map(|c| &c.goals).flat_map(|g| g.steps.iter().chain(&g.on_done).chain(&g.on_fail)).chain(doc.cheats.iter().flat_map(|c| &c.effects));
+    names.extend(actions.filter(|a| a.act == "event" && !a.var.is_empty()).map(|a| a.var.clone()));
     for item in doc.scenes.iter().flat_map(|s| &s.items) {
         match item {
             Item::Event { name, .. } => {
@@ -1738,7 +1744,8 @@ fn preset_number(v: &Value, what: &str) -> Result<i64, String> {
 
 /// The game's command line for "play from here": the story, the scene, and
 /// whatever starting state the writer chose in the editor's "with…" panel,
-/// as `--set ID=N` (a property, or `event.NAME` as 1 or 0), `--time HH:MM`
+/// as `--set ID=N` (a property, `event.NAME` as 1 or 0, or `goal.WHO.ID`
+/// as 1 succeeded or -1 failed), `--time HH:MM`
 /// and `--has WHO:THING=N`. The page's request is checked against the story
 /// here, so a stale or hand-made one cannot hand the game an id it lacks.
 fn play_args(doc: &Doc, story: &Path, label: &str, procedural: bool, preset: &Value) -> Result<Vec<std::ffi::OsString>, String> {
@@ -1753,12 +1760,14 @@ fn play_args(doc: &Doc, story: &Path, label: &str, procedural: bool, preset: &Va
     if let Some(set) = preset["set"].as_object() {
         let events = event_names(doc);
         for (id, v) in set {
-            let known = match id.strip_prefix("event.") {
-                Some(e) => events.contains(e),
-                None => doc.vars.iter().any(|d| d.id == *id),
+            let goal = |rest: &str| rest.split_once('.').map_or(false, |(who, g)| doc.characters.iter().any(|c| c.id == who && c.goals.iter().any(|x| x.id == g)));
+            let known = match (id.strip_prefix("event."), id.strip_prefix("goal.")) {
+                (Some(e), _) => events.contains(e),
+                (_, Some(rest)) => goal(rest),
+                _ => doc.vars.iter().any(|d| d.id == *id),
             };
             if !known {
-                return Err(format!("the story has no property or event called '{}'", id));
+                return Err(format!("the story has no property, event or goal called '{}'", id));
             }
             let n = preset_number(v, id)?;
             args.push("--set".into());
@@ -1873,8 +1882,9 @@ mod tests {
 
     fn story() -> Doc {
         serde_json::from_value(json!({
-            "characters": [{ "id": "q", "name": "Steward" }],
+            "characters": [{ "id": "q", "name": "Steward", "goals": [{ "id": "find", "label": "Find it", "steps": [{ "do": "event", "var": "searching", "on": true }] }] }],
             "vars": [{ "id": "trust", "label": "Trust" }],
+            "cheats": [{ "code": "LATE", "label": "Later", "effects": [{ "do": "event", "var": "dusk", "on": true }] }],
             "things": [{ "id": "coin", "kind": "item" }],
             "clock": { "start": 420 },
             "scenes": [
@@ -1893,11 +1903,12 @@ mod tests {
         let doc = story();
         let plain = strings(play_args(&doc, Path::new("s.txt"), "hall", false, &Value::Null).unwrap());
         assert_eq!(plain, ["--story", "s.txt", "--start", "hall", "--playtest"]);
-        let preset = json!({ "set": { "trust": 3, "event.alarm": 1, "event.fire": 0 }, "time": 21 * 60 + 5, "has": [["q", "coin", 4]] });
+        let preset = json!({ "set": { "trust": 3, "event.alarm": 1, "event.fire": 0, "goal.q.find": -1, "event.searching": 1, "event.dusk": 1 }, "time": 21 * 60 + 5, "has": [["q", "coin", 4]] });
         let args = strings(play_args(&doc, Path::new("s.txt"), "hall", true, &preset).unwrap());
         assert_eq!(args[..6], ["--story", "s.txt", "--start", "hall", "--playtest", "--procedural"]);
         let rest = args[6..].join(" ");
-        for want in ["--set trust=3", "--set event.alarm=1", "--set event.fire=0", "--time 21:05", "--has q:coin=4"] {
+        // (events that only a goal or a cheat code starts are events all the same)
+        for want in ["--set trust=3", "--set event.alarm=1", "--set event.fire=0", "--set goal.q.find=-1", "--set event.searching=1", "--set event.dusk=1", "--time 21:05", "--has q:coin=4"] {
             assert!(rest.contains(want), "{} missing from {}", want, rest);
         }
         // numbers are kept within what a story holds (and a try-out run never touches the player's saves)
@@ -1911,6 +1922,8 @@ mod tests {
         let bad = |preset: Value| play_args(&doc, Path::new("s.txt"), "start", false, &preset).unwrap_err();
         assert!(bad(json!({ "set": { "nerve": 1 } })).contains("nerve"));
         assert!(bad(json!({ "set": { "event.flood": 1 } })).contains("event.flood"));
+        assert!(bad(json!({ "set": { "goal.q.lose": 1 } })).contains("goal.q.lose"));
+        assert!(bad(json!({ "set": { "goal.v.find": 1 } })).contains("goal.v.find"));
         assert!(bad(json!({ "set": { "trust": "lots" } })).contains("whole number"));
         assert!(bad(json!({ "has": [["v", "coin", 1]] })).contains("'v'"));
         assert!(bad(json!({ "has": [["q", "key", 1]] })).contains("'key'"));
