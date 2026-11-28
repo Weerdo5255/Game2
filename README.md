@@ -680,6 +680,10 @@ they travel with an exported bundle.
 - "An empty room" starts from nothing; "The game's own" goes back to the
   built-in place (this story's version is set aside, not deleted).
 
+The same files can be edited from inside the place, walking about in it on
+the desktop or in a headset (`--edit-world`): see
+[Editing a place from inside it](#editing-a-place-from-inside-it).
+
 The view there is a plain sketch (flat light, model files shown as
 placeholder boxes); the game lights the same description with shadows, lamps
 and fog:
@@ -762,6 +766,71 @@ text panel is drawn, the controller actions are accepted by the runtime.
 Nothing has been tried on real hardware: controller bindings, the feel of
 walking and turning, the panel's size and height, and performance at a
 headset's frame rate are all unverified until someone puts one on.
+
+### Editing a place from inside it
+
+A place can also be edited while you stand in it, on the desktop or in a
+headset, rather than from above in the editor's World view:
+
+```bash
+cargo run --release --features world3d -- --edit-world pantry
+cargo run --release --features vr -- --edit-world pantry --vr
+```
+
+The story waits, the cast stay away, and you walk about freely, through the
+furniture and a little way past the walls. Point at a part (the crosshair in
+the middle of the window, or a thin beam from either controller) and it is
+outlined; pick it up and it moves with you, keeping its distance, and in a
+headset it turns as your hand turns. Lamps show as small glowing balls and
+can be carried too; the start (green) and the cast's places (red, yellow,
+blue) show as posts, to be moved in the World view. A model file is carried
+whole (a missing one shows as a pink box). With no place named,
+`--edit-world` edits the first 3D place the story reaches (`--start` a
+scene to choose).
+
+![Editing the study from inside it](docs/world_edit.png)
+
+| On the desktop | In a headset | Does |
+|---|---|---|
+| hold the left mouse button | hold the grip | carry what you point at |
+| mouse wheel, while carrying | turn your hand | turn it about the upright |
+| + / - | the other stick up / down, while carrying | a tenth bigger / smaller |
+| Ctrl+D | A or X, while carrying (leaves a copy where it is) | copy |
+| Delete | B or Y | delete what you point at |
+| 1, 2, 3, 4 | trigger (A or X when not carrying picks the shape) | add a box, cylinder, sphere or capsule: on the desktop standing where you aim, in a headset at your hand |
+| Ctrl+Z | menu button | undo (up to 100 steps) |
+| Ctrl+S | hold the menu button for a second | save |
+| G | thumbstick click | snapping to the grid on / off |
+| [ / ] | thumbstick click, while carrying | a finer / coarser grid |
+| T | | turns in 15, 45 or 90 degree steps |
+| W A S D, Q / E, right mouse drag | as when playing | walk and look |
+| Esc (twice with unsaved changes) | | leave |
+
+**The grid** is the same as the World view's: positions snap to multiples of
+0.5 m (or 0.1, 0.25 or 1) counted from the place's origin, across the floor
+always and up and down once a part has really been lifted or lowered; turns
+snap to 15 degrees (or 45 or 90); a part is snapped by its middle, and its
+size is never snapped. Snapping is on from the start.
+
+**Saving** writes the story's `world/<place>.json` exactly as the World view
+does (brought within bounds, written beside the file and then renamed over
+it), so the browser editor and the game read it back unchanged. The status
+lines along the top of the window (in a headset, on the text panel) give the
+place, the grid, what you are pointing at or carrying, and notes such as
+"Saved". On an Index controller, which has no menu button, the left B is the
+menu button (so only the right B deletes); a Vive wand has grip, trigger and
+menu only.
+
+**How far this is tested.** The arithmetic (pointing at turned parts,
+carrying, snapping, copying, undo, saving) is unit-tested, and
+`python3 tools/world_edit_check.py` drives the desktop edit mode on a
+virtual display with simulated keys and mouse: it adds a box, carries a
+wall, undoes, deletes and saves, and reads back the file. In a headset it
+has only been started against Monado's simulated headset
+(`BSAS_VR_EDIT=1 tools/vr_check.sh`): the session starts with the pointing
+poses attached and the panel shows the edit status. The controllers
+themselves, the beams, carrying with a real hand and the bindings on each
+make of controller have not been tried on real hardware.
 
 ## Managing the library
 
@@ -979,7 +1048,12 @@ cargo build && node tools/editor_world3d_e2e.js
 ```
 
 The 3D world has its own unit tests (`cargo test --features world3d`) and
-the picture script described above.
+the picture script described above. Editing a place from inside it is
+checked on a virtual display with simulated keys and mouse (needs Xvfb):
+
+```bash
+cargo build --features world3d && python3 tools/world_edit_check.py
+```
 
 ```bash
 cargo build && node tools/editor_art_e2e.js

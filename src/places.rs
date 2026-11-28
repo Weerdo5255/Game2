@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Editing a place from inside it, in the 3D presenter or a headset.
+pub mod edit;
+
 /// The most parts and lights a place may have (a file from elsewhere is cut down to this).
 pub const MAX_PARTS: usize = 6000;
 pub const MAX_LIGHTS: usize = 64;
@@ -265,10 +268,8 @@ impl PlaceData {
     pub fn obstacles(&self) -> Vec<([f32; 2], [f32; 2])> {
         let mut out: Vec<([f32; 2], [f32; 2])> = self.solids.iter().map(|s| (s.at, s.half)).collect();
         for p in self.parts.iter().filter(|p| p.solid) {
-            // the box the part fits in once turned (about y, then x, then z, as it is drawn)
-            let [x, y, z] = p.rot.map(f32::to_radians);
-            let (sx, cx, sy, cy, sz, cz) = (x.sin(), x.cos(), y.sin(), y.cos(), z.sin(), z.cos());
-            let rows = [[cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx], [cx * sz, cx * cz, -sx], [-sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx]];
+            // the box the part fits in once turned
+            let rows = turning(p.rot);
             // (a capsule is as deep as it is wide, whatever its third size says)
             let size = if p.shape == "capsule" { [p.size[0], p.size[1], p.size[0]] } else { p.size };
             let half = rows.map(|r| (0..3).map(|k| r[k].abs() * size[k] / 2.0).sum::<f32>());
@@ -307,6 +308,54 @@ impl PlaceData {
         }
         to
     }
+}
+
+/// How a part is turned, as rows of a matrix (about y, then x, then z, as it
+/// is drawn): `rows[i][k]` is how much of its own axis k lies along world axis i.
+pub fn turning(rot: [f32; 3]) -> [[f32; 3]; 3] {
+    let [x, y, z] = rot.map(f32::to_radians);
+    let (sx, cx, sy, cy, sz, cz) = (x.sin(), x.cos(), y.sin(), y.cos(), z.sin(), z.cos());
+    [[cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx], [cx * sz, cx * cz, -sx], [-sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx]]
+}
+
+// ---- the grid both editors snap to (the browser's World view does the same in JS)
+
+/// The grid steps, in metres, and the one used unless another is chosen.
+pub const GRID_STEPS: [f32; 4] = [0.1, 0.25, 0.5, 1.0];
+pub const GRID_DEFAULT: usize = 2;
+/// The steps a part is turned by, in degrees (the first unless another is chosen).
+pub const TURN_STEPS: [f32; 3] = [15.0, 45.0, 90.0];
+
+/// The nearest multiple of `step` to `v`, counted from the place's origin.
+/// (No step, or a nonsense one, leaves `v` as it is.)
+pub fn snap(v: f32, step: f32) -> f32 {
+    if !(step > 0.0) || !v.is_finite() {
+        return v;
+    }
+    // (+ 0.0 turns the -0.0 that rounding a small negative number gives into 0)
+    (v / step).round() * step + 0.0
+}
+
+/// A turn, in degrees, to the nearest multiple of `step`.
+pub fn snap_turn(deg: f32, step: f32) -> f32 {
+    snap(deg, step)
+}
+
+/// Write a story's own version of a place, `world/<place>.json`, as the
+/// story editor does: brought within bounds first, then written beside the
+/// file and renamed over it, so that a crash cannot leave half a place.
+pub fn save(world: &Path, name: &str, place: &PlaceData) -> Result<PathBuf, String> {
+    let plain = !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !plain {
+        return Err(format!("'{}' is not a name a place can be saved under", name));
+    }
+    let mut place = place.clone();
+    place.clean();
+    let text = serde_json::to_string(&place).map_err(|e| e.to_string())? + "\n";
+    std::fs::create_dir_all(world).map_err(|e| format!("could not make {}: {}", world.display(), e))?;
+    let (tmp, file) = (world.join(format!("{}.json.tmp", name)), world.join(format!("{}.json", name)));
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &file)).map_err(|e| format!("could not save {}: {}", file.display(), e))?;
+    Ok(file)
 }
 
 /// The game's own build of a place, if it has one.
@@ -407,6 +456,51 @@ mod tests {
         // and something well overhead is not in the way at all
         turned.parts[1].at[1] = 40.0;
         assert!(turned.obstacles().is_empty());
+    }
+
+    #[test]
+    fn the_grid_snaps_from_the_origin_and_leaves_odd_steps_alone() {
+        assert_eq!(snap(1.26, 0.5), 1.5);
+        assert_eq!(snap(1.24, 0.5), 1.0);
+        assert_eq!(snap(-0.74, 0.25), -0.75);
+        assert_eq!(snap(0.04, 0.1), 0.0);
+        assert!(snap(-0.04, 0.1).is_sign_positive(), "no minus zero in a saved file");
+        assert!((snap(2.349, 0.1) - 2.3).abs() < 1e-5);
+        assert_eq!(snap(3.4, 1.0), 3.0);
+        // halfway goes away from zero, both ways
+        assert_eq!((snap(0.25, 0.5), snap(-0.25, 0.5)), (0.5, -0.5));
+        // no step: as it was
+        assert_eq!((snap(1.234, 0.0), snap(1.234, -1.0)), (1.234, 1.234));
+        assert_eq!(snap_turn(7.4, 15.0), 0.0);
+        assert_eq!(snap_turn(7.6, 15.0), 15.0);
+        assert_eq!(snap_turn(-100.0, 45.0), -90.0);
+        assert_eq!(snap_turn(136.0, 90.0), 180.0);
+        assert_eq!(GRID_STEPS[GRID_DEFAULT], 0.5);
+    }
+
+    #[test]
+    fn saving_writes_the_file_the_editor_writes_and_leaves_no_temporary_behind() {
+        let dir = std::env::temp_dir().join(format!("bsas_place_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let world = dir.join("world");
+        let mut place = PlaceData::blank();
+        place.parts[0].glow = f32::NAN;
+        let file = save(&world, "pantry", &place).unwrap();
+        assert_eq!(file, world.join("pantry.json"));
+        assert!(!world.join("pantry.json.tmp").exists());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.ends_with("}\n") && text.lines().count() == 1, "one line, as the editor writes it");
+        // cleaned on the way out, and read back as it was meant
+        let back = custom(&world, "pantry").unwrap().unwrap();
+        assert_eq!(back.parts[0].glow, 0.0);
+        place.clean();
+        assert_eq!(back, place);
+        // saving again replaces it
+        place.parts.clear();
+        save(&world, "pantry", &place).unwrap();
+        assert!(custom(&world, "pantry").unwrap().unwrap().parts.is_empty());
+        assert!(save(&world, "../escape", &place).is_err() && save(&world, "", &place).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

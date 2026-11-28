@@ -9,7 +9,9 @@
 # mesa-vulkan-drivers, x11-apps (xwd) and imagemagick (convert).
 # It proves the OpenXR session, the eye cameras and the text panel; it says
 # nothing about controllers or comfort, which need a real headset.
+# BSAS_VR_EDIT=1 tries the edit mode (--edit-world) instead of playing.
 set -e
+edit=""; [ -n "$BSAS_VR_EDIT" ] && edit="--edit-world"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="${1:-$root/docs/world_vr.png}"
 case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
@@ -33,7 +35,7 @@ monado-service < "$tmp/stdin" > "$tmp/monado.log" 2>&1 &
 echo \$! > "$tmp/monado.pid"
 sleep 5
 (sleep 17; xwd -root -silent > "$tmp/screen.xwd" 2>/dev/null) &
-cd "$tmp" && timeout 110 "$root/target/debug/below-stairs" --story "$tmp/story.txt" --start ch5 --vr --world-shot "$tmp/window.png" --world-shot-lines 4 --silent > "$tmp/game.log" 2>&1
+cd "$tmp" && timeout 110 "$root/target/debug/below-stairs" --story "$tmp/story.txt" --start ch5 --vr --world-shot "$tmp/window.png" --world-shot-lines 4 --silent $edit > "$tmp/game.log" 2>&1
 INNER
 chmod +x "$tmp/inner.sh"
 xvfb-run -a -s "-screen 0 2560x1600x24" "$tmp/inner.sh" || true
@@ -42,7 +44,8 @@ check() { if grep -q "$2" "$tmp/game.log"; then echo "ok: $1"; else echo "FAIL: 
 check "an OpenXR runtime was found" "Loaded OpenXR runtime"
 check "a headset was found" "Using system"
 check "both eyes have a camera" "XrCamera resolution"
-check "the controller actions were attached" "attaching 1 sessions"
+check "the controller actions were attached" "attached sessions!"
+check "with the hands' pointing poses for editing" "attaching 2 sessions"
 if grep -qi "panicked" "$tmp/game.log"; then echo "FAIL: the game crashed"; grep -i -A3 panicked "$tmp/game.log" | head -8; fail=1; else echo "ok: no crash"; fi
 if [ -s "$tmp/window.png" ]; then echo "ok: the window still shows the game"; else echo "FAIL: no picture of the window"; fail=1; fi
 if [ -s "$tmp/screen.xwd" ] && convert "$tmp/screen.xwd" -crop 640x360+0+0 +repage -resize 1152x648 "$out" 2>/dev/null; then
@@ -50,4 +53,5 @@ if [ -s "$tmp/screen.xwd" ] && convert "$tmp/screen.xwd" -crop 640x360+0+0 +repa
   lit="$(convert "$out" -colorspace Gray -format "%[fx:mean>0.03?1:0]" info: 2>/dev/null)"
   if [ "$lit" = "1" ]; then echo "ok: the headset's view is in $out"; else echo "FAIL: the headset was shown nothing (a black picture)"; fail=1; fi
 else echo "FAIL: could not capture the headset's view"; fail=1; fi
+[ $fail = 0 ] || { echo "--- the end of the game's log:"; grep -v " INFO " "$tmp/game.log" | tail -15; }
 exit $fail
