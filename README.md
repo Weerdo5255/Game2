@@ -50,6 +50,22 @@ sets its starting size.
 | F5 / F9 | save / load (one slot, `below_stairs.sav`) |
 | Esc | back to title; quit from title |
 
+In the story editor (none of these act while you are typing in a field):
+
+| Key | Action |
+|---|---|
+| Ctrl+S / Ctrl+Z / Ctrl+Shift+Z | save / undo / redo |
+| Ctrl+F | find and replace; Enter / Shift+Enter step through the matches |
+| Ctrl+P or Ctrl+K | jump to a scene by name, chapter or first line |
+| Alt+Left / Alt+Right | back / forward through the scenes visited |
+| Up / Down | select the block above / below |
+| Alt+Up / Alt+Down | move the selected block |
+| Ctrl+D | duplicate the selected block (with none selected, the scene) |
+| Delete | remove the selected block (with none selected, the scene, after asking) |
+| Ctrl+C / Ctrl+V | copy the selected block or scene; paste after the selected block, or as a new scene |
+| Ctrl+Enter (in a line) | a new line after it, spoken by the other person in the exchange |
+| Esc | close a panel or dialog |
+
 The two meters top right are **Detente** (how close the lords are to a deal)
 and **Suspicion** (how close you are to the algae vats).
 
@@ -190,10 +206,42 @@ to rebuild.
   **Scenes** lists scenes in file order; drag to reorder.
 - Problems are checked as you type by the same validator the game uses.
   **Play** and **Play from here** save and launch the game at that scene.
+  **with…**, beside Play from here, first sets the state to start in: any
+  property (empty fields keep the story's own starting value), the clock if
+  the story keeps one, which events are already on, and who has how much of
+  what. The game is started with `--set ID=N`, `--time HH:MM` and
+  `--has WHO:THING=N` for those, after the editor has checked every id
+  against the story. The values are remembered per story, in the browser.
 - Undo and redo work on everything; the first save of a session keeps the
   previous file as `story.txt.bak`.
 - If the story file changes on disk while you have it open (another tab, an
   edit by hand), saving asks before replacing it.
+
+### Getting about, and editing from the keyboard
+
+- **Jump to a scene** with Ctrl+P (or Ctrl+K): type a few letters of its
+  name, its chapter or its first line, pick with the arrow keys and Enter.
+  It opens the scene's chapter if need be. Alt+Left and Alt+Right, or the
+  arrows at the end of the bar at the top left of the graph, go back and
+  forward through the scenes you have visited.
+- **Comes from**, under a scene's name, lists every choice, condition, jump
+  and fall-through that leads into it ("hall · choice “Ask the cook”",
+  "kitchen · if Quince's trust ≥ 3"); click one to go there. A scene nothing
+  leads to says so, which catches forgotten scenes.
+- **Blocks from the keyboard.** Click a block, then Up / Down select the next
+  one, Alt+Up / Alt+Down move it, Ctrl+D duplicates it and Delete removes it
+  (with no block selected, Ctrl+D and Delete act on the scene). In a line of
+  dialogue, Ctrl+Enter starts the next line, spoken by whoever the line
+  answers, and puts the cursor in it.
+- **Copy and paste.** Ctrl+C copies the selected block, or the whole scene if
+  no block is selected, to the clipboard; Ctrl+V pastes a block after the
+  selected one and a scene as a new scene (with a fresh name, in the chapter
+  you are in). It works between stories and tabs: a paste says which
+  speakers, properties, things, places or scenes the story lacks, and the
+  problems list marks them until they are added.
+- **The editor remembers where you were.** The bare address reopens the
+  story you last edited, and each story opens on the scene, chapter, zoom
+  and tab you left it at (kept in the browser).
 
 ### Working with chapters
 
@@ -295,6 +343,11 @@ Setting it up:
   the dialog lists the models it has. `OLLAMA_HOST` points to it if it is
   not at `http://127.0.0.1:11434`. Larger models paint better places: a
   small model may return a sparse painting, and is worth a second try.
+
+While a request is on its way the button becomes **Stop** (with the seconds
+so far); stopping, or closing the dialog, gives up on it and adds nothing.
+**Try again** keeps every earlier try in a strip of thumbnails, so you can
+go back to one you liked and add that instead.
 
 To try it with no key and no Ollama, `python3 tools/mock_ai_server.py`
 runs a stand-in for both; point `ANTHROPIC_BASE_URL` and `OLLAMA_HOST` at
@@ -668,6 +721,11 @@ Two more conveniences:
 
 - **Find** (Ctrl+F) searches all dialogue, choices, cards, endings and
   notes; a result opens its line, and "Replace all" is one undoable step.
+  It can match whole words only, or a regular expression (the replacement
+  may use `$1`, `$2`… and `$&`), and look in the whole story, the chapter you
+  are in, or the selected scene. Enter and Shift+Enter (or the arrows) step
+  through the matches one at a time, selecting each block; **Replace**
+  changes only the match shown and moves to the next.
 - **Drafts.** Unsaved work is kept in the browser as you type. If the page
   is closed or crashes, the editor offers it back the next time that story
   is opened in the same browser.
@@ -863,8 +921,15 @@ cargo build && node tools/editor_art_e2e.js
 cargo build && node tools/editor_chapters_e2e.js
 ```
 
+```bash
+cargo build && node tools/editor_qol_e2e.js
+```
+
 The second covers the story library and the Art view, against a mock ComfyUI
-server (also needs Python 3); the third covers chapters.
+server (also needs Python 3); the third covers chapters; the fourth covers
+the keyboard editing, the jump palette and back/forward, "Comes from",
+Find's options, copy and paste between stories, Play from here with chosen
+values, the AI dialog's Stop and kept tries, and remembering where you were.
 
 The ComfyUI suite has its own tests (no network or GPU needed):
 

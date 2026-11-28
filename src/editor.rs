@@ -1282,7 +1282,7 @@ impl State {
                     Err(e) => fail(stream, e),
                 }
             }
-            ("POST", "/api/play") => answer(stream, self.play(&story, body["label"].as_str().unwrap_or("")).map(|_| json!({ "ok": true }))),
+            ("POST", "/api/play") => answer(stream, self.play(&story, body["label"].as_str().unwrap_or(""), &body).map(|_| json!({ "ok": true }))),
 
             // ---- art: previews
             ("GET", "/art/sprite") => {
@@ -1692,8 +1692,9 @@ impl State {
         format!("{}?{}#{}", req.path, query.join("&"), stamp)
     }
 
-    /// Launch the game on the saved story, starting at a scene.
-    fn play(&self, story: &Path, label: &str) -> Result<(), String> {
+    /// Launch the game on the saved story, starting at a scene, perhaps in a
+    /// state the writer chose (see `preset_args`).
+    fn play(&self, story: &Path, label: &str, preset: &Value) -> Result<(), String> {
         let (doc, errors) = self.load(story)?;
         if let Some(e) = errors.first() {
             return Err(e.clone());
@@ -1701,21 +1702,95 @@ impl State {
         if let Some(p) = problems(&doc, story).iter().find(|p| p.level == "error") {
             return Err(format!("fix the story's errors first ({})", p.msg));
         }
-        if !doc.scenes.iter().any(|s| s.label == label) {
-            return Err(format!("no scene called '{}'", label));
-        }
+        let args = play_args(&doc, story, label, self.procedural, preset)?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut cmd = std::process::Command::new(exe);
-        cmd.arg("--story").arg(story).arg("--start").arg(label);
-        if self.procedural {
-            cmd.arg("--procedural");
-        }
-        let mut child = cmd.spawn().map_err(|e| format!("could not start the game: {}", e))?;
+        let mut child = std::process::Command::new(exe).args(args).spawn().map_err(|e| format!("could not start the game: {}", e))?;
         std::thread::spawn(move || {
             let _ = child.wait();
         });
         Ok(())
     }
+}
+
+/// Every event the story names: started or ended in a scene, or waited for
+/// by a condition or an interruption. (The same list the editor offers.)
+fn event_names(doc: &Doc) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut asked: Vec<&str> = doc.characters.iter().flat_map(|c| c.interrupts.iter().map(|i| i.when.var.as_str())).collect();
+    for item in doc.scenes.iter().flat_map(|s| &s.items) {
+        match item {
+            Item::Event { name, .. } => {
+                names.insert(name.clone());
+            }
+            Item::If { var, .. } => asked.push(var),
+            Item::Choice { options } => asked.extend(options.iter().filter_map(|o| o.cond.as_ref()).map(|c| c.var.as_str())),
+            _ => {}
+        }
+    }
+    names.extend(asked.into_iter().filter_map(|v| v.strip_prefix("event.")).map(str::to_string));
+    names
+}
+
+/// A whole number from the page, kept within what a story can hold.
+fn preset_number(v: &Value, what: &str) -> Result<i64, String> {
+    v.as_i64().map(|n| n.clamp(-9999, 9999)).ok_or_else(|| format!("{} needs a whole number", what))
+}
+
+/// The game's command line for "play from here": the story, the scene, and
+/// whatever starting state the writer chose in the editor's "with…" panel,
+/// as `--set ID=N` (a property, or `event.NAME` as 1 or 0), `--time HH:MM`
+/// and `--has WHO:THING=N`. The page's request is checked against the story
+/// here, so a stale or hand-made one cannot hand the game an id it lacks.
+fn play_args(doc: &Doc, story: &Path, label: &str, procedural: bool, preset: &Value) -> Result<Vec<std::ffi::OsString>, String> {
+    if !doc.scenes.iter().any(|s| s.label == label) {
+        return Err(format!("no scene called '{}'", label));
+    }
+    let mut args: Vec<std::ffi::OsString> = vec!["--story".into(), story.into(), "--start".into(), label.into()];
+    if procedural {
+        args.push("--procedural".into());
+    }
+    if let Some(set) = preset["set"].as_object() {
+        let events = event_names(doc);
+        for (id, v) in set {
+            let known = match id.strip_prefix("event.") {
+                Some(e) => events.contains(e),
+                None => doc.vars.iter().any(|d| d.id == *id),
+            };
+            if !known {
+                return Err(format!("the story has no property or event called '{}'", id));
+            }
+            let n = preset_number(v, id)?;
+            args.push("--set".into());
+            args.push(format!("{}={}", id, n).into());
+        }
+    }
+    match &preset["time"] {
+        Value::Null => {}
+        v => {
+            if doc.clock.is_none() {
+                return Err("this story keeps no clock, so it cannot start at a time".into());
+            }
+            let minutes = preset_number(v, "the time")?;
+            if !(0..crate::script::DAY as i64).contains(&minutes) {
+                return Err("the time must be within the day".into());
+            }
+            args.push("--time".into());
+            args.push(crate::script::time_text(minutes as i32).into());
+        }
+    }
+    for row in preset["has"].as_array().into_iter().flatten() {
+        let (who, thing) = (row[0].as_str().unwrap_or(""), row[1].as_str().unwrap_or(""));
+        if !doc.characters.iter().any(|c| c.id == who) {
+            return Err(format!("the story has no character called '{}'", who));
+        }
+        if !doc.things.iter().any(|t| t.id == thing) {
+            return Err(format!("the story has no attribute, item or information called '{}'", thing));
+        }
+        let n = preset_number(&row[2], &format!("{}'s {}", who, thing))?;
+        args.push("--has".into());
+        args.push(format!("{}:{}={}", who, thing, n).into());
+    }
+    Ok(args)
 }
 
 fn open_browser(url: &str) {
@@ -1789,4 +1864,59 @@ pub fn serve(o: Options) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn story() -> Doc {
+        serde_json::from_value(json!({
+            "characters": [{ "id": "q", "name": "Steward" }],
+            "vars": [{ "id": "trust", "label": "Trust" }],
+            "things": [{ "id": "coin", "kind": "item" }],
+            "clock": { "start": 420 },
+            "scenes": [
+                { "label": "start", "items": [{ "t": "event", "name": "alarm", "on": true }, { "t": "if", "var": "event.fire", "op": "==", "val": 1, "target": "hall" }] },
+                { "label": "hall", "items": [{ "t": "say", "who": "q", "text": "Here." }] },
+            ],
+        }))
+        .unwrap()
+    }
+    fn strings(args: Vec<std::ffi::OsString>) -> Vec<String> {
+        args.into_iter().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn play_from_here_passes_the_chosen_state_as_flags() {
+        let doc = story();
+        let plain = strings(play_args(&doc, Path::new("s.txt"), "hall", false, &Value::Null).unwrap());
+        assert_eq!(plain, ["--story", "s.txt", "--start", "hall"]);
+        let preset = json!({ "set": { "trust": 3, "event.alarm": 1, "event.fire": 0 }, "time": 21 * 60 + 5, "has": [["q", "coin", 4]] });
+        let args = strings(play_args(&doc, Path::new("s.txt"), "hall", true, &preset).unwrap());
+        assert_eq!(args[..5], ["--story", "s.txt", "--start", "hall", "--procedural"]);
+        let rest = args[5..].join(" ");
+        for want in ["--set trust=3", "--set event.alarm=1", "--set event.fire=0", "--time 21:05", "--has q:coin=4"] {
+            assert!(rest.contains(want), "{} missing from {}", want, rest);
+        }
+        // numbers are kept within what a story holds
+        let big = strings(play_args(&doc, Path::new("s.txt"), "hall", false, &json!({ "set": { "trust": 123456 } })).unwrap());
+        assert_eq!(big[4..], ["--set", "trust=9999"]);
+    }
+
+    #[test]
+    fn play_from_here_refuses_what_the_story_lacks() {
+        let doc = story();
+        let bad = |preset: Value| play_args(&doc, Path::new("s.txt"), "start", false, &preset).unwrap_err();
+        assert!(bad(json!({ "set": { "nerve": 1 } })).contains("nerve"));
+        assert!(bad(json!({ "set": { "event.flood": 1 } })).contains("event.flood"));
+        assert!(bad(json!({ "set": { "trust": "lots" } })).contains("whole number"));
+        assert!(bad(json!({ "has": [["v", "coin", 1]] })).contains("'v'"));
+        assert!(bad(json!({ "has": [["q", "key", 1]] })).contains("'key'"));
+        assert!(bad(json!({ "time": 1440 })).contains("within the day"));
+        assert!(play_args(&doc, Path::new("s.txt"), "nowhere", false, &Value::Null).unwrap_err().contains("nowhere"));
+        let mut clockless = doc.clone();
+        clockless.clock = None;
+        assert!(play_args(&clockless, Path::new("s.txt"), "start", false, &json!({ "time": 600 })).unwrap_err().contains("clock"));
+    }
 }

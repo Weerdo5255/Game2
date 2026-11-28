@@ -178,6 +178,25 @@ label { color: var(--dim); }
 #find .hit { padding: 6px 8px; border-radius: 6px; background: #1c2044; cursor: pointer; font-size: 12.5px; }
 #find .hit:hover { background: #262b5c; } #find .hit b { color: var(--gold); } #find .hit mark { background: #e0c060; color: #111; border-radius: 2px; }
 #status.locked { color: #ffb070; }
+#find .hit.cur { outline: 1px solid var(--gold); }
+#find .bad { color: var(--bad); font-size: 12px; }
+.blk.flash { animation: flash 0.9s ease-out; }
+@keyframes flash { from { box-shadow: 0 0 0 3px var(--gold); } to { box-shadow: 0 0 0 3px transparent; } }
+#jump { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); width: min(560px, 94vw); max-height: 70vh; display: none; flex-direction: column; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; z-index: 42; box-shadow: 0 12px 40px #000a; }
+#jump.show { display: flex; }
+#jump .list { overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+#jump .row { padding: 5px 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
+#jump .row.on { background: #262b5c; outline: 1px solid var(--blue); }
+#jump .row .snip { color: var(--dim); font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comes { margin: 0 0 8px; font-size: 12px; color: var(--dim); }
+.comes .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+#playWith { position: fixed; top: 52px; right: 16px; width: 400px; max-height: 80vh; overflow: auto; display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; z-index: 41; box-shadow: 0 12px 40px #000a; }
+#playWith.show { display: block; }
+#playWith .grid2 { grid-template-columns: 1fr auto; }
+.tries { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.tries button { padding: 2px; display: flex; flex-direction: column; align-items: center; font-size: 11px; max-width: 96px; }
+.tries button.on { border-color: var(--gold); }
+.tries img { width: 88px; height: 50px; object-fit: cover; border-radius: 4px; display: block; }
 #world3d { padding: 0; overflow: hidden; }
 #world3d.show { display: grid; grid-template-columns: 290px 1fr 300px; height: 100%; }
 #worldLeft, #worldRight { overflow: auto; padding: 12px; background: var(--panel); }
@@ -252,6 +271,8 @@ label { color: var(--dim); }
 <section id="admin"></section>
 <section id="world3d"><div id="worldLeft"></div><canvas id="worldCanvas"></canvas><div id="worldRight"></div></section>
 <div id="find"></div>
+<div id="jump"></div>
+<div id="playWith"></div>
 <div id="compare"></div>
 <div id="probs"></div>
 <div id="toast"></div>
@@ -278,6 +299,12 @@ label { color: var(--dim); }
     <li>Characters can keep a <b>schedule</b>: open one in Cast and give them times and places, and they are on stage wherever the story is when their day has them there. <b>Interruptions</b> send them elsewhere while an event is on, a property passes a mark, or after a time. The story's clock is under Scenes &rarr; This story; Time, Time passes and Event blocks move it and start events; conditions can ask the time, an event, or whether someone is here.</li>
     <li>Characters can <b>have things</b>: attributes, items and information, set up under Properties &rarr; What characters have, with a table of who starts with what. Give, Copy / tell, Gain or lose and Trade blocks move them between characters in a scene; conditions can ask what someone has. In the game the I key shows who has what.</li>
     <li><b>World</b> is a 3D editor for the story's places: add and move boxes, cylinders, spheres, lamps and model files, set where you start, where the cast stands and where you may walk. A character can appear in 3D places as a cut-out, a 3D figure made from their look, or a model file (Cast).</li>
+    <li><kbd>Ctrl</kbd>+<kbd>P</kbd> (or <kbd>Ctrl</kbd>+<kbd>K</kbd>) jumps to any scene by part of its name, its chapter or its first line. <kbd>Alt</kbd>+<kbd>&larr;</kbd> / <kbd>Alt</kbd>+<kbd>&rarr;</kbd> (or the arrows in the bar at the top left) go back and forward through the scenes you have visited. Under a scene's name, <b>Comes from</b> lists every choice, condition, jump and fall-through that leads into it.</li>
+    <li>With a block selected (and not typing): <kbd>&uarr;</kbd> / <kbd>&darr;</kbd> select the block above or below, <kbd>Alt</kbd>+<kbd>&uarr;</kbd> / <kbd>Alt</kbd>+<kbd>&darr;</kbd> move it, <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates it and <kbd>Delete</kbd> removes it. With no block selected these act on the scene. In a line, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> starts the next line, spoken by the other person in the exchange.</li>
+    <li><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd> copy the selected block (or the whole scene, with no block selected) and paste it after the selected block, or as a new scene. It works between stories, too: the editor says which speakers, properties and things the other story lacks.</li>
+    <li>Find can match whole words or a regular expression (replacements may use <code>$1</code>), look in the whole story, this chapter or this scene, and step through the matches with <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd>, replacing just the one shown.</li>
+    <li><b>with&hellip;</b>, beside &#9654; Play from here, starts the game at the scene with properties, the clock, events and who has what as you set them. The values are remembered for the story.</li>
+    <li>The editor remembers the story you were last in, and for each story the scene, chapter, zoom and tab you left it at.</li>
     <li><kbd>Ctrl</kbd>+<kbd>S</kbd> saves to the story file. <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> undo and redo. Play saves first, then starts the game.</li>
   </ul>
   <button id="helpClose" class="primary">Close</button>
@@ -327,8 +354,8 @@ function toast(msg, isErr) {
   const t = $("#toast"); t.textContent = msg; t.className = isErr ? "err" : ""; t.style.display = "block";
   clearTimeout(toast.timer); toast.timer = setTimeout(() => t.style.display = "none", isErr ? 6000 : Math.max(2200, Math.min(7000, msg.length * 60)));
 }
-async function api(method, path, body) {
-  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+async function api(method, path, body, signal) {
+  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, signal });
   const data = await r.json().catch(() => ({ error: "the editor server gave an unreadable answer" }));
   if (!r.ok) { const err = new Error(data.error || r.statusText); err.conflict = !!data.conflict; throw err; }
   return data;
@@ -533,10 +560,12 @@ async function save() {
     return true;
   } catch (e) { toast("Could not save: " + e.message, true); return false; }
 }
-async function play(label) {
+/** Start the game at a scene; `preset` is the state chosen under "with…" ({set, time, has}), if any. */
+async function play(label, preset) {
   if (problems.some(p => p.level === "error")) { toast("Fix the errors first, then play.", true); $("#probs").classList.add("show"); return; }
   if (dirty && !(await save())) return;
-  try { await api("POST", "/api/play", { story: storyId, label }); toast("Starting the game at '" + label + "'"); }
+  const chosen = preset ? Object.keys(preset.set).length + (preset.time != null ? 1 : 0) + preset.has.length : 0;
+  try { await api("POST", "/api/play", { story: storyId, label, ...(preset || {}) }); toast("Starting the game at '" + label + "'" + (chosen ? ` with ${chosen} value${chosen === 1 ? "" : "s"} of your own` : "")); }
   catch (e) { toast(e.message, true); }
 }
 
@@ -547,7 +576,7 @@ async function play(label) {
 // and goes out to). `curChapter` says which; "" is the main graph.
 const NODE_W = 260, COL_W = 340;
 let curChapter = "", selChapter = null, lastPick = { key: null, t: 0 };
-function applyView() { $("#world").style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`; }
+function applyView() { $("#world").style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`; rememberView(); }
 const chapterOf = si => (doc.scenes[si] && doc.scenes[si].chapter) || "";
 const chapterDef = name => doc.chapters.find(c => c.name === name);
 function nodeByKey(key) { return [...document.querySelectorAll("#nodes .node")].find(n => n.dataset.key === key) || null; }
@@ -724,7 +753,11 @@ function renderCrumbs() {
     curChapter && [el("span", { text: "▸" }), el("button", { class: "ghost here", text: curChapter })],
     !curChapter && el("button", { class: "ghost", text: "+ Chapter", title: "Add an empty chapter to group scenes in", onclick: () => newChapter() }),
     !curChapter && !doc.chapters.length && doc.scenes.some(s => s.items.some(it => it.t === "card")) &&
-      el("button", { class: "ghost", text: "Chapters from chapter cards", title: "Group the scenes into chapters, starting a new one at every chapter card", onclick: chaptersFromCards }));
+      el("button", { class: "ghost", text: "Chapters from chapter cards", title: "Group the scenes into chapters, starting a new one at every chapter card", onclick: chaptersFromCards }),
+    // back and forward through the scenes visited (last, so the story's own crumb stays first)
+    el("span", { style: "border-left:1px solid var(--line);height:16px;margin:0 4px" }),
+    el("button", { id: "backBtn", class: "ghost", text: "‹", title: "Back to the scene you were at before (Alt+←)", disabled: !navBack.length, onclick: () => stepVisit(-1) }),
+    el("button", { id: "fwdBtn", class: "ghost", text: "›", title: "Forward again (Alt+→)", disabled: !navFwd.length, onclick: () => stepVisit(1) }));
 }
 function rowPoint(row) {
   const n = row.closest(".node"), [x, y] = nodeXY(n);
@@ -832,8 +865,10 @@ function centerOn(si) { if (doc.scenes[si]) centerNode(nodeEl(si)); }
 function select(si, item, center) {
   const moved = si >= 0 && doc.scenes[si] && chapterOf(si) !== curChapter;
   if (moved) curChapter = chapterOf(si);
+  noteVisit(sel >= 0 && doc.scenes[sel] ? doc.scenes[sel].label : null, si >= 0 && doc.scenes[si] ? doc.scenes[si].label : null);
   sel = si; selItem = item == null ? -1 : item; selChapter = null;
   renderGraph(); renderInspector(); if (tab === "scenes") renderLeft();
+  rememberView();
   if (moved) fit();
   if ((center || moved) && si >= 0) centerOn(si);
   if (selItem >= 0) { const b = $(`#insp .blk[data-i="${selItem}"]`); if (b) b.scrollIntoView({ block: "center" }); }
@@ -842,13 +877,14 @@ function selectChapter(name) {
   if (curChapter) curChapter = "";
   sel = -1; selItem = -1; selChapter = name;
   renderGraph(); renderInspector(); if (tab === "scenes") renderLeft();
+  rememberView();
 }
 /** Show the inside of a chapter ("" for the main graph). */
 function enterChapter(name) {
   const from = curChapter;
   curChapter = name; sel = -1; selItem = -1; selChapter = name ? null : (from || null);
   renderGraph(); renderInspector(); if (tab === "scenes") renderLeft();
-  fit();
+  fit(); rememberView();
 }
 function newChapter(members) {
   let name;
@@ -1182,7 +1218,8 @@ function blockBody(s, it, i) {
       const ch = charById(it.who);
       return [el("div", { class: "brow" },
         el("select", { style: ch ? `color:${safeColor(ch.color, "inherit")}` : "", onchange: ev => set(() => it.who = ev.target.value) }, opts(speakerOpts(), it.who))),
-        bindText(el("textarea", { rows: 1, placeholder: "What is said…", style: "margin-top:4px" }), it, "text")];
+        bindText(el("textarea", { rows: 1, placeholder: "What is said… (Ctrl+Enter: the next line)", style: "margin-top:4px",
+          onkeydown: ev => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); nextLine(s, i); } } }), it, "text")];
     }
     case "bg": return el("div", { class: "brow" },
       el("select", { onchange: ev => set(() => it.name = ev.target.value) }, opts(meta.bgs, it.name)),
@@ -1316,21 +1353,16 @@ function renderInspector() {
       change(() => { renameEverywhere("scene", s.label, to); s.label = to; });
     } }),
     el("button", { title: "Save, then run the game from this scene", text: "▶ Play from here", onclick: () => play(s.label) }),
-    el("button", { class: "ghost", title: "Duplicate this scene", text: "⧉", onclick: () => change(() => {
-      const copy = JSON.parse(JSON.stringify(s)); copy.label = uniqueId(s.label + "_copy", doc.scenes.map(x => x.label)); copy.pos = [s.pos[0] + 30, s.pos[1] + 30];
-      doc.scenes.splice(sel + 1, 0, copy); sel = sel + 1;
-    }) }),
-    el("button", { class: "ghost danger", title: "Delete this scene", text: "✕", onclick: () => {
-      const refs = doc.scenes.filter((x, i) => i !== sel && exits(i).some(o => o.target === s.label && o.kind !== "fall")).length;
-      if (!confirm(`Delete scene '${s.label}'?` + (refs ? ` ${refs} other scene(s) lead here and will need rerouting.` : ""))) return;
-      change(() => { doc.scenes.splice(sel, 1); sel = Math.min(sel, doc.scenes.length - 1); if (sel >= 0 && chapterOf(sel) !== curChapter) sel = -1; selItem = -1; });
-    } })));
+    el("button", { id: "playWithBtn", title: "Play from this scene with properties, the clock, events and who has what as you choose", text: "with\u2026", onclick: () => openPlayWith(s.label) }),
+    el("button", { class: "ghost", title: "Duplicate this scene (Ctrl+D)", text: "⧉", onclick: duplicateScene }),
+    el("button", { class: "ghost danger", title: "Delete this scene (Delete)", text: "✕", onclick: deleteScene })));
   const NEW_CHAPTER = "\u0000new";
   host.append(el("div", { class: "brow chapterpick", style: "margin-bottom:8px" }, el("label", { text: "Chapter" }),
     el("select", { title: "Which chapter this scene belongs to", onchange: ev => {
       if (ev.target.value === NEW_CHAPTER) { const i = sel; const name = newChapter([i]); select(i, -1, true); toast(`'${s.label}' is now in ${name}. Rename the chapter from the main graph.`); }
       else moveToChapter(sel, ev.target.value);
     } }, opts([{ value: "", label: "None (main graph)" }, ...doc.chapters.map(c => ({ value: c.name, label: c.name }))], s.chapter || "", [{ value: NEW_CHAPTER, label: "+ New chapter\u2026" }]))));
+  host.append(comesFrom(s));
   mine.filter(p => p.item == null).forEach(p => host.append(el("div", { class: "pmsg " + p.level, text: p.msg })));
   s.items.forEach((it, i) => {
     const probs = mine.filter(p => p.item === i);
@@ -1340,8 +1372,8 @@ function renderInspector() {
         el("span", { class: "kind", text: KIND_NAMES[it.t] }),
         el("button", { class: "ghost", title: "Move up", text: "↑", disabled: i === 0, onclick: () => moveItem(sel, i, sel, i - 1) }),
         el("button", { class: "ghost", title: "Move down", text: "↓", disabled: i === s.items.length - 1, onclick: () => moveItem(sel, i, sel, i + 2) }),
-        el("button", { class: "ghost", title: "Duplicate", text: "⧉", onclick: () => change(() => { s.items.splice(i + 1, 0, JSON.parse(JSON.stringify(it))); selItem = i + 1; }) }),
-        el("button", { class: "ghost danger", title: "Delete", text: "✕", onclick: () => change(() => { s.items.splice(i, 1); selItem = -1; }) })),
+        el("button", { class: "ghost", title: "Duplicate (Ctrl+D)", text: "⧉", onclick: () => change(() => { s.items.splice(i + 1, 0, JSON.parse(JSON.stringify(it))); selItem = i + 1; }) }),
+        el("button", { class: "ghost danger", title: "Delete (Delete)", text: "✕", onclick: () => change(() => { s.items.splice(i, 1); selItem = -1; }) })),
       blockBody(s, it, i),
       probs.map(p => el("div", { class: "pmsg " + p.level, text: p.msg })));
     blk.addEventListener("mousedown", () => { if (selItem !== i) { selItem = i; host.querySelectorAll(".blk.on").forEach(b => b.classList.remove("on")); blk.classList.add("on"); } });
@@ -1354,13 +1386,7 @@ function renderInspector() {
     if (needs === "portrait" && !doc.characters.some(c => c.sprite)) { toast("Give a character a portrait first (Cast tab).", true); return; }
     const made = make();
     if (!made) return;
-    change(() => {
-    // after the selected block; otherwise at the end, but ahead of whatever closes the scene
-    const it = made, closing = x => x && ["choice", "goto", "end"].includes(x.t);
-    let at = selItem >= 0 ? selItem + 1 : s.items.length;
-    if (selItem < 0 && closing(s.items[at - 1]) && !closing(it)) at--;
-    s.items.splice(at, 0, it); selItem = at;
-    });
+    change(() => { const at = insertionPoint(s, made); s.items.splice(at, 0, made); selItem = at; });
   } });
   const firstVar = (doc.vars[0] || { id: "" }).id, firstShown = (doc.characters.find(c => c.sprite) || { id: "" }).id;
   host.append(el("div", { class: "addbar" },
@@ -1669,6 +1695,8 @@ function renderAll(opts) {
 
 // ----------------------------------------------------------------- boot
 async function boot() {
+  // the bare address reopens the story last worked on
+  if (!/story=/.test(location.hash)) storyId = recall("lastStory") || storyId;
   wire();
   setupStage();
   await loadStory(storyId);
@@ -1683,6 +1711,7 @@ async function loadStory(id) {
     data = await api("GET", "/api/story?story=" + encodeURIComponent(id));
   } catch (e) { toast("Could not load the story: " + e.message, true); return false; }
   clearTimeout(scheduleDraft.timer); draftMine = false; keepNext = false;
+  saveViewNow(); viewReady = false; navBack = []; navFwd = [];
   stories = list; storyId = id; revision = data.revision; locked = !!data.locked;
   history.replaceState(null, "", "#story=" + storyId);
   doc = data.doc; meta = data.meta; problems = data.problems; parseErrors = data.parse_errors;
@@ -1692,6 +1721,7 @@ async function loadStory(id) {
   // open on the main graph; if the story has no chapters, on its first scene
   sel = doc.scenes.length && !doc.chapters.length ? Math.max(0, sceneIndex("start")) : -1;
   renderAll(); renderProblems(); fit(); if (sel >= 0) centerOn(sel);
+  restoreView(); viewReady = true; remember("lastStory", storyId);
   document.title = (doc.title || "Untitled story") + " - Story Editor";
   if (parseErrors.length) { toast(`${parseErrors.length} line(s) of the story file could not be understood; they are kept as notes.`, true); $("#probs").classList.add("show"); }
   adoptPrefs(null);
@@ -1871,16 +1901,21 @@ async function pollJobs() {
   if (art.open || sound.open || busy) art.timer = setTimeout(pollJobs, busy ? 900 : 2500);
 }
 // ------------------------------------------------- creating with a language model
-const ai = { status: null, style: "matte", provider: "", model: { claude: "", ollama: "" }, kind: "character", brief: "", want3d: false, busy: false, made: null, error: "" };
+// Every answer is kept as a try (tries), and the one being looked at (pick) is what gets added.
+const ai = { status: null, style: "matte", provider: "", model: { claude: "", ollama: "" }, kind: "character", brief: "", want3d: false, busy: false, tries: [], pick: -1, error: "", ctrl: null, started: 0, timer: 0 };
+Object.defineProperty(ai, "made", { get() { return this.tries[this.pick] || null; } });
 async function openAi(kind) {
-  ai.kind = kind; ai.made = null; ai.error = "";
+  ai.kind = kind; ai.tries = []; ai.pick = -1; ai.error = "";
   $("#aiDlg").classList.add("show"); renderAi();
   try { ai.status = await api("GET", "/api/ai"); } catch (e) { ai.status = { claude: { ready: false }, ollama: { ok: false, error: e.message } }; }
   if (!ai.provider) ai.provider = ai.status.claude.ready || !(ai.status.ollama.ok && ai.status.ollama.models.length) ? "claude" : "ollama";
   if (!ai.model.ollama && ai.status.ollama.ok) ai.model.ollama = ai.status.ollama.models[0] || "";
   renderAi();
 }
-function closeAi() { if (!ai.busy) $("#aiDlg").classList.remove("show"); }
+/** Close the dialog; a request still on its way is stopped. */
+function closeAi() { stopAi(); $("#aiDlg").classList.remove("show"); }
+function stopAi() { if (ai.ctrl) ai.ctrl.abort(); }
+const aiElapsed = () => `Working\u2026 ${Math.round((Date.now() - ai.started) / 1000)} s. This can take a minute or two.`;
 function renderAi() {
   const host = $("#aiBody"); host.textContent = "";
   const st = ai.status, place = ai.kind === "place";
@@ -1903,20 +1938,31 @@ function renderAi() {
     el("textarea", { id: "aiBrief", placeholder: place ? "e.g. the servants' stair at night, one candle, the green baize door half open" : "e.g. a sharp-eyed housekeeper in her fifties who keeps every key and every secret", oninput: ev => ai.brief = ev.target.value }, ai.brief),
     place && el("label", { style: "display:flex;gap:6px;align-items:center;margin-top:6px" }, el("input", { id: "aiWant3d", type: "checkbox", checked: ai.want3d, onchange: ev => ai.want3d = ev.target.checked }), "Also build it as a 3D room to walk through"),
     el("div", { class: "brow", style: "margin-top:10px" },
-      el("button", { id: "aiGo", class: "primary", disabled: ai.busy, text: ai.busy ? "Working\u2026" : ai.made ? "Try again" : "Create", onclick: runAi }),
-      el("span", { style: "flex:1;color:var(--dim);font-size:12px", text: ai.busy ? "This can take a minute or two." : "" }),
-      el("button", { class: "ghost", disabled: ai.busy, text: "Close", onclick: closeAi })),
+      ai.busy ? el("button", { id: "aiStop", class: "danger", text: "Stop", title: "Stop asking; nothing is added", onclick: stopAi })
+              : el("button", { id: "aiGo", class: "primary", text: ai.tries.length ? "Try again" : "Create", onclick: runAi }),
+      el("span", { id: "aiElapsed", style: "flex:1;color:var(--dim);font-size:12px", text: ai.busy ? aiElapsed() : ai.tries.length > 1 ? "Earlier tries are kept below: pick one to look at it again." : "" }),
+      el("button", { class: "ghost", text: "Close", onclick: closeAi })),
     ai.error && el("div", { class: "pmsg error", id: "aiError", style: "margin-top:8px", text: ai.error }),
+    ai.tries.length > 1 && el("div", { class: "tries", id: "aiTries" }, ai.tries.map((t, k) => el("button", { class: k === ai.pick ? "on" : "", "data-try": k, title: "Look at this try again", onclick: () => { ai.pick = k; renderAi(); } },
+      place ? el("img", { src: t.preview }) : t.character.sprite && el("img", { src: spriteUrl(t.character, "neutral"), style: "object-fit:contain" }),
+      el("span", { text: `${k + 1}. ` + (place ? (t.painting.title || t.name) : (t.character.name || "?")) })))),
     ai.made && (place ? madePlace() : madeCharacter()));
 }
 async function runAi() {
   if (!ai.brief.trim()) { toast("Say what to make first.", true); return; }
-  ai.busy = true; ai.error = ""; renderAi();
+  const ctrl = ai.ctrl = new AbortController();
+  ai.busy = true; ai.error = ""; ai.started = Date.now();
+  clearInterval(ai.timer); ai.timer = setInterval(() => { const t = $("#aiElapsed"); if (t && ai.busy) t.textContent = aiElapsed(); }, 1000);
+  renderAi();
+  let made = null, error = "";
   try {
     const body = { story: storyId, provider: ai.provider, model: ai.provider === "ollama" ? ai.model.ollama : ai.model.claude, brief: ai.brief, want3d: ai.want3d, style: ai.style };
-    ai.made = await api("POST", "/api/ai/" + ai.kind, body);
-  } catch (e) { ai.error = e.message; }
-  ai.busy = false; renderAi();
+    made = await api("POST", "/api/ai/" + ai.kind, body, ctrl.signal);
+  } catch (e) { error = ctrl.signal.aborted ? "Stopped. Nothing was made; change the description if you like and try again." : e.message; }
+  if (ai.ctrl !== ctrl) return;   // a newer request has taken over
+  ai.ctrl = null; ai.busy = false; clearInterval(ai.timer);
+  if (made) { ai.tries.push(made); ai.pick = ai.tries.length - 1; }
+  ai.error = error; renderAi();
 }
 function madeCharacter() {
   const ch = ai.made.character;
@@ -1935,7 +1981,7 @@ async function addMadeCharacter() {
   ch.id = uniqueId(ch.id, ["n", ...doc.characters.map(c => c.id)]);
   tab = "cast";
   change(() => { doc.characters.push(ch); openChar = ch.id; });
-  $("#aiDlg").classList.remove("show"); ai.made = null; ai.brief = "";
+  $("#aiDlg").classList.remove("show"); ai.tries = []; ai.pick = -1; ai.brief = "";
   toast(`${ch.name} joined the cast.`);
   if (prompt) {
     // keep the description as this character's ComfyUI prompt (with the story's other choices as they are)
@@ -1959,7 +2005,7 @@ async function addMadePlace() {
   try {
     const r = await api("POST", "/api/ai/place/save", { story: storyId, name: m.name, painting: m.painting, room: m.room });
     meta.bgs = r.bgs; meta.painted = r.painted;
-    $("#aiDlg").classList.remove("show"); ai.made = null; ai.brief = "";
+    $("#aiDlg").classList.remove("show"); ai.tries = []; ai.pick = -1; ai.brief = "";
     toast(`'${r.name}' is now one of the story's places${r.room ? ", with a 3D room" : ""}: use it in any Background block.`);
     renderAll();
   } catch (e) { ai.error = e.message; renderAi(); }
@@ -2581,12 +2627,12 @@ function renderAdmin() {
 }
 
 // ------------------------------------------------------- find and replace
-const finder = { q: "", to: "", cased: false };
-/** Every piece of story text: where it is, and how to change it. */
+const finder = { q: "", to: "", cased: false, word: false, regex: false, scope: "story", idx: -1, bad: "" };
+/** Every piece of story text: where it is, and how to change it. (`n` keeps story order between searches.) */
 function textFields() {
   const out = [];
   doc.scenes.forEach((sc, si) => sc.items.forEach((it, ii) => {
-    const add = (obj, key, what) => out.push({ si, ii, obj, key, what });
+    const add = (obj, key, what) => out.push({ si, ii, obj, key, what, n: out.length });
     if (it.t === "say") add(it, "text", it.who === "n" ? "Narrator" : (charById(it.who) || { name: it.who }).name || it.who);
     else if (it.t === "choice") it.options.forEach(o => add(o, "text", "Choice"));
     else if (it.t === "card") { add(it, "title", "Card"); add(it, "sub", "Card"); }
@@ -2595,39 +2641,124 @@ function textFields() {
   }));
   return out;
 }
-function findPattern() { return finder.q ? new RegExp(finder.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), finder.cased ? "g" : "gi") : null; }
-function findHits() { const re = findPattern(); return re ? textFields().filter(f => { re.lastIndex = 0; return re.test(f.obj[f.key] || ""); }) : []; }
+/** What is searched for, as a pattern; null (with the reason in finder.bad) when there is nothing usable. */
+function findPattern() {
+  finder.bad = "";
+  if (!finder.q) return null;
+  let source = finder.regex ? finder.q : finder.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (finder.word) source = "\\b(?:" + source + ")\\b";
+  let re;
+  try { re = new RegExp(source, finder.cased ? "g" : "gi"); } catch (e) { finder.bad = "Not a pattern: " + e.message.replace(/^Invalid regular expression: /, ""); return null; }
+  // a pattern that can match nothing at all would "match" between every two letters
+  if (re.test("")) { finder.bad = "This pattern can match empty text: make it ask for at least one character."; return null; }
+  re.lastIndex = 0;
+  return re;
+}
+/** Is this scene within where Find looks: the whole story, the chapter being worked in, or the selected scene? */
+function inScope(si) {
+  if (finder.scope === "scene") return si === sel;
+  if (finder.scope === "chapter") return chapterOf(si) === (sel >= 0 ? chapterOf(sel) : curChapter);
+  return true;
+}
+function findHits() { const re = findPattern(); return re ? textFields().filter(f => { if (!inScope(f.si)) return false; re.lastIndex = 0; return re.test(f.obj[f.key] || ""); }) : []; }
+/** Every single match in story order (what Next and Previous step through); `k` counts within its field. */
+function findMatches() {
+  const re = findPattern(), out = [];
+  if (re) for (const f of findHits()) { const text = f.obj[f.key]; re.lastIndex = 0; let k = 0; for (let m; (m = re.exec(text));) out.push({ f, at: m.index, len: m[0].length, k: k++ }); }
+  return out;
+}
+/** What one match becomes: the replacement as typed; for a regular expression, with $& and $1… filled in. */
+function replacement(m, groups) { return finder.regex ? finder.to.replace(/\$(&|\d)/g, (_, g) => g === "&" ? m : (groups[+g - 1] ?? "")) : finder.to; }
+/** Replace the matches in a text: all of them, or only the `onlyK`th. */
+function replaceIn(text, onlyK) {
+  let k = 0;
+  return text.replace(findPattern(), (m, ...rest) => {
+    const groups = rest.slice(0, rest.findIndex(x => typeof x === "number"));
+    return onlyK == null || k++ === onlyK ? replacement(m, groups) : m;
+  });
+}
 function openFind() { $("#find").classList.add("show"); renderFind(); const i = $("#findQ"); i.focus(); i.select(); }
 function closeFind() { $("#find").classList.remove("show"); }
+/** Step to the next (1) or previous (-1) match: select its block and make it flash. */
+function stepFind(d) {
+  const all = findMatches(); if (!all.length) return;
+  finder.idx = finder.idx < 0 || finder.idx >= all.length ? (d > 0 ? 0 : all.length - 1) : (finder.idx + d + all.length) % all.length;
+  showMatch(all);
+}
+function showMatch(all) {
+  const m = all[finder.idx];
+  if (m) {
+    closeArt(); closeSound(); closeAdmin();
+    select(m.f.si, m.f.ii, true);
+    const b = $(`#insp .blk[data-i="${m.f.ii}"]`);
+    if (b) { b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash"); }
+  }
+  renderFindHits();
+}
+/** Replace only the match being shown, then show the one after it. */
+function replaceOne() {
+  if (locked) return;
+  const all = findMatches(); if (!all.length) return;
+  // the first press shows what would change, rather than changing something unseen
+  if (finder.idx < 0 || finder.idx >= all.length) { finder.idx = 0; showMatch(all); return; }
+  const m = all[finder.idx], before = m.f.obj[m.f.key];
+  change(() => { m.f.obj[m.f.key] = replaceIn(before, m.k); });
+  const grown = m.f.obj[m.f.key].length - before.length, rest = findMatches();
+  if (!rest.length) { finder.idx = -1; renderFindHits(); toast("That was the last match."); return; }
+  // carry on after the new text, so a replacement that itself matches is not found again
+  const next = rest.findIndex(r => r.f.n > m.f.n || (r.f.n === m.f.n && r.at >= m.at + m.len + grown));
+  finder.idx = next < 0 ? 0 : next;
+  showMatch(rest);
+}
 function renderFindHits() {
-  const hits = findHits(), re = findPattern(), host = $("#find .hits"), count = $("#findCount");
+  const host = $("#find .hits"), count = $("#findCount");
   if (!host) return;
+  const hits = findHits(), re = findPattern(), all = findMatches();
   host.textContent = "";
-  const n = hits.reduce((n, f) => n + (f.obj[f.key].match(re) || []).length, 0);
-  count.textContent = !finder.q ? "" : hits.length ? `${n} match${n === 1 ? "" : "es"} in ${hits.length} place${hits.length === 1 ? "" : "s"}` + (hits.length > 200 ? " (first 200 shown)" : "") : "No matches";
+  if (finder.idx >= all.length) finder.idx = -1;
+  const cur = all[finder.idx];
+  count.textContent = !finder.q ? "" : all.length ? `${all.length} match${all.length === 1 ? "" : "es"} in ${hits.length} place${hits.length === 1 ? "" : "s"}` + (hits.length > 200 ? " (first 200 shown)" : "") : finder.bad ? "" : "No matches";
+  $("#findPos").textContent = cur ? `${finder.idx + 1} of ${all.length}` : "";
+  $("#findBad").textContent = finder.bad;
   $("#replaceAll").disabled = !hits.length || locked;
+  $("#replaceOne").disabled = !hits.length || locked;
+  $("#findPrev").disabled = $("#findNext").disabled = !all.length;
   appendAll(host, hits.slice(0, 200).map(f => {
-    const text = f.obj[f.key], row = el("div", { class: "hit", onclick: () => { closeArt(); closeSound(); closeAdmin(); select(f.si, f.ii, true); } }, el("b", { text: `${doc.scenes[f.si].label} · ${f.what}: ` }));
+    const text = f.obj[f.key], row = el("div", { class: "hit" + (cur && cur.f.n === f.n ? " cur" : ""), onclick: () => { const k = all.findIndex(m => m.f.n === f.n); if (k >= 0) { finder.idx = k; showMatch(all); } } }, el("b", { text: `${doc.scenes[f.si].label} · ${f.what}: ` }));
     let last = 0; re.lastIndex = 0;
-    for (let m; (m = re.exec(text)) && m[0].length;) { row.append(text.slice(last, m.index), el("mark", { text: m[0] })); last = m.index + m[0].length; }
+    for (let m; (m = re.exec(text));) { row.append(text.slice(last, m.index), el("mark", { text: m[0] })); last = m.index + m[0].length; }
     row.append(text.slice(last));
     return row;
   }));
+  const on = $("#find .hit.cur"); if (on) on.scrollIntoView({ block: "nearest" });
 }
 function renderFind() {
   const host = $("#find"); host.textContent = "";
+  const again = () => { finder.idx = -1; renderFindHits(); };
   appendAll(host,
-    el("div", { class: "brow" }, el("input", { id: "findQ", type: "text", placeholder: "Find in dialogue, choices, cards, notes…", style: "flex:1", value: finder.q, oninput: ev => { finder.q = ev.target.value; renderFindHits(); } }),
+    el("div", { class: "brow" }, el("input", { id: "findQ", type: "text", placeholder: "Find in dialogue, choices, cards, notes…", style: "flex:1", value: finder.q,
+        oninput: ev => { finder.q = ev.target.value; again(); },
+        onkeydown: ev => { if (ev.key === "Enter") { ev.preventDefault(); stepFind(ev.shiftKey ? -1 : 1); } } }),
+      el("button", { id: "findPrev", class: "ghost", text: "‹", title: "Previous match (Shift+Enter)", onclick: () => stepFind(-1) }),
+      el("button", { id: "findNext", class: "ghost", text: "›", title: "Next match (Enter)", onclick: () => stepFind(1) }),
       el("button", { class: "ghost", text: "✕", title: "Close (Esc)", onclick: closeFind })),
     el("div", { class: "brow" }, el("input", { id: "findTo", type: "text", placeholder: "Replace with…", style: "flex:1", value: finder.to, oninput: ev => finder.to = ev.target.value }),
+      el("button", { id: "replaceOne", text: "Replace", title: "Replace only the match shown, then go to the next", onclick: replaceOne }),
       el("button", { id: "replaceAll", text: "Replace all", onclick: () => {
-        const hits = findHits(), re = findPattern(); if (!hits.length) return;
-        const n = hits.reduce((n, f) => n + (f.obj[f.key].match(re) || []).length, 0);
+        const hits = findHits(); if (!hits.length) return;
+        const n = findMatches().length;
         // found again inside the change, as the objects are the ones in the document now
-        change(() => findHits().forEach(f => { f.obj[f.key] = f.obj[f.key].replace(findPattern(), () => finder.to); }));
+        change(() => findHits().forEach(f => { f.obj[f.key] = replaceIn(f.obj[f.key]); }));
+        finder.idx = -1;
         toast(`Replaced ${n} match${n === 1 ? "" : "es"}. Undo brings them back.`); renderFindHits();
       } })),
-    el("div", { class: "brow" }, el("label", {}, el("input", { type: "checkbox", checked: finder.cased, onchange: ev => { finder.cased = ev.target.checked; renderFindHits(); } }), " Match case"), el("span", { style: "flex:1" }), el("span", { id: "findCount", style: "color:var(--dim);font-size:12px" })),
+    el("div", { class: "brow" },
+      el("label", {}, el("input", { id: "findCased", type: "checkbox", checked: finder.cased, onchange: ev => { finder.cased = ev.target.checked; again(); } }), " Match case"),
+      el("label", {}, el("input", { id: "findWord", type: "checkbox", checked: finder.word, onchange: ev => { finder.word = ev.target.checked; again(); } }), " Whole word"),
+      el("label", { title: "A regular expression; the replacement may use $1, $2… and $&" }, el("input", { id: "findRegex", type: "checkbox", checked: finder.regex, onchange: ev => { finder.regex = ev.target.checked; again(); } }), " Regex"),
+      el("select", { id: "findScope", style: "flex:none", title: "Where to look", onchange: ev => { finder.scope = ev.target.value; again(); } },
+        opts([{ value: "story", label: "Whole story" }, { value: "chapter", label: "This chapter" }, { value: "scene", label: "This scene" }], finder.scope))),
+    el("div", { class: "brow" }, el("span", { id: "findBad", class: "bad", style: "flex:1" }), el("span", { id: "findPos", style: "color:var(--gold);font-size:12px" }), el("span", { id: "findCount", style: "color:var(--dim);font-size:12px" })),
     el("div", { class: "hits" }));
   renderFindHits();
 }
@@ -2797,8 +2928,302 @@ function renderJobs() {
   if (sound.open && sound.data && !soundTyping()) renderSound();
 }
 
+// ------------------------------------------------- remembering the place
+// Where the writer was is a convenience kept in this browser: losing it costs nothing.
+const REMEMBER = "story-editor:";
+function remember(key, val) { try { localStorage.setItem(REMEMBER + key, JSON.stringify(val)); } catch (e) { /* storage off or full */ } }
+function recall(key) { try { return JSON.parse(localStorage.getItem(REMEMBER + key) || "null"); } catch (e) { return null; } }
+let viewReady = false; // false while a story opens, so its default view is not taken for where the writer was
+function rememberView() { if (!viewReady) return; clearTimeout(rememberView.timer); rememberView.timer = setTimeout(saveViewNow, 400); }
+function saveViewNow() {
+  clearTimeout(rememberView.timer);
+  if (!viewReady || !doc) return;
+  remember("view:" + storyId, { scene: sel >= 0 && doc.scenes[sel] ? doc.scenes[sel].label : null, chapter: curChapter, selChapter, view, tab });
+}
+/** Once a story has opened: go back to where the writer left it, as far as that still exists. */
+function restoreView() {
+  const v = recall("view:" + storyId);
+  if (!v) return;
+  if (["cast", "props", "scenes"].includes(v.tab)) tab = v.tab;
+  curChapter = v.chapter && chapterDef(v.chapter) ? v.chapter : "";
+  const si = v.scene ? sceneIndex(v.scene) : -1;
+  sel = si >= 0 && chapterOf(si) === curChapter ? si : -1; selItem = -1;
+  selChapter = sel < 0 && !curChapter && v.selChapter && chapterDef(v.selChapter) ? v.selChapter : null;
+  renderAll();
+  if (v.view && [v.view.x, v.view.y, v.view.k].every(Number.isFinite)) { view = { x: v.view.x, y: v.view.y, k: Math.max(0.12, Math.min(2, v.view.k)) }; applyView(); }
+  else fit();
+}
+
+// ------------------------------------------------- getting about the story
+// Back and forward through the scenes visited, by name (indices shift as scenes come and go).
+let navBack = [], navFwd = [], navLock = false;
+function noteVisit(from, to) {
+  if (navLock || !from || from === to) return;
+  navBack.push(from); if (navBack.length > 100) navBack.shift();
+  navFwd = [];
+}
+function stepVisit(dir) {
+  const [from, to] = dir < 0 ? [navBack, navFwd] : [navFwd, navBack];
+  while (from.length) {
+    const si = sceneIndex(from.pop());
+    if (si < 0) continue;   // removed since
+    if (sel >= 0 && doc.scenes[sel]) to.push(doc.scenes[sel].label);
+    navLock = true;
+    try { closeArt(); closeSound(); closeAdmin(); select(si, -1, true); } finally { navLock = false; }
+    return;
+  }
+  renderCrumbs();
+}
+// The jump palette: any scene (or chapter) by part of its name, its chapter or its first line.
+const jump = { q: "", idx: 0, list: [] };
+/** How well a query fits a text: higher is better, null for not at all. Letters must come in order; together, early and at the start of words count for more. */
+function fuzzyScore(q, text) {
+  q = q.toLowerCase(); text = text.toLowerCase();
+  if (!q) return 0;
+  const wordStart = i => i === 0 || /[\W_]/.test(text[i - 1]);
+  const at = text.indexOf(q);
+  if (at >= 0) return 1000 - Math.min(at, 500) + (wordStart(at) ? 200 : 0);
+  let score = 0, from = 0, run = 0;
+  for (const ch of q) {
+    const i = text.indexOf(ch, from);
+    if (i < 0) return null;
+    run = i === from ? run + 1 : 0;
+    score += 10 + run * 5 - Math.min(9, i - from) + (wordStart(i) ? 8 : 0);
+    from = i + 1;
+  }
+  return score;
+}
+function jumpEntries() {
+  const out = doc.chapters.map(c => ({ kind: "chapter", label: c.name, chapter: c.name, snip: c.note || "", hay: c.name + " " + (c.note || "") }));
+  doc.scenes.forEach((sc, si) => {
+    const first = sc.items.find(it => it.t === "say"), text = first ? first.text : "";
+    out.push({ kind: "scene", si, label: sc.label, chapter: sc.chapter || "", snip: text, hay: [sc.label, sc.chapter || "", text].join(" ") });
+  });
+  return out;
+}
+function openJump() {
+  if (world.open) return;
+  jump.q = ""; jump.idx = 0;
+  $("#jump").classList.add("show"); renderJump(); $("#jumpQ").focus();
+}
+function closeJump() { $("#jump").classList.remove("show"); }
+function renderJump() {
+  const host = $("#jump"); host.textContent = "";
+  appendAll(host,
+    el("input", { id: "jumpQ", type: "text", placeholder: "Go to a scene: part of its name, its chapter or its first line…", value: jump.q,
+      oninput: ev => { jump.q = ev.target.value; jump.idx = 0; renderJumpList(); }, onkeydown: jumpKey }),
+    el("div", { class: "list" }));
+  renderJumpList();
+}
+function renderJumpList() {
+  // a match in the name counts for more than one in the chapter or the first line
+  jump.list = jumpEntries().map(e => {
+    const byName = fuzzyScore(jump.q, e.label), byAny = fuzzyScore(jump.q, e.hay);
+    return { ...e, score: byName != null ? byName + 2000 : byAny };
+  }).filter(e => e.score != null).sort((a, b) => b.score - a.score).slice(0, 60);
+  jump.idx = Math.max(0, Math.min(jump.idx, jump.list.length - 1));
+  const host = $("#jump .list"); host.textContent = "";
+  if (!jump.list.length) { host.append(el("div", { class: "empty", style: "padding:10px", text: "No scene matches." })); return; }
+  jump.list.forEach((e, k) => host.append(el("div", { class: "row" + (k === jump.idx ? " on" : ""), "data-k": k, onmousedown: ev => ev.preventDefault(), onclick: () => { jump.idx = k; jumpGo(); } },
+    el("b", { text: e.label }),
+    e.kind === "chapter" ? el("span", { class: "tag", text: "chapter" }) : e.chapter && el("span", { class: "tag", style: "background:#313a78", text: e.chapter.split(":")[0] }),
+    el("span", { class: "snip", text: e.snip }))));
+  const on = $("#jump .row.on"); if (on) on.scrollIntoView({ block: "nearest" });
+}
+function jumpKey(ev) {
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    ev.preventDefault();
+    const n = Math.max(1, jump.list.length);
+    jump.idx = (jump.idx + (ev.key === "ArrowDown" ? 1 : -1) + n) % n; renderJumpList();
+  } else if (ev.key === "Enter") { ev.preventDefault(); jumpGo(); }
+}
+function jumpGo() {
+  const e = jump.list[jump.idx]; if (!e) return;
+  closeJump(); closeArt(); closeSound(); closeAdmin();
+  if (e.kind === "chapter") enterChapter(e.chapter); else select(e.si, -1, true);
+}
+/** "Comes from": every choice, condition, jump and fall-through that leads into a scene, each a way to go there. */
+let comesAll = false;
+function comesFrom(s) {
+  const incoming = doc.scenes.flatMap((x, i) => exits(i).filter(e => e.kind !== "end" && e.target === s.label).map(e => ({ si: i, ...e })));
+  const what = e => e.kind === "choice" ? `choice “${e.text}”` : e.kind === "if" ? e.text : e.kind === "goto" ? "jump" : "continues";
+  const shown = comesAll ? incoming : incoming.slice(0, 6);
+  return el("div", { class: "comes" }, el("span", { class: "flab", text: "Comes from" }),
+    s.label === "start" && el("span", { class: "chip", text: "the story starts here" }),
+    !incoming.length && s.label !== "start" && el("span", { style: "color:var(--gold)", text: "Nothing leads here." }),
+    shown.map(e => el("span", { class: "chip link", "data-from": e.si, title: "Go there", text: `${doc.scenes[e.si].label} · ${what(e)}`, onclick: () => select(e.si, e.item == null ? -1 : e.item, true) })),
+    incoming.length > 6 && el("button", { class: "ghost", style: "font-size:11px", text: comesAll ? "fewer" : `+${incoming.length - 6} more`, onclick: () => { comesAll = !comesAll; renderInspector(); } }));
+}
+
+// ------------------------------------------------- editing from the keyboard
+/** Where a new block goes: after the selected one; otherwise at the end, but ahead of whatever closes the scene. */
+function insertionPoint(s, it) {
+  const closing = x => x && ["choice", "goto", "end"].includes(x.t);
+  let at = selItem >= 0 && selItem < s.items.length ? selItem + 1 : s.items.length;
+  if (selItem < 0 && closing(s.items[at - 1]) && !closing(it)) at--;
+  return at;
+}
+/** Ctrl+Enter in a line: a new line after it, spoken by the other side of the exchange, ready to type in. */
+function nextLine(s, i) {
+  const who = s.items[i].who, si = doc.scenes.indexOf(s);
+  const other = s.items.slice(0, i).reverse().find(x => x.t === "say" && x.who !== who);
+  change(() => { s.items.splice(i + 1, 0, { t: "say", who: other ? other.who : who, text: "" }); sel = si; selItem = i + 1; });
+  const t = $(`#insp .blk[data-i="${i + 1}"] textarea`);
+  if (t) { t.focus(); t.scrollIntoView({ block: "nearest" }); }
+}
+function duplicateScene() {
+  const s = doc.scenes[sel]; if (!s) return;
+  change(() => {
+    const copy = JSON.parse(JSON.stringify(s)); copy.label = uniqueId(s.label + "_copy", doc.scenes.map(x => x.label)); copy.pos = s.pos ? [s.pos[0] + 30, s.pos[1] + 30] : null;
+    doc.scenes.splice(sel + 1, 0, copy); sel = sel + 1; selItem = -1;
+  });
+}
+function deleteScene() {
+  const s = doc.scenes[sel]; if (!s) return;
+  const refs = doc.scenes.filter((x, i) => i !== sel && exits(i).some(o => o.target === s.label && o.kind !== "fall")).length;
+  if (!confirm(`Delete scene '${s.label}'?` + (refs ? ` ${refs} other scene(s) lead here and will need rerouting.` : ""))) return;
+  change(() => { doc.scenes.splice(sel, 1); sel = Math.min(sel, doc.scenes.length - 1); if (sel >= 0 && chapterOf(sel) !== curChapter) sel = -1; selItem = -1; });
+}
+function showBlock() { const b = $(`#insp .blk[data-i="${selItem}"]`); if (b) b.scrollIntoView({ block: "nearest" }); }
+/** Is the story graph what the writer is looking at (no other view or dialog over it)? */
+const onGraph = () => !world.open && !art.open && !sound.open && !admin.open && !["#aiDlg", "#help", "#jump"].some(id => $(id).classList.contains("show"));
+const typingNow = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+/** The keys that act on the selected block (or, with none, the scene). Says whether it took the key. */
+function blockKey(ev) {
+  const s = doc.scenes[sel], n = s.items.length, ctrl = ev.ctrlKey || ev.metaKey, has = selItem >= 0 && selItem < n;
+  if (ev.key === "Delete" && !ctrl && !ev.altKey) {
+    if (has) change(() => { s.items.splice(selItem, 1); selItem = Math.min(selItem, s.items.length - 1); });
+    else deleteScene();
+  } else if (ctrl && !ev.altKey && ev.key.toLowerCase() === "d") {
+    if (has) { const i = selItem; change(() => { s.items.splice(i + 1, 0, JSON.parse(JSON.stringify(s.items[i]))); selItem = i + 1; }); }
+    else duplicateScene();
+  } else if (ev.altKey && !ctrl && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+    if (!has) return true;
+    if (ev.key === "ArrowUp" && selItem > 0) moveItem(sel, selItem, sel, selItem - 1);
+    else if (ev.key === "ArrowDown" && selItem < n - 1) moveItem(sel, selItem, sel, selItem + 2);
+  } else if (!ctrl && !ev.altKey && !ev.shiftKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+    if (!n) return true;
+    const d = ev.key === "ArrowDown" ? 1 : -1;
+    selItem = has ? Math.max(0, Math.min(n - 1, selItem + d)) : (d > 0 ? 0 : n - 1);
+    renderInspector();
+  } else return false;
+  showBlock();
+  return true;
+}
+
+// ------------------------------------------------- copy and paste
+// Blocks and scenes go through the system clipboard as JSON, so they can be
+// pasted into another story, in another tab, or kept in a text file.
+const CLIP_MARK = "belowStairs";
+function copySelection(ev) {
+  const s = doc.scenes[sel], it = selItem >= 0 ? s.items[selItem] : null;
+  const clip = it ? { [CLIP_MARK]: 1, kind: "items", data: [it] } : { [CLIP_MARK]: 1, kind: "scene", data: s };
+  ev.clipboardData.setData("text/plain", JSON.stringify(clip, null, 1));
+  ev.preventDefault();
+  toast(it ? `Copied the ${KIND_NAMES[it.t].toLowerCase()} block: paste it after any block, in this story or another` : `Copied the scene '${s.label}': paste it to add it as a new scene, here or in another story`);
+}
+/** What pasted blocks name that this story does not have: speakers, properties, things, places and scenes. */
+function missingFrom(items) {
+  const miss = { speaker: new Set(), property: new Set(), thing: new Set(), place: new Set(), scene: new Set() };
+  const person = id => { if (id && id !== "n" && !charById(id)) miss.speaker.add(id); };
+  const scene = label => { if (label && sceneIndex(label) < 0) miss.scene.add(label); };
+  const cond = c => {
+    if (!c || typeof c.var !== "string") return;
+    const v = c.var, has = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(v);
+    if (v === "clock" || v === "day" || v.startsWith("event.")) return;
+    if (v.startsWith("@")) person(v.slice(1).split(".")[0]);
+    else if (has) { person(has[1]); if (!thingById(has[2])) miss.thing.add(has[2]); }
+    else if (!varById(v)) miss.property.add(v);
+  };
+  for (const it of items) {
+    if (["say", "show", "grant"].includes(it.t)) person(it.who);
+    if (["give", "copy"].includes(it.t)) { person(it.from); person(it.to); }
+    if (it.t === "trade") { person(it.a); person(it.b); }
+    for (const k of ["thing", "thing2"]) if (it[k] && !thingById(it[k])) miss.thing.add(it[k]);
+    if ((it.t === "add" || it.t === "set") && !varById(it.var)) miss.property.add(it.var);
+    if (it.t === "if") { cond(it); scene(it.target); }
+    if (it.t === "goto") scene(it.target);
+    if (it.t === "choice") (it.options || []).forEach(o => { cond(o.cond); scene(o.target); });
+    if (it.t === "bg" && !meta.bgs.includes(it.name)) miss.place.add(it.name);
+  }
+  return Object.entries(miss).filter(([, set]) => set.size).map(([kind, set]) => `${kind}${set.size > 1 ? "s" : ""} ${[...set].map(x => `'${x}'`).join(", ")}`);
+}
+function pasteClip(clip) {
+  let items, what;
+  if (clip.kind === "items" && Array.isArray(clip.data) && clip.data.every(it => it && KIND_NAMES[it.t])) {
+    const s = doc.scenes[sel];
+    if (!s) { toast("Select a scene to paste the block into.", true); return; }
+    items = JSON.parse(JSON.stringify(clip.data));
+    change(() => { const at = insertionPoint(s, items[0]); s.items.splice(at, 0, ...items); selItem = at + items.length - 1; });
+    what = items.length === 1 ? `Pasted the ${KIND_NAMES[items[0].t].toLowerCase()} block` : `Pasted ${items.length} blocks`;
+  } else if (clip.kind === "scene" && clip.data && Array.isArray(clip.data.items) && clip.data.items.every(it => it && KIND_NAMES[it.t])) {
+    const copy = JSON.parse(JSON.stringify(clip.data)), was = String(copy.label || "scene");
+    copy.label = uniqueId(was.replace(/[^A-Za-z0-9_]/g, "_") || "scene", doc.scenes.map(x => x.label));
+    // a scene that led to itself still does
+    for (const it of copy.items) {
+      if ((it.t === "goto" || it.t === "if") && it.target === was) it.target = copy.label;
+      if (it.t === "choice") (it.options || []).forEach(o => { if (o.target === was) o.target = copy.label; });
+    }
+    change(() => {
+      const here = sel >= 0 && chapterOf(sel) === curChapter ? doc.scenes[sel] : null;
+      copy.chapter = curChapter; copy.pos = here && here.pos ? freeSpot(here.pos[0] + 40, here.pos[1] + 40) : null;
+      // at the end of the chapter (or story), so no scene's fall-through changes under it
+      const last = doc.scenes.map((x, i) => (x.chapter || "") === curChapter ? i : -1).filter(i => i >= 0).pop();
+      const index = curChapter && last !== undefined ? last + 1 : doc.scenes.length;
+      doc.scenes.splice(index, 0, copy); sel = index; selItem = -1; selChapter = null;
+    }, { center: true });
+    items = copy.items; what = `Pasted the scene as '${copy.label}'`;
+  } else { toast("The clipboard holds nothing the editor can paste.", true); return; }
+  const missing = missingFrom(items);
+  toast(missing.length ? `${what}. This story has no ${missing.join("; no ")}: add them, or change the pasted blocks.` : what, missing.length > 0);
+}
+
+// ------------------------------------------------- play from here, with chosen values
+const playWith = { label: "", vals: null };
+const playKey = () => "play:" + storyId;
+function openPlayWith(label) {
+  const v = recall(playKey()) || {};
+  playWith.label = label;
+  playWith.vals = { set: v.set || {}, time: v.time ?? null, events: v.events || [], has: v.has || [] };
+  $("#playWith").classList.add("show"); renderPlayWith();
+}
+function closePlayWith() { $("#playWith").classList.remove("show"); }
+/** What goes to the game: only what the story still has (remembered values can outlive a property). */
+function presetOf(v) {
+  const set = {}, events = eventNames();
+  for (const [id, n] of Object.entries(v.set)) if (varById(id)) set[id] = n;
+  for (const e of v.events) if (events.includes(e)) set["event." + e] = 1;
+  return { set, time: doc.clock && v.time != null ? v.time : null, has: v.has.filter(([who, thing]) => charById(who) && thingById(thing)) };
+}
+function renderPlayWith() {
+  const host = $("#playWith"), v = playWith.vals, keep = () => remember(playKey(), v), events = eventNames();
+  host.textContent = "";
+  appendAll(host,
+    el("div", { class: "brow" }, el("b", { style: "flex:1", text: `Play from '${playWith.label}' with…` }), el("button", { class: "ghost", text: "✕", title: "Close (Esc)", onclick: closePlayWith })),
+    el("div", { class: "sub", style: "color:var(--dim);margin:4px 0", text: "Leave a field empty for the story's own starting value. What you set here is remembered for this story." }),
+    doc.vars.length > 0 && [el("div", { class: "sect", text: "Properties" }),
+      el("div", { class: "grid2" }, doc.vars.map(d => [el("label", { text: d.label || d.id }),
+        el("input", { type: "number", "data-var": d.id, placeholder: String(d.initial), value: v.set[d.id] ?? "", oninput: ev => { if (ev.target.value === "") delete v.set[d.id]; else v.set[d.id] = num(ev.target.value); keep(); } })]))],
+    doc.clock && [el("div", { class: "sect", text: "Clock" }),
+      el("div", { class: "brow" }, el("label", { text: "it is" }),
+        el("input", { id: "playTime", type: "time", style: "flex:none;width:110px", value: v.time == null ? "" : hhmm(v.time), onchange: ev => { v.time = ev.target.value ? minutesOf(ev.target.value) : null; keep(); } }),
+        el("span", { class: "sub", style: "color:var(--dim)", text: `(the day starts at ${hhmm(doc.clock.start)})` }))],
+    events.length > 0 && [el("div", { class: "sect", text: "Events already on" }),
+      el("div", { class: "brow" }, events.map(n => el("label", {}, el("input", { type: "checkbox", "data-event": n, checked: v.events.includes(n), onchange: ev => { v.events = v.events.filter(x => x !== n); if (ev.target.checked) v.events.push(n); keep(); } }), " " + n)))],
+    doc.things.length > 0 && doc.characters.length > 0 && [el("div", { class: "sect", text: "Who has what" }),
+      v.has.map((row, k) => el("div", { class: "brow hasrow", style: "margin-top:4px" },
+        el("select", { onchange: ev => { row[0] = ev.target.value; keep(); } }, opts(charOpts(), row[0])),
+        el("select", { onchange: ev => { row[1] = ev.target.value; keep(); } }, opts(thingOpts(), row[1])),
+        el("input", { type: "number", value: row[2], onchange: ev => { row[2] = num(ev.target.value); keep(); } }),
+        el("button", { class: "ghost danger", text: "✕", title: "Leave this as the story has it", onclick: () => { v.has.splice(k, 1); keep(); renderPlayWith(); } }))),
+      el("button", { id: "playAddHas", style: "margin-top:4px", text: "+ Someone has something", onclick: () => { v.has.push([doc.characters[0].id, doc.things[0].id, 1]); keep(); renderPlayWith(); } })],
+    el("div", { class: "brow", style: "margin-top:12px" },
+      el("button", { id: "playGo", class: "primary", text: "▶ Play", onclick: () => play(playWith.label, presetOf(v)) }),
+      el("button", { id: "playClear", text: "Clear", title: "Back to the story's own starting values", onclick: () => { playWith.vals = { set: {}, time: null, events: [], has: [] }; remember(playKey(), playWith.vals); renderPlayWith(); } })));
+}
+
 function wire() {
-  document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; renderLeft(); });
+  document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; renderLeft(); rememberView(); });
   $("#saveBtn").onclick = save; $("#undoBtn").onclick = undo; $("#redoBtn").onclick = redo;
   $("#storySel").onchange = storyMenuChanged;
   $("#artBtn").onclick = () => art.open ? closeArt() : openArt();
@@ -2807,7 +3232,7 @@ function wire() {
   $("#worldBtn").onclick = () => world.open ? closeWorld() : openWorld();
   wireWorld();
   $("#findBtn").onclick = () => $("#find").classList.contains("show") ? closeFind() : openFind();
-  window.addEventListener("pagehide", writeDraft);
+  window.addEventListener("pagehide", () => { writeDraft(); saveViewNow(); });
   $("#sound").addEventListener("focusout", () => setTimeout(() => { if (sound.stale && sound.open && !soundTyping()) refreshSound(); }, 50));
   $("#compare").onclick = () => $("#compare").classList.remove("show");
   $("#art").addEventListener("focusout", () => setTimeout(() => { if (art.stale && art.open && !artTyping()) refreshArt(); }, 50));
@@ -2824,7 +3249,24 @@ function wire() {
     else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); if (dirty) save(); }
     else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && !typing) { ev.preventDefault(); ev.shiftKey ? redo() : undo(); }
     else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") { ev.preventDefault(); openFind(); }
-    else if (ev.key === "Escape") { closeAi(); closeFind(); $("#probs").classList.remove("show"); $("#help").classList.remove("show"); $("#compare").classList.remove("show"); }
+    else if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ["p", "k"].includes(ev.key.toLowerCase()) && !world.open) { ev.preventDefault(); openJump(); }
+    else if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight") && !typing && onGraph()) { ev.preventDefault(); stepVisit(ev.key === "ArrowLeft" ? -1 : 1); }
+    else if (ev.key === "Escape") { closeAi(); closeFind(); closeJump(); closePlayWith(); $("#probs").classList.remove("show"); $("#help").classList.remove("show"); $("#compare").classList.remove("show"); }
+    else if (!typing && onGraph() && sel >= 0 && doc.scenes[sel] && blockKey(ev)) ev.preventDefault();
+  });
+  // copy and paste of blocks and scenes, when not typing (the clipboard events need no permission)
+  document.addEventListener("copy", ev => {
+    if (typingNow() || !onGraph() || sel < 0 || !doc.scenes[sel] || !ev.clipboardData) return;
+    const picked = window.getSelection();
+    if (picked && !picked.isCollapsed && String(picked).trim()) return;   // text picked out on the page is copied as text
+    copySelection(ev);
+  });
+  document.addEventListener("paste", ev => {
+    if (typingNow() || !onGraph() || !ev.clipboardData) return;
+    let clip = null;
+    try { clip = JSON.parse(ev.clipboardData.getData("text/plain")); } catch (e) { return; }
+    if (!clip || clip[CLIP_MARK] !== 1) return;
+    ev.preventDefault(); pasteClip(clip);
   });
   window.addEventListener("beforeunload", ev => { if (dirty || world.dirty) { ev.preventDefault(); ev.returnValue = ""; } });
   window.addEventListener("resize", drawEdges);
