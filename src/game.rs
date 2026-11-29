@@ -693,6 +693,9 @@ pub struct Game {
     /// last, as a save; how long the history was then, and the command shown:
     /// what Backspace goes back to.
     rollback: VecDeque<(String, usize, usize)>,
+    /// Whether points to go back to are kept: a headless run never goes back, and a story
+    /// that loops would otherwise write its whole (growing) save at every line.
+    pub keep_rollback: bool,
     /// Going back a line is putting an earlier point in place (nothing is saved meanwhile).
     restoring: bool,
     /// Where the mouse was last, for what a screen lights under it.
@@ -1240,6 +1243,7 @@ impl Game {
             menu: None,
             backlog: VecDeque::new(),
             rollback: VecDeque::new(),
+            keep_rollback: true,
             restoring: false,
             mouse: (0, 0),
             history: None,
@@ -1390,6 +1394,22 @@ impl Game {
             if let Cmd::Bg(name) | Cmd::Explore(name) = cmd {
                 if !name.is_empty() {
                     out.insert(name.clone());
+                }
+            }
+        }
+        // the places with hotspots, and the backgrounds the game paints itself or the story
+        // painted (as the editor's Play with... offers them)
+        out.extend(self.script.spots.iter().map(|sp| sp.place.clone()));
+        out.extend(crate::art::BACKGROUNDS.iter().map(|b| b.to_string()));
+        if let Some(story) = &self.story_file {
+            if let Ok(dir) = std::fs::read_dir(crate::painting::dir(story)) {
+                for e in dir.flatten() {
+                    let path = e.path();
+                    if let (Some("json"), Some(stem)) = (path.extension().and_then(|x| x.to_str()), path.file_stem().and_then(|x| x.to_str())) {
+                        if crate::painting::usable_name(stem) {
+                            out.insert(stem.to_string());
+                        }
+                    }
                 }
             }
         }
@@ -2369,7 +2389,7 @@ impl Game {
     /// The story as it stood when the next line or choice was shown: kept so
     /// that Backspace can go back to it. `said` is how long the history was then.
     fn remember_point(&mut self, said: usize) {
-        if self.restoring {
+        if self.restoring || !self.keep_rollback {
             return;
         }
         if let Some(text) = self.save_text() {
@@ -7809,6 +7829,12 @@ end Cold | .
         g.start_at("next");
         settle(&mut g);
         assert_eq!((g.bg.as_str(), g.vm.place.as_str()), ("pantry", "pantry"));
+        // and every place the editor's Play with... offers: one with hotspots, though no scene
+        // goes there, and a background the game paints itself
+        let mut g = game("*start\nn: It is quiet.\nend Done | Done.\nspot cellar barrel | A barrel | 0.1 0.1 0.2 0.2 | look Old.\n");
+        assert!(g.set_preset(&[], None, &[], Some("cellar")).is_empty());
+        assert!(g.set_preset(&[], None, &[], Some("ballroom")).is_empty());
+        assert_eq!(g.set_preset(&[], None, &[], Some("attic")).len(), 1);
         // the console's quest, meet, travel, craft and cutscene; set takes what --set takes
         let mut g = game(include_str!("../assets/example_adventure.txt"));
         g.new_game();

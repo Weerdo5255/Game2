@@ -46,7 +46,7 @@ const FLAGS: &[(&str, bool, &str, &str)] = &[
     ("--set", true, "starting state", "ID=N: begin with a property, event, goal, quest, place visited or hotspot used at N (repeatable)"),
     ("--time", true, "starting state", "HH:MM: begin at this time of day"),
     ("--has", true, "starting state", "WHO:THING=N: begin with someone holding N of a thing (repeatable)"),
-    ("--place", true, "starting state", "NAME: begin in this place (one on the map, or one a scene goes to)"),
+    ("--place", true, "starting state", "NAME: begin in this place (on the map, one a scene goes to, one with hotspots, or a painted background)"),
     ("--autoplay", true, "headless & testing", "LIST: play with no window, taking these options (0,1,2...) at the choices, then 0"),
     ("--shots", true, "headless & testing", "DIR: with --autoplay, save screenshots into DIR"),
     ("--warnings", false, "headless & testing", "say the story's warnings as well as its errors (on stderr)"),
@@ -720,6 +720,8 @@ fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &st
         game.render(&mut canvas);
         shoot_to(&canvas, format!("{}/000_title.png", dir));
     }
+    // (a headless run never goes back a line, so it keeps no points to go back to)
+    game.keep_rollback = false;
     game.start_at(start);
     let no_ending = |game: &Game, why: &str| {
         println!("no ending reached: {} after {} lines, last scene {}", why, game.lines_begun, game.scene());
@@ -835,6 +837,19 @@ mod tests {
         let help = help_text();
         assert!(FLAGS.iter().all(|f| help.contains(f.0) && GROUPS.contains(&f.2)), "{}", help);
         assert_eq!(nearest("strat", ["start", "stop", "hall"].into_iter(), 3), ["start"]);
+    }
+
+    #[test]
+    fn a_story_that_loops_reaches_the_step_limit_quickly() {
+        // (each turn of the loop is a decision; were a whole save kept for going back at each
+        // line, a headless run of it would take minutes to give up)
+        let text = "*start\nbg pantry\nq: Round again.\nchoice\n- Again => start\n- Again => start\n";
+        let (doc, errors) = script::Doc::parse(text);
+        assert!(errors.is_empty(), "{:?}", errors);
+        let game = Game::new(script::Script::compile(&doc), None, audio::Audio::new(None, false));
+        let begun = Instant::now();
+        assert_eq!(headless(game, vec![], None, "start"), 1);
+        assert!(begun.elapsed().as_secs() < 20, "took {:?}", begun.elapsed());
     }
 
     #[test]

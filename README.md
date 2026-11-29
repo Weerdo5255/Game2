@@ -50,7 +50,7 @@ with..." launches it:
 | Flag | Starting state |
 |---|---|
 | `--set ID=N` | a property's value; for an event, `--set event.NAME=1` (or the bare event name) turns it on and `=0` off; `--set WHO.THING=N` is the same as `--has`; `--set goal.WHO.ID=1` (or -1) a goal ended; `--set quest.ID=N` a quest (1 under way, 2 completed, -1 failed, 0 not taken; what follows from its end happens), `quest.ID.OBJ=1` an objective met, `visited.PLACE=N`, `crafted.RECIPE=N`, `seen.CUTSCENE=N`, `spot.PLACE.ID=1` a hotspot already taken from |
-| `--place NAME` | the place the run is in from the start (one on the story's map, or one a scene goes to), until a scene goes elsewhere |
+| `--place NAME` | the place the run is in from the start (one on the story's map, one a scene goes to, one with hotspots, or a background the game or the story paints), until a scene goes elsewhere |
 | `--time HH:MM` | the time of day on the first day (for a story that keeps a clock) |
 | `--has WHO:THING=N` | how much of an attribute, item or piece of information a character has |
 
