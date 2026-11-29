@@ -313,6 +313,41 @@ to rebuild.
 - If the story file changes on disk while you have it open (another tab, an
   edit by hand), saving asks before replacing it.
 
+### Quests, recipes and cutscenes in the editor
+
+- **The player character** is chosen under **Scenes > This story** ("plays
+  as"). What that character has is the inventory.
+- **The Quests tab** lists the player's quests and the recipes, each as a
+  card that opens on a click. A quest has its title, id, description, whether
+  it is hidden until taken up, when it is taken up (or only by a scene), its
+  objectives in order (the journal's text, an id, the condition that meets
+  it, "optional" and "after the one before"; arrows reorder them), any extra
+  conditions for success, when it fails and by what time, and what follows
+  success or failure. A recipe has its label, id, what it uses up, what it
+  needs to hand, what it makes, where and how long it takes, when it is
+  known, and what else making it does. The ids rename everywhere they are
+  used: blocks, conditions and make actions. A quest or recipe that is still
+  used cannot be removed.
+- **Conditions** anywhere can ask how a quest stands ("has succeeded", "is
+  under way"...), whether an objective is met, how many times something was
+  made, and how often a cutscene has played. A goal's step, a goal's or a
+  quest's outcome and a cheat code can **Make** something from a recipe.
+- **Blocks**: under the scene's usual buttons, *Adventure* adds a **Quest**
+  block (take up, complete, fail, or meet one objective of a quest),
+  **Travel** (the map), **Explore** (a place: where the story is, or one
+  named) and **Return** (ends a cutscene); *Staging* adds **Camera** (click
+  the little picture to aim it; zoom and seconds beside it), **Shake**,
+  **Letterbox**, **Wait**, **Fade** and **Walk**. The graph shows where a
+  travel or an explore can lead, as dotted green and orange lines; those are
+  changed where the map's places and the hotspots are set, not by dragging.
+- **Cutscenes**: the top of a scene's panel turns it into a cutscene, with
+  its condition, once or every time, and a priority. The graph marks it
+  (🎬 CUTSCENE) and shows that it goes back to where the story was instead
+  of running on into the next scene.
+- Problems with a quest or recipe show on its card (and clicking one in the
+  problem list opens it); Find looks in quest titles, descriptions,
+  objectives, recipe labels and the notes they give the player.
+
 ### Getting about, and editing from the keyboard
 
 - **Jump to a scene** with Ctrl+P (or Ctrl+K): type a few letters of its
@@ -1544,6 +1579,14 @@ cargo build && node tools/editor_schedule_e2e.js
 ```bash
 cargo build && node tools/editor_holdings_e2e.js
 ```
+
+```bash
+cargo build && node tools/editor_adventure_e2e.js
+```
+
+The last covers the player character, quests, recipes, the adventure and
+staging blocks and cutscene settings: made, undone, saved as text, read
+back, played, checked, found and renamed.
 
 ```bash
 cargo build && node tools/editor_ai_e2e.js

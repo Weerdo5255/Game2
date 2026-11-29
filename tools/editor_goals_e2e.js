@@ -148,7 +148,7 @@ end Done
   await cheat(0).locator('[data-f="code"]').fill('ROSEBUD'); await commit(cheat(0).locator('[data-f="code"]'));
   await cheat(0).locator('[data-f="label"]').fill('Every key in the house'); await commit(cheat(0).locator('[data-f="label"]'));
   const effect = (k, s) => cheat(k).locator(`[data-act="effect:${s}"]`);
-  assert((await effect(0, 0).locator('[data-f="do"] option').allTextContents()).join('|') === 'Grant|Change property|Set property|Event|Tell the player|Clock on', 'a cheat code can grant, add, set, start an event, tell, or move the clock');
+  assert((await effect(0, 0).locator('[data-f="do"] option').allTextContents()).join('|') === 'Grant|Change property|Set property|Event|Tell the player|Clock on|Make', 'a cheat code can grant, add, set, start an event, tell, move the clock or make something');
   await cheat(0).locator('[data-add="effect"]').click();
   await effect(0, 1).locator('[data-f="do"]').selectOption('grant');
   assert(await effect(0, 1).locator('[data-f="who"] option', { hasText: 'themselves' }).count() === 0, 'a cheat code names who gets something');

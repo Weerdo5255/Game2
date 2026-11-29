@@ -248,6 +248,28 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
 #help { position: absolute; inset: 0; background: #000a; z-index: 40; display: none; place-items: center; }
 #help.show { display: grid; }
 #help div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 22px; max-width: 560px; }
+/* the player's quests, recipes, the adventure blocks and cutscenes */
+.tag.cut { background: #6a3a8a; }
+#edges path.travel { stroke: #6fd0a8; stroke-dasharray: 2 5; } #edges path.explore { stroke: #e0a060; stroke-dasharray: 2 5; }
+.out.travel .txt { color: #6fd0a8; } .out.explore .txt { color: #e0a060; } .out.back .txt { color: #c9a0ff; }
+.blk.quest { border-left-color: #e0b050; } .blk.travel, .blk.explore { border-left-color: #6fd0a8; } .blk.return { border-left-color: #c9a0ff; }
+.blk.camera, .blk.shake, .blk.letterbox, .blk.wait, .blk.fade, .blk.walk { border-left-color: #9a7ae0; }
+.addbar.adv { margin-top: 6px; align-items: center; } .addbar.adv .flab { min-width: 66px; }
+.cutset { background: #1a1d3a; border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; margin-bottom: 8px; }
+.cutset.on { border-color: #8a5ab0; border-left: 4px solid #a070d0; }
+.cutset .brow { margin-top: 5px; }
+.campick { flex: none; width: 176px; height: 99px; border-radius: 4px; background: #0e1022 center / cover no-repeat; position: relative; cursor: crosshair; overflow: hidden; border: 1px solid var(--line); }
+.camframe { position: absolute; border: 2px solid var(--gold); box-shadow: 0 0 0 999px #0008; pointer-events: none; }
+.camnone { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 8px; color: var(--dim); font-size: 11px; }
+.camnums { display: grid; grid-template-columns: auto auto; gap: 4px 6px; align-items: center; }
+.card.part .head { align-items: center; } .card.part.error { border-color: var(--bad); }
+.picon { font-size: 18px; width: 26px; text-align: center; flex: none; }
+.card.part .gsect { margin-top: 10px; }
+.card.part .brow { margin-top: 4px; }
+.card.part input.gid { flex: none; width: 92px; font-family: ui-monospace, monospace; font-size: 12px; }
+.obj { background: #1a1d3a; border: 1px solid var(--line); border-left: 3px solid #e0b050; border-radius: 6px; padding: 5px 6px; margin-top: 6px; }
+.obj .brow:first-child { margin-top: 0; }
+.card.part.flash { animation: flash 0.9s ease-out; }
 #help li { margin: 5px 0; } kbd { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 </style>
 </head>
@@ -273,7 +295,7 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
 </header>
 <aside id="left">
   <div class="tabs">
-    <button data-tab="cast">Cast</button><button data-tab="props">Properties</button><button data-tab="scenes">Scenes</button>
+    <button data-tab="cast">Cast</button><button data-tab="props">Properties</button><button data-tab="scenes">Scenes</button><button data-tab="quests" title="The player's quests, and what can be made">Quests</button>
   </div>
   <div id="leftBody"></div>
 </aside>
@@ -336,7 +358,8 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
 const $ = (s, root = document) => root.querySelector(s);
 const SPRITE_NAMES = { p: "Young gentleman", v: "Elder lord", s: "Bewigged lord", q: "Steward", t: "Footman", c: "Cook", a: "Swan" };
 const KIND_NAMES = { say: "Line", bg: "Background", show: "Show character", hide: "Hide character", add: "Consequence: change", set: "Consequence: set",
-  if: "Condition", goto: "Jump", card: "Chapter card", end: "Ending", choice: "Choice", comment: "Note", music: "Music", time: "Time", pass: "Time passes", event: "Event", give: "Give", copy: "Copy / tell", grant: "Gain or lose", trade: "Trade" };
+  if: "Condition", goto: "Jump", card: "Chapter card", end: "Ending", choice: "Choice", comment: "Note", music: "Music", time: "Time", pass: "Time passes", event: "Event", give: "Give", copy: "Copy / tell", grant: "Gain or lose", trade: "Trade",
+  quest: "Quest", travel: "Travel (the map)", explore: "Explore", return: "Return", camera: "Camera", shake: "Shake", letterbox: "Letterbox", wait: "Wait", fade: "Fade", walk: "Walk" };
 const OP_SYM = { "==": "=", "!=": "≠", ">=": "≥", "<=": "≤", ">": ">", "<": "<" };
 
 let doc = null, meta = null, problems = [], parseErrors = [];
@@ -414,8 +437,13 @@ function exits(si) {
     else if (it.t === "goto") { out.push({ kind: "goto", item: i, target: it.target, text: "then" }); open = false; }
     else if (it.t === "choice") { it.options.forEach((o, k) => out.push({ kind: "choice", item: i, opt: k, target: o.target, text: o.text || "(no text)", cond: o.cond })); open = false; }
     else if (it.t === "end") { out.push({ kind: "end", item: i, text: "Ending: " + it.title }); open = false; }
+    // the map and exploring lead where the map's places and the place's hotspots say
+    else if (it.t === "travel" || it.t === "explore") { const w = it.t === "travel" ? travelWays() : exploreWays(si, i); out.push(...w.ways.map(o => ({ ...o, item: i }))); if (w.settled) open = false; }
+    else if (it.t === "return" && s.cutscene) { out.push({ kind: "back", item: i, text: "returns to where the story was" }); open = false; }
   }
-  if (open) { const nx = doc.scenes[si + 1]; out.push({ kind: "fall", target: nx ? nx.label : "", text: nx ? "continues" : "story stops here" }); }
+  // (a cutscene goes back to where the story was; it does not run on into the next scene)
+  if (open && s.cutscene) out.push({ kind: "back", text: "returns to where the story was" });
+  else if (open) { const nx = doc.scenes[si + 1]; out.push({ kind: "fall", target: nx ? nx.label : "", text: nx ? "continues" : "story stops here" }); }
   return out;
 }
 /** The consequences in a scene: net change to each property. */
@@ -451,8 +479,9 @@ function renameEverywhere(kind, from, to) {
     if (kind === "char" && (c.var === "@" + from || c.var.startsWith("@" + from + "."))) c.var = "@" + to + c.var.slice(from.length + 1);
     if (kind === "var" && c.var === from) c.var = to;
     // "who.thing": what a character has
-    if (kind === "char" && c.var.startsWith(from + ".") && !c.var.startsWith("event.") && !c.var.startsWith("goal.")) c.var = to + c.var.slice(from.length);
-    if (kind === "thing" && !c.var.startsWith("event.") && !c.var.startsWith("@") && !c.var.startsWith("goal.") && c.var.endsWith("." + from)) c.var = c.var.slice(0, -from.length) + to;
+    if (kind === "char" && c.var.startsWith(from + ".") && !SPECIAL_VAR.test(c.var)) c.var = to + c.var.slice(from.length);
+    if (kind === "thing" && !SPECIAL_VAR.test(c.var) && !c.var.startsWith("@") && c.var.endsWith("." + from)) c.var = c.var.slice(0, -from.length) + to;
+    renameInCond(kind, from, to, c);
     // "goal.who.id": how someone's goal went (a goal is renamed as "who.id")
     if (kind === "char" && c.var.startsWith("goal." + from + ".")) c.var = "goal." + to + c.var.slice(5 + from.length);
     if (kind === "goal" && c.var === "goal." + from) c.var = "goal." + to;
@@ -460,10 +489,14 @@ function renameEverywhere(kind, from, to) {
   // what goals and cheat codes do
   for (const a of allActions()) {
     if (kind === "char" && a.who === from) a.who = to;
-    if (kind === "thing" && a.thing === from) a.thing = to;
+    // (a craft's thing is a recipe, which may share a thing's id)
+    if (kind === "thing" && a.thing === from && a.do !== "craft") a.thing = to;
+    if (kind === "recipe" && a.thing === from && a.do === "craft") a.thing = to;
     if (kind === "var" && (a.do === "add" || a.do === "set") && a.var === from) a.var = to;
   }
   for (const g of allGoals()) goalConds(g).forEach(fix);
+  adventureConds().forEach(fix);
+  renameInAdventure(kind, from, to);
   for (const s of doc.scenes) for (const it of s.items) {
     if (kind === "char") for (const k of ["from", "to", "who", "a", "b"]) { if (["give", "copy", "grant", "trade"].includes(it.t) && it[k] === from) it[k] = to; }
     if (kind === "thing") for (const k of ["thing", "thing2"]) { if (["give", "copy", "grant", "trade"].includes(it.t) && it[k] === from) it[k] = to; }
@@ -488,6 +521,7 @@ function usesOfVar(id) {
   for (const c of doc.characters) for (const g of c.goals)
     if (goalConds(g).some(k => k.var === id) || goalActions(g).some(a => (a.do === "add" || a.do === "set") && a.var === id)) uses.push({ si: -1, i: -1, text: `${c.name || c.id}: goal '${g.label || g.id}'` });
   for (const ch of doc.cheats) if (ch.effects.some(a => (a.do === "add" || a.do === "set") && a.var === id)) uses.push({ si: -1, i: -1, text: `cheat code ${ch.code}` });
+  uses.push(...adventureUsesOfVar(id));
   return uses;
 }
 function charStats(id) {
@@ -633,6 +667,7 @@ function chapterFlow(name) {
     const ti = o.target != null ? sceneIndex(o.target) : -1;
     if (inside.has(si)) {
       if (o.kind === "end") { ends++; canLeave.add(si); }
+      else if (o.kind === "back") canLeave.add(si);   // (a cutscene goes back to wherever it was called from)
       else if (ti >= 0 && inside.has(ti)) internal.get(si).push(ti);
       else { out.push({ ...o, si, oi }); canLeave.add(si); }
     } else if (ti >= 0 && inside.has(ti)) entries.add(ti);
@@ -685,12 +720,14 @@ function rangeChip(id, r) {
 }
 function outRow(o, extraText) {
   const ti = o.target != null ? sceneIndex(o.target) : -1;
-  const broken = o.kind !== "end" && o.kind !== "fall" && ti < 0;
+  const final = o.kind === "end" || o.kind === "back";
+  const broken = !final && o.kind !== "fall" && ti < 0;
   const far = ti >= 0 && chapterOf(ti) !== curChapter ? ` (${chapterOf(ti) || "main graph"})` : "";
-  return el("div", { class: `out ${o.kind}` + (broken ? " broken" : ""), "data-si": o.si, "data-oi": o.oi },
+  return el("div", { class: `out ${o.kind}` + (broken ? " broken" : ""), "data-si": o.si, "data-oi": o.oi, title: o.kind === "travel" ? "Set in the map's places" : o.kind === "explore" ? "Set in the place's hotspots and who can be talked to" : null },
     el("div", { class: "txt", text: (extraText || "") + (o.cond ? `[${varLabel(o.cond.var)} ${OP_SYM[o.cond.op]} ${o.cond.val}] ` : "") + o.text }),
-    o.kind !== "end" && el("div", { class: "to" }, "→ " + (o.target || "nowhere") + far, " ", ti >= 0 && o.kind === "choice" ? effects(ti).map(e => effectChip(e)) : null),
-    o.kind !== "end" && el("span", { class: "port", title: "Drag to another scene or chapter to change where this leads" }));
+    !final && el("div", { class: "to" }, "→ " + (o.target || "nowhere") + far, " ", ti >= 0 && o.kind === "choice" ? effects(ti).map(e => effectChip(e)) : null),
+    // (where the map and hotspots lead is changed where they are set, not here)
+    !final && o.kind !== "travel" && o.kind !== "explore" && el("span", { class: "port", title: "Drag to another scene or chapter to change where this leads" }));
 }
 function sceneNode(s, si) {
   const outs = exits(si).map((o, oi) => ({ ...o, si, oi })), fx = effects(si);
@@ -702,6 +739,7 @@ function sceneNode(s, si) {
     el("div", { class: "nh" },
       el("span", { class: "lbl", text: s.label || "(unnamed)" }),
       s.label === "start" && el("span", { class: "tag", text: "START" }),
+      s.cutscene && el("span", { class: "tag cut", title: `A cutscene: plays by itself when ${condText(s.cutscene.when)}` + (s.cutscene.once ? ", once" : ", every time") + (s.cutscene.priority ? `, priority ${s.cutscene.priority}` : ""), text: "\u{1F3AC} CUTSCENE" }),
       outs.some(o => o.kind === "end") && el("span", { class: "tag end", text: "END" })),
     el("div", { class: "nb" },
       (bg || cast.length > 0) && el("div", { class: "scene" },
@@ -715,6 +753,7 @@ function sceneNode(s, si) {
         s.items.filter(it => it.t === "event").map(it => el("span", { class: "chip", style: "background:#6a4a1e", text: "\u26A1 " + it.name + (it.on ? "" : " over") })),
         s.items.some(it => it.t === "bg" && is3d(it.name)) && el("span", { class: "chip", style: "background:#245a6a", title: "A place here is shown as a 3D world", text: "3D" }),
         s.items.filter(it => it.t === "music").map(it => el("span", { class: "chip", style: "background:#4a2f66", text: "\u266A " + (it.track ? ((doc.tracks || []).find(t => t.id === it.track) || { title: it.track }).title || it.track : "silence") })),
+        adventureChips(s),
         fx.map(e => effectChip(e)))),
     el("div", { class: "outs" }, outs.map(o => outRow(o))));
 }
@@ -983,6 +1022,7 @@ function freeSpot(x, y) {
 }
 function applyTarget(si, o, label) {
   const s = doc.scenes[si];
+  if (o.kind === "travel" || o.kind === "explore") { toast(o.kind === "travel" ? "Where the map leads is set in the Map view." : "Where exploring leads is set in the place's hotspots and talks.", true); return; }
   if (o.kind === "choice") s.items[o.item].options[o.opt].target = label;
   else if (o.kind === "fall") s.items.push({ t: "goto", target: label });
   else s.items[o.item].target = label;
@@ -1117,6 +1157,7 @@ function eventNames() {
   for (const c of doc.characters) for (const i of c.interrupts) if (i.when.var.startsWith("event.")) names.add(i.when.var.slice(6));
   // ... and those that goals wait on, and that goals and cheat codes start or end
   for (const g of allGoals()) for (const c of goalConds(g)) if (c.var.startsWith("event.")) names.add(c.var.slice(6));
+  for (const c of adventureConds()) if (c.var.startsWith("event.")) names.add(c.var.slice(6));
   for (const a of allActions()) if (a.do === "event" && a.var) names.add(a.var);
   return [...names].sort();
 }
@@ -1154,11 +1195,12 @@ function usesOfChar(id) {
   for (const c of doc.characters) if (c.id !== id && c.interrupts.some(i => asks(i.when))) uses.push(c.name || c.id);
   for (const c of doc.characters) if (c.id !== id) for (const g of c.goals) if (goalConds(g).some(asks) || goalActions(g).some(a => a.who === id)) uses.push(`${c.name || c.id}'s goal '${g.id}'`);
   for (const ch of doc.cheats) if (ch.effects.some(a => a.who === id)) uses.push("cheat code " + ch.code);
+  uses.push(...adventureUsesOfChar(id, asks));
   return uses;
 }
 /** Every place a thing is used: exchanged in a scene, or asked after by a condition or an interruption. */
 function usesOfThing(id) {
-  const uses = [], asks = c => c && /^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/.test(c.var) && !c.var.startsWith("event.") && c.var.split(".")[1] === id;
+  const uses = [], asks = c => c && /^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/.test(c.var) && !SPECIAL_VAR.test(c.var) && c.var.split(".")[1] === id;
   doc.scenes.forEach(sc => sc.items.forEach(it => {
     if (["give", "copy", "grant"].includes(it.t) && it.thing === id) uses.push(sc.label);
     if (it.t === "trade" && (it.thing === id || it.thing2 === id)) uses.push(sc.label);
@@ -1168,6 +1210,7 @@ function usesOfThing(id) {
   for (const c of doc.characters) if (c.interrupts.some(i => asks(i.when))) uses.push(c.name || c.id);
   for (const c of doc.characters) for (const g of c.goals) if (goalConds(g).some(asks) || goalActions(g).some(a => a.thing === id && ["take", "give", "grant"].includes(a.do))) uses.push(`${c.name || c.id}'s goal '${g.id}'`);
   for (const ch of doc.cheats) if (ch.effects.some(a => a.thing === id && a.do === "grant")) uses.push("cheat code " + ch.code);
+  uses.push(...adventureUsesOfThing(id, asks));
   return uses;
 }
 /** Make sure a story from an older file has the newer parts. */
@@ -1179,19 +1222,26 @@ function normalizeDoc() {
   for (const g of doc.characters.flatMap(c => c.goals)) { g.done = g.done || []; g.steps = g.steps || []; g.on_done = g.on_done || []; g.on_fail = g.on_fail || []; }
   doc.cheats = doc.cheats || [];
   for (const c of doc.cheats) c.effects = c.effects || [];
+  normalizeAdventure();
 }
 // ---- what characters set out to do (goals), and cheat codes
 // The same lists as the game's (script.rs): what a step may do, what may follow a goal's end, and what a cheat code may do.
-const STEP_ACTIONS = ["go", "wait", "take", "give", "grant", "add", "set", "event", "note"];
-const OUTCOME_ACTIONS = ["take", "give", "grant", "add", "set", "event", "note"];
-const CHEAT_ACTIONS = ["grant", "add", "set", "event", "note", "time"];
-const ACTION_NAMES = { go: "Go to", wait: "Wait", take: "Take", give: "Give", grant: "Find or make", add: "Change property", set: "Set property", event: "Event", note: "Rumour", time: "Clock on" };
-/** (a cheat code hands things out, and tells rather than spreads rumours) */
-const actionName = (act, me) => !me && act === "grant" ? "Grant" : !me && act === "note" ? "Tell the player" : ACTION_NAMES[act];
+const STEP_ACTIONS = ["go", "wait", "take", "give", "grant", "add", "set", "event", "note", "craft"];
+const OUTCOME_ACTIONS = ["take", "give", "grant", "add", "set", "event", "note", "craft"];
+const CHEAT_ACTIONS = ["grant", "add", "set", "event", "note", "time", "craft"];
+// what follows a quest's end, and what else making something does
+const QUEST_ACTIONS = ["grant", "add", "set", "event", "note", "craft"];
+const RECIPE_ACTIONS = ["grant", "add", "set", "event", "note"];
+const ACTION_NAMES = { go: "Go to", wait: "Wait", take: "Take", give: "Give", grant: "Find or make", add: "Change property", set: "Set property", event: "Event", note: "Rumour", time: "Clock on", craft: "Make" };
+/** Where no character is named in a quest's outcome or a recipe's effect, `me` for that list is
+ *  { nobody: "the player" } (who a grant with nobody named goes to), not a character's id. */
+const forNobody = me => !!me && typeof me === "object";
+/** (a cheat code hands things out, and tells rather than spreads rumours; so do quests and recipes) */
+const actionName = (act, me) => (!me || forNobody(me)) && act === "grant" ? "Grant" : (!me || forNobody(me)) && act === "note" ? "Tell the player" : ACTION_NAMES[act];
 const allGoals = () => doc.characters.flatMap(c => c.goals || []);
 const goalConds = g => [g.when, ...(g.done || []), g.fail].filter(Boolean);
 const goalActions = g => [...(g.steps || []), ...(g.on_done || []), ...(g.on_fail || [])];
-const allActions = () => [...allGoals().flatMap(goalActions), ...(doc.cheats || []).flatMap(c => c.effects || [])];
+const allActions = () => [...allGoals().flatMap(goalActions), ...(doc.cheats || []).flatMap(c => c.effects || []), ...adventureActions()];
 /** Can one of a character's goals send them somewhere (a go step)? Then it can take them away from their day. */
 const goesPlaces = c => (c.goals || []).some(g => g.steps.some(a => a.do === "go"));
 /** What a new action in a list starts as: a step goes somewhere; otherwise a change to a property if the story has one. */
@@ -1208,7 +1258,8 @@ function freshAction(act, me) {
   else if (act === "add" || act === "set") Object.assign(a, { var: first(doc.vars), n: 1 });
   else if (act === "event") Object.assign(a, { var: eventNames()[0] || "alarm", on: true });
   // (a note with no words cannot be written into the story file and read back: it starts with some)
-  else if (act === "note") a.text = me ? "Something is afoot." : "Done.";
+  else if (act === "note") a.text = me && !forNobody(me) ? "Something is afoot." : "Done.";
+  else if (act === "craft") a.thing = first(doc.recipes || []);
   return a;
 }
 /** Change an action's kind, keeping what the two kinds share (the thing and how many; the property and the number). */
@@ -1231,11 +1282,15 @@ function actionFields(a, me, set) {
     case "time": return [n(1), word("minutes pass")];
     case "take": return [n(1), thing(), word("from"), who(others())];
     case "give": return [n(1), thing(), word("to"), who(others())];
-    case "grant": return [n(null, "How many (below 0: some are lost)"), thing(), word(me ? "for" : "to"), who(me ? [{ value: "", label: "themselves" }, ...others()] : charOpts())];
+    case "grant": return [n(null, "How many (below 0: some are lost)"), thing(), word(me && !forNobody(me) ? "for" : "to"),
+      who(forNobody(me) ? [{ value: "", label: me.nobody }, ...charOpts()] : me ? [{ value: "", label: "themselves" }, ...others()] : charOpts())];
     case "add": case "set": return [el("select", { "data-f": "var", onchange: ev => set(() => a.var = ev.target.value) }, opts(varOpts(), a.var)), word(a.do === "add" ? "by" : "to"), n(null)];
     case "event": return [el("input", { type: "text", "data-f": "var", list: "actEvents", placeholder: "event name", value: a.var, onchange: ev => set(() => a.var = ev.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_")) }),
       el("select", { style: "flex:none", onchange: ev => set(() => a.on = ev.target.value === "1") }, opts([{ value: "1", label: "begins" }, { value: "0", label: "is over" }], a.on ? "1" : "0"))];
-    case "note": return [bindText(el("input", { type: "text", "data-f": "text", placeholder: me ? "What the player hears, e.g. Quince was seen in the pantry." : "What the player is told" }), a, "text")];
+    case "note": return [bindText(el("input", { type: "text", "data-f": "text", placeholder: me && !forNobody(me) ? "What the player hears, e.g. Quince was seen in the pantry." : "What the player is told" }), a, "text")];
+    // (a goal's character makes it, once they can; anywhere else the player does)
+    case "craft": return [el("select", { "data-f": "thing", onchange: ev => set(() => a.thing = ev.target.value) }, opts(recipeOpts(), a.thing)),
+      word(me && !forNobody(me) ? "once they can" : "(by the player)")];
     default: return [];
   }
 }
@@ -1335,6 +1390,7 @@ function cheatsSection() {
     }) })];
 }
 const varOpts = () => doc.vars.map(v => ({ value: v.id, label: v.label || v.id }));
+const recipeOpts = () => (doc.recipes || []).map(r => ({ value: r.id, label: r.label || r.id }));
 const NEW_SCENE = "\u0000new";
 function targetSelect(value, onPick) {
   return el("select", { title: "Where this leads", onchange: ev => {
@@ -1372,9 +1428,11 @@ function condEditor(cond, onChange, forInterrupt) {
     // how someone's goal went: 0 not yet, 1 succeeded, -1 failed
     ...doc.characters.flatMap(c => c.goals.filter(g => g.id).map(g => ({ value: `goal.${c.id}.${g.id}`, label: `\u{1F3AF} ${c.name || c.id}: ${g.label || g.id}` }))),
     ...(forInterrupt ? [] : doc.characters.filter(c => c.schedule.length || c.interrupts.length || goesPlaces(c)).map(c => ({ value: "@" + c.id, label: "\u{1F6B6} " + (c.name || c.id) + " is here" }))),
+    // the player's quests and their objectives, what has been made, which cutscenes have played
+    ...adventureCondOpts(cond),
   ];
   // what someone has: every character with every thing would be a long list, so they are offered in two steps below
-  const has = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(cond.var.startsWith("event.") ? "" : cond.var);
+  const has = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(SPECIAL_VAR.test(cond.var) ? "" : cond.var);
   if (doc.things.length && doc.characters.length) special.push({ value: has ? cond.var : "\u0000has", label: "\u{1F392} what someone has\u2026" });
   if (has) return [
     el("select", { style: "flex:1 1 40%", onchange: ev => { const v = ev.target.value; if (v === "\u0000other") onChange(c => Object.assign(c, firstCond())); else onChange(c => c.var = v + "." + has[2]); } },
@@ -1394,6 +1452,7 @@ function condEditor(cond, onChange, forInterrupt) {
   const isEvent = plain && cond.var.startsWith("event."), isHere = plain && cond.var.startsWith("@");
   const GOAL_STATES = [{ value: "==1", label: "has succeeded" }, { value: "==-1", label: "has failed" }, { value: "==0", label: "is not over yet" }, { value: "!=0", label: "is over" }];
   const isGoal = cond.var.startsWith("goal.") && GOAL_STATES.some(o => o.value === cond.op + cond.val);
+  const states = adventureStates(cond);
   return [
     el("select", { onchange: ev => {
       let v = ev.target.value;
@@ -1406,18 +1465,22 @@ function condEditor(cond, onChange, forInterrupt) {
       const was = cond.var;
       onChange(c => {
         c.var = v;
-        if (v.startsWith("event.") || v.startsWith("@") || v.startsWith("goal.")) { c.op = "=="; c.val = 1; }
+        const fresh = adventureCondStart(v);
+        if (fresh) Object.assign(c, fresh);
+        else if (v.startsWith("event.") || v.startsWith("@") || v.startsWith("goal.")) { c.op = "=="; c.val = 1; }
         else if (v === "clock") { c.op = ">="; c.val = Math.max(0, Math.min(1439, c.val)); if (was !== "clock") c.val = 12 * 60; }
-        else if (was === "clock" || was.startsWith("event.") || was.startsWith("@") || was.startsWith("goal.")) { c.op = ">="; c.val = 1; }   // not minutes any more
+        else if (was === "clock" || was.startsWith("event.") || was.startsWith("@") || SPECIAL_VAR.test(was)) { c.op = ">="; c.val = 1; }   // not minutes any more
       });
     } }, opts([...varOpts(), ...special], cond.var)),
+    // a quest's state or an objective is picked from what it can be
+    states ? el("select", { style: "flex:none", "data-f": "state", onchange: ev => onChange(c => { const [op, val] = ev.target.value.split(" "); c.op = op; c.val = +val; }) }, opts(states, cond.op + " " + cond.val))
     // an event or a presence is simply so or not so
-    isGoal
+    : isGoal
       ? el("select", { style: "flex:none", onchange: ev => onChange(c => { c.op = ev.target.value.slice(0, 2); c.val = +ev.target.value.slice(2); }) }, opts(GOAL_STATES, cond.op + cond.val))
     : isEvent || isHere
       ? el("select", { style: "flex:none", onchange: ev => onChange(c => { c.op = "=="; c.val = +ev.target.value; }) }, opts([{ value: "1", label: isEvent ? "is on" : "yes" }, { value: "0", label: isEvent ? "is off" : "no" }], (cond.op === "==") === (cond.val === 1) ? "1" : "0"))
       : el("select", { style: "flex:none", onchange: ev => onChange(c => c.op = ev.target.value) }, meta.ops.map(o => el("option", { value: o, text: OP_SYM[o], selected: o === cond.op }))),
-    isEvent || isHere || isGoal ? null
+    isEvent || isHere || isGoal || states ? null
       : cond.var === "clock" ? timeInput(cond.val, m => onChange(c => c.val = m))
       : el("input", { type: "number", value: cond.val, onchange: ev => onChange(c => c.val = num(ev.target.value)) }),
   ];
@@ -1512,6 +1575,7 @@ function blockBody(s, it, i) {
             el("button", { class: "ghost danger", title: "Remove this option", text: "✕", onclick: () => set(() => it.options.splice(k, 1)) })));
       }),
       el("button", { style: "margin-top:6px", text: "+ Option", onclick: () => set(() => it.options.push({ text: "Another way", target: s.label, cond: null })) })];
+    default: return adventureBlock(s, it, i, set);
   }
 }
 function chapterInspector(host, c) {
@@ -1573,6 +1637,7 @@ function renderInspector() {
       if (ev.target.value === NEW_CHAPTER) { const i = sel; const name = newChapter([i]); select(i, -1, true); toast(`'${s.label}' is now in ${name}. Rename the chapter from the main graph.`); }
       else moveToChapter(sel, ev.target.value);
     } }, opts([{ value: "", label: "None (main graph)" }, ...doc.chapters.map(c => ({ value: c.name, label: c.name }))], s.chapter || "", [{ value: NEW_CHAPTER, label: "+ New chapter\u2026" }]))));
+  host.append(cutscenePanel(s));
   host.append(comesFrom(s));
   mine.filter(p => p.item == null).forEach(p => host.append(el("div", { class: "pmsg " + p.level, text: p.msg })));
   s.items.forEach((it, i) => {
@@ -1623,6 +1688,7 @@ function renderInspector() {
     add("Card", () => ({ t: "card", title: "Chapter", sub: "" })),
     add("Ending", () => ({ t: "end", title: "An Ending", text: "" })),
     add("Note", () => ({ t: "comment", text: "" }))));
+  appendAll(host, adventureAddBar(s, add));
   host.querySelectorAll("textarea").forEach(grow);
   // drag and drop of blocks
   host.querySelectorAll(".blk").forEach(blk => {
@@ -1643,11 +1709,502 @@ function renderInspector() {
   });
 }
 
+// ---------------------------------------- the player's quests, crafting and cutscenes
+// The player character, the quests and the recipes belong to the whole story (the player is
+// chosen under Scenes > This story; quests and recipes have the Quests tab). The scene blocks
+// that act on quests, stop for the map or for exploring a place, and stage a cutscene are
+// edited in the inspector like any other block, and a scene's cutscene settings sit at the top
+// of its panel. What the game does with each of them is in script.rs.
+
+/** Names conditions read in their own way (not "who has what"): `event.x`, `goal.who.id`,
+ *  `quest.id[.objective]`, `crafted.recipe`, `visited.place`, `spot.place.id`, `seen.scene`. */
+const SPECIAL_VAR = /^(event|goal|quest|crafted|visited|spot|seen)\./;
+const questById = id => (doc.quests || []).find(q => q.id === id);
+const recipeById = id => (doc.recipes || []).find(r => r.id === id);
+const questOpts = () => (doc.quests || []).map(q => ({ value: q.id, label: q.title || q.id }));
+/** Who does what a quest's outcome lists (with nobody named), and what a recipe's effects list. */
+const PLAYER_DOES = { nobody: "the player" }, MAKER_DOES = { nobody: "whoever made it" };
+/** A number of seconds, a zoom or a point on the picture from a field: within its range, to three places (as the game keeps it). */
+const dec = (text, lo, hi) => { const v = parseFloat(text); return Number.isFinite(v) ? Math.round(Math.max(lo, Math.min(hi, v)) * 1000) / 1000 : lo; };
+/** A condition as a few words, for tooltips. */
+const condText = c => `${varLabel(c.var)} ${OP_SYM[c.op] || c.op} ${c.var === "clock" ? hhmm(c.val) : c.val}`;
+/** The background last set in a scene before block `i`: the place a block there is in, as far as the scene can tell. */
+const lastBg = (s, i) => (s.items.slice(0, i).reverse().find(x => x.t === "bg") || {}).name || "";
+
+/** Make sure a story from an older file has the player, quests, recipes and cutscene settings. */
+function normalizeAdventure() {
+  doc.player = doc.player || ""; doc.quests = doc.quests || []; doc.recipes = doc.recipes || [];
+  for (const q of doc.quests) {
+    q.title = q.title || ""; q.about = q.about || ""; q.hidden = !!q.hidden;
+    for (const k of ["when", "fail", "by"]) if (q[k] === undefined) q[k] = null;
+    q.objectives = q.objectives || []; q.done = q.done || []; q.on_done = q.on_done || []; q.on_fail = q.on_fail || [];
+    for (const o of q.objectives) { o.text = o.text || ""; if (o.done === undefined) o.done = null; o.after = !!o.after; o.optional = !!o.optional; }
+  }
+  for (const r of doc.recipes) {
+    r.label = r.label || ""; r.inputs = r.inputs || []; r.tools = r.tools || []; r.outputs = r.outputs || []; r.effects = r.effects || [];
+    r.place = r.place || ""; r.minutes = r.minutes || 0; if (r.known === undefined) r.known = null;
+  }
+  for (const s of doc.scenes) {
+    if (s.cutscene === undefined) s.cutscene = null;
+    // the game keeps these numbers to three places, and they come back from it a little off (0.30000001)
+    for (const it of s.items) for (const k of ["x", "y", "zoom", "secs", "strength"]) if (typeof it[k] === "number" && STAGING.includes(it.t)) it[k] = Math.round(it[k] * 1000) / 1000;
+  }
+}
+const STAGING = ["camera", "shake", "letterbox", "wait", "fade", "walk"];
+/** What quests' outcomes and recipes' effects do (for renames, events and uses). */
+const adventureActions = () => [...(doc.quests || []).flatMap(q => [...(q.on_done || []), ...(q.on_fail || [])]), ...(doc.recipes || []).flatMap(r => r.effects || [])];
+/** Every condition of a quest, an objective, a recipe or a cutscene. */
+const questConds = q => [q.when, q.fail, ...(q.done || []), ...(q.objectives || []).map(o => o.done)].filter(Boolean);
+const adventureConds = () => [...(doc.quests || []).flatMap(questConds), ...(doc.recipes || []).map(r => r.known).filter(Boolean),
+  ...doc.scenes.map(s => s.cutscene && s.cutscene.when).filter(Boolean)];
+
+/** A rename in a condition of what only these parts name: a quest ("find"), an objective ("find.get_key"), a recipe, a cutscene's scene. */
+function renameInCond(kind, from, to, c) {
+  if (kind === "quest" && (c.var === "quest." + from || c.var.startsWith("quest." + from + "."))) c.var = "quest." + to + c.var.slice(6 + from.length);
+  if (kind === "objective" && c.var === "quest." + from) c.var = "quest." + to;
+  if (kind === "recipe" && c.var === "crafted." + from) c.var = "crafted." + to;
+  // (how many times a cutscene has played is asked by its scene's label)
+  if (kind === "scene" && c.var === "seen." + from) c.var = "seen." + to;
+}
+/** A rename everywhere else these parts hold a name: the player, who walks, what recipes need and make, which quest a block acts on. */
+function renameInAdventure(kind, from, to) {
+  if (kind === "char" && doc.player === from) doc.player = to;
+  for (const s of doc.scenes) for (const it of s.items) {
+    if (kind === "char" && it.t === "walk" && it.who === from) it.who = to;
+    if (kind === "quest" && it.t === "quest" && it.quest === from) it.quest = to;
+    if (kind === "objective" && it.t === "quest" && it.quest + "." + it.objective === from) it.objective = to.split(".")[1];
+  }
+  if (kind === "thing") for (const r of doc.recipes) {
+    for (const a of [...r.inputs, ...r.outputs]) if (a.thing === from) a.thing = to;
+    r.tools = r.tools.map(t => t === from ? to : t);
+  }
+}
+/** Where a character is still needed by these parts (see usesOfChar; `asks` tells a condition that asks after them). */
+function adventureUsesOfChar(id, asks) {
+  const uses = [];
+  if (doc.player === id) uses.push("the player character (Scenes → This story)");
+  doc.scenes.forEach(sc => { if (sc.items.some(it => it.t === "walk" && it.who === id) || (sc.cutscene && asks(sc.cutscene.when))) uses.push(sc.label); });
+  for (const q of doc.quests) if (questConds(q).some(asks) || [...q.on_done, ...q.on_fail].some(a => a.who === id)) uses.push(`quest '${q.id}'`);
+  for (const r of doc.recipes) if ((r.known && asks(r.known)) || r.effects.some(a => a.who === id)) uses.push(`recipe '${r.id}'`);
+  return uses;
+}
+/** Where a thing is still needed by these parts (see usesOfThing). */
+function adventureUsesOfThing(id, asks) {
+  const uses = [];
+  for (const q of doc.quests) if (questConds(q).some(asks) || [...q.on_done, ...q.on_fail].some(a => a.do === "grant" && a.thing === id)) uses.push(`quest '${q.id}'`);
+  for (const r of doc.recipes) if ([...r.inputs, ...r.outputs].some(a => a.thing === id) || r.tools.includes(id) || (r.known && asks(r.known)) || r.effects.some(a => a.do === "grant" && a.thing === id)) uses.push(`recipe '${r.id}'`);
+  doc.scenes.forEach(sc => { if (sc.cutscene && asks(sc.cutscene.when)) uses.push(sc.label); });
+  return uses;
+}
+/** Where a property matters to these parts (see usesOfVar). */
+function adventureUsesOfVar(id) {
+  const uses = [], changes = list => list.some(a => (a.do === "add" || a.do === "set") && a.var === id);
+  for (const q of doc.quests) if (questConds(q).some(c => c.var === id) || changes([...q.on_done, ...q.on_fail])) uses.push({ si: -1, i: -1, text: `quest '${q.title || q.id}'` });
+  for (const r of doc.recipes) if ((r.known && r.known.var === id) || changes(r.effects)) uses.push({ si: -1, i: -1, text: `recipe '${r.label || r.id}'` });
+  doc.scenes.forEach((sc, si) => { if (sc.cutscene && sc.cutscene.when.var === id) uses.push({ si, i: -1, text: `${sc.label}: starts the cutscene` }); });
+  return uses;
+}
+const usesOfQuest = id => doc.scenes.filter(sc => sc.items.some(it => it.t === "quest" && it.quest === id)).map(sc => sc.label)
+  .concat([...allGoals().flatMap(goalConds), ...adventureConds(), ...doc.scenes.flatMap(sc => sc.items.flatMap(it => it.t === "if" ? [it] : it.t === "choice" ? it.options.map(o => o.cond).filter(Boolean) : []))]
+    .filter(c => c.var === "quest." + id || c.var.startsWith("quest." + id + ".")).map(c => c.var));
+const usesOfRecipe = id => allActions().filter(a => a.do === "craft" && a.thing === id).map(() => "a craft action")
+  .concat([...allGoals().flatMap(goalConds), ...adventureConds(), ...doc.scenes.flatMap(sc => sc.items.flatMap(it => it.t === "if" ? [it] : it.t === "choice" ? it.options.map(o => o.cond).filter(Boolean) : []))]
+    .filter(c => c.var === "crafted." + id).map(c => c.var));
+
+// ---- conditions on quests, objectives, things made and cutscenes played
+const QUEST_STATES = [{ value: "== 2", label: "has succeeded" }, { value: "== -1", label: "has failed" }, { value: "== 1", label: "is under way" }, { value: "== 0", label: "is not taken up yet" }, { value: "!= 0", label: "has been taken up" }];
+const OBJECTIVE_STATES = [{ value: "== 1", label: "is met" }, { value: "== 0", label: "is not met yet" }];
+/** What a condition can ask besides properties, for these parts (see condEditor). */
+function adventureCondOpts(cond) {
+  const out = [];
+  for (const q of doc.quests) if (q.id) {
+    out.push({ value: "quest." + q.id, label: "\u{1F4DC} quest: " + (q.title || q.id) });
+    for (const o of q.objectives) if (o.id) out.push({ value: `quest.${q.id}.${o.id}`, label: `\u{1F4DC}  ${q.title || q.id}: ${o.text || o.id}` });
+  }
+  for (const r of doc.recipes) if (r.id) out.push({ value: "crafted." + r.id, label: "\u{1F528} times made: " + (r.label || r.id) });
+  for (const s of doc.scenes) if (s.cutscene) out.push({ value: "seen." + s.label, label: "\u{1F3AC} times played: " + s.label });
+  // a name from a story file that none of these offer is shown as it is
+  if (SPECIAL_VAR.test(cond.var) && !/^(event|goal)\./.test(cond.var) && !out.some(o => o.value === cond.var)) out.push({ value: cond.var, label: cond.var });
+  return out;
+}
+/** What a condition starts as when one of these is picked: a quest that has succeeded, an objective met, made at least once. */
+function adventureCondStart(v) {
+  if (/^quest\.[A-Za-z0-9_]+$/.test(v)) return { op: "==", val: 2 };
+  if (/^quest\./.test(v) || /^spot\./.test(v)) return { op: "==", val: 1 };
+  if (/^(crafted|visited|seen)\./.test(v)) return { op: ">=", val: 1 };
+  return null;
+}
+/** The states a quest or an objective can be in, where the condition asks for one of them (else it is shown as written). */
+function adventureStates(cond) {
+  const list = /^quest\.[A-Za-z0-9_]+$/.test(cond.var) ? QUEST_STATES : /^quest\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/.test(cond.var) ? OBJECTIVE_STATES : null;
+  return list && list.some(o => o.value === cond.op + " " + cond.val) ? list : null;
+}
+
+// ---- where the map and exploring lead (mirroring the game's checks in script.rs)
+/** A Travel block: every map place's scene; the story surely stops there if some place is always shown and open. */
+function travelWays() {
+  const places = (doc.map && doc.map.places) || [];
+  return { ways: places.map(p => ({ kind: "travel", target: p.scene, text: "map: " + (p.label || p.place) + (p.open ? " (when open)" : "") })), settled: places.some(p => !p.show && !p.open) };
+}
+/** An Explore block (block `ii` of scene `si`): where its place's hotspots go, and who there can be talked to.
+ *  The story surely stops there if a spot that is always shown leads on whatever happens. */
+function exploreWays(si, ii) {
+  const s = doc.scenes[si], it = s.items[ii], place = it.place || lastBg(s, ii) || null;
+  const here = p => place == null || p === place, ways = [];
+  let settled = false;
+  for (const sp of (doc.spots || []).filter(sp => here(sp.place))) {
+    if (sp.go) { ways.push({ kind: "explore", target: sp.go, text: "click " + (sp.label || sp.id) }); settled = settled || !sp.show; }
+    for (const u of sp.uses || []) if (u.goto) {
+      ways.push({ kind: "explore", target: u.goto, text: (u.thing ? `use ${thingLabel(u.thing)} on ` : "click ") + (sp.label || sp.id) });
+      settled = settled || (!sp.show && !u.when && !u.thing);
+    }
+  }
+  for (const t of (doc.talks || []).filter(t => !t.place || here(t.place))) ways.push({ kind: "explore", target: t.scene, text: "talk to " + ((charById(t.who) || {}).name || t.who) });
+  return { ways, settled };
+}
+
+// ---- the graph: what a scene does to quests, and whether it is staged
+const QUEST_ACT_WORDS = { start: "takes up", done: "completes", fail: "fails", meet: "meets" };
+function adventureChips(s) {
+  const staged = s.items.some(it => STAGING.includes(it.t));
+  return [s.items.filter(it => it.t === "quest").map(it => el("span", { class: "chip", style: "background:#5a4a1e", title: `${QUEST_ACT_WORDS[it.act] || it.act} quest '${it.quest}'` + (it.act === "meet" ? `, objective '${it.objective}'` : ""),
+      text: "\u{1F4DC} " + (it.act === "meet" ? "✓ " + (((questById(it.quest) || { objectives: [] }).objectives.find(o => o.id === it.objective) || {}).text || it.objective) : `${QUEST_ACT_WORDS[it.act] || it.act} ${(questById(it.quest) || {}).title || it.quest}`) })),
+    s.items.some(it => it.t === "travel") && el("span", { class: "chip", style: "background:#2a5a4a", text: "\u{1F5FA} the map" }),
+    s.items.filter(it => it.t === "explore").map((it, k) => el("span", { class: "chip", style: "background:#5a3a1e", text: "\u{1F50D} explore " + (it.place || lastBg(s, s.items.indexOf(it)) || "here") })),
+    staged && el("span", { class: "chip", style: "background:#3a2f5a", title: "Camera moves, shakes, fades and the like", text: "\u{1F3A5} staged" })];
+}
+
+// ---- a scene's cutscene settings, at the top of its panel
+function cutscenePanel(s) {
+  const c = s.cutscene, set = fn => change(fn);
+  return el("div", { class: "cutset" + (c ? " on" : ""), id: "cutscene" },
+    el("label", { class: "tick", title: "The story leaves what it is doing to play this scene, then comes back" },
+      el("input", { type: "checkbox", id: "cutOn", checked: !!c, onchange: ev => set(() => { s.cutscene = ev.target.checked ? { when: firstCond(), once: true, priority: 0 } : null; }) }),
+      c ? " A cutscene: it plays by itself when" : " A cutscene (plays by itself when a condition holds)"),
+    c && el("div", { class: "brow cond" }, condEditor(c.when, fn => set(() => fn(c.when)))),
+    c && el("div", { class: "brow" },
+      el("select", { id: "cutOnce", style: "flex:none", onchange: ev => set(() => { c.once = ev.target.value === "1"; }) }, opts([{ value: "1", label: "once" }, { value: "0", label: "every time it holds again" }], c.once ? "1" : "0")),
+      el("span", { style: "flex:1" }),
+      el("label", { text: "priority", title: "Of two due at once, the higher plays first" }),
+      el("input", { id: "cutPriority", type: "number", style: "width:58px;flex:none", value: c.priority, onchange: ev => set(() => { c.priority = num(ev.target.value); }) })),
+    c && el("div", { class: "sub dim", style: "margin-top:4px", text: "When its blocks run out, or at a Return block, the story goes back to where it was. A jump inside it leaves for good. Its lines move on by themselves in the game." }));
+}
+
+// ---- the blocks
+const QUEST_ACT_OPTS = [{ value: "start", label: "Take up" }, { value: "done", label: "Complete" }, { value: "fail", label: "Fail" }, { value: "meet", label: "Meet an objective of" }];
+const QUEST_ACT_HINTS = {
+  start: "The quest is taken up, and listed in the journal, if it was not already.",
+  done: "The quest succeeds here (it is taken up first if it was not).",
+  fail: "The quest fails here (it is taken up first if it was not).",
+  meet: "The objective is ticked off, even before the quest is taken up.",
+};
+const FADE_OPTS = [{ value: "black", label: "to black" }, { value: "white", label: "to white" }, { value: "in", label: "back in" }];
+/** A choice with a "(choose…)" first while nothing is chosen. */
+const pickOpts = (list, value, what) => opts([...(value ? [] : [{ value: "", label: `(choose ${what})` }]), ...list], value);
+/** Where the camera looks, as a box on the picture (percentages): `zoom` times closer, about its point, kept inside the frame. */
+function cameraFrame(it) {
+  const size = 100 / Math.max(1, it.zoom || 1), at = v => Math.max(0, Math.min(100 - size, v * 100 - size / 2));
+  return { l: at(it.x), t: at(it.y), size };
+}
+/** The fields of the blocks these parts add (see blockBody). */
+function adventureBlock(s, it, i, set) {
+  const secs = (f, title, lo) => el("input", { type: "number", "data-f": f, min: lo == null ? 0 : lo, max: 600, step: 0.1, style: "width:62px;flex:none", title: title || "", value: it[f], onchange: ev => set(() => { it[f] = dec(ev.target.value, lo == null ? 0 : lo, 600); }) });
+  const word = text => el("label", { style: "flex:none", text });
+  const hint = text => el("div", { class: "sub dim", style: "margin-top:4px", text });
+  switch (it.t) {
+    case "quest": {
+      const q = questById(it.quest);
+      return [el("div", { class: "brow" },
+          el("select", { "data-f": "act", style: "flex:none", onchange: ev => set(() => { it.act = ev.target.value; it.objective = it.act === "meet" ? (it.objective || ((q && q.objectives[0]) || { id: "" }).id) : ""; }) }, opts(QUEST_ACT_OPTS, it.act)),
+          el("select", { "data-f": "quest", onchange: ev => set(() => { it.quest = ev.target.value; if (it.act === "meet") { const nq = questById(it.quest); it.objective = ((nq && nq.objectives[0]) || { id: "" }).id; } }) }, pickOpts(questOpts(), it.quest, "a quest")),
+          el("button", { class: "ghost", title: "Open this quest in the Quests tab", text: "→", disabled: !q, onclick: () => flashPart({ quest: doc.quests.indexOf(q) }) })),
+        it.act === "meet" && el("div", { class: "brow", style: "margin-top:4px" }, word("objective"),
+          el("select", { "data-f": "objective", onchange: ev => set(() => { it.objective = ev.target.value; }) }, pickOpts(q ? q.objectives.map(o => ({ value: o.id, label: o.text || o.id })) : [], it.objective, "an objective"))),
+        hint(QUEST_ACT_HINTS[it.act] || "")];
+    }
+    case "travel": {
+      const places = (doc.map && doc.map.places) || [];
+      return [hint("The story stops here and the player picks where to go on the map. It goes on from the scene of the place picked (only places that are open can be picked)."),
+        places.length > 0 && el("div", { style: "margin-top:4px" }, places.map(p => el("span", { class: "chip", title: p.open ? "Only while its condition holds" : "", text: (p.open ? "\u{1F512} " : "") + (p.label || p.place) + " → " + (p.scene || "?") })))];
+    }
+    case "explore": {
+      const here = lastBg(s, i), at = it.place || here;
+      const spots = (doc.spots || []).filter(sp => !at || sp.place === at).length, talks = (doc.talks || []).filter(t => !t.place || !at || t.place === at).length;
+      return [el("div", { class: "brow" }, word("explore"),
+          el("select", { "data-f": "place", onchange: ev => set(() => { it.place = ev.target.value; }) }, opts([{ value: "", label: "where the story is" + (here ? ` (${here})` : "") }, ...meta.bgs], it.place)),
+          at && meta.bgs.includes(at) && el("img", { class: "minibg", src: bgUrl(at) })),
+        hint(`The story stops while the player clicks round ${at || "the place the story is in"}: ${spots} hotspot${spots === 1 ? "" : "s"} and ${talks} ${talks === 1 ? "person" : "people"} to talk to there. It goes on where one of them leads.`)];
+    }
+    case "return": return hint(s.cutscene ? "The cutscene ends here: the story goes back to where it was." : "Ends a cutscene. This scene is not one: it ends one here only when a choice inside a cutscene led here, and otherwise does nothing.");
+    case "camera": {
+      const bg = lastBg(s, i), f = cameraFrame(it);
+      const aim = ev => { const r = ev.currentTarget.getBoundingClientRect(); set(() => { it.x = dec((ev.clientX - r.left) / r.width, 0, 1); it.y = dec((ev.clientY - r.top) / r.height, 0, 1); it.x = Math.round(it.x * 100) / 100; it.y = Math.round(it.y * 100) / 100; }); };
+      const n = (k, lo, hi, step) => el("input", { type: "number", "data-f": k, min: lo, max: hi, step, style: "width:62px;flex:none", value: it[k], onchange: ev => set(() => { it[k] = dec(ev.target.value, lo, hi); }) });
+      return [el("div", { class: "brow", style: "align-items:flex-start;flex-wrap:nowrap" },
+          el("div", { class: "campick", title: "Click where the camera should look", style: bg && meta.bgs.includes(bg) ? `background-image:url("${bgUrl(bg)}")` : "", onclick: aim },
+            !bg && el("span", { class: "camnone", text: "whatever background is showing" }),
+            el("div", { class: "camframe", style: `left:${f.l}%;top:${f.t}%;width:${f.size}%;height:${f.size}%` })),
+          el("div", { class: "camnums" }, word("across"), n("x", 0, 1, 0.05), word("down"), n("y", 0, 1, 0.05), word("zoom"), n("zoom", 1, 20, 0.1), word("over"), el("div", { style: "display:flex;gap:4px;align-items:center" }, secs("secs", "Seconds the move takes (0: at once)"), word("s")))),
+        hint("Pans and zooms the background to that point (zoom 1 shows the whole picture).")];
+    }
+    case "shake": return el("div", { class: "brow" }, word("shake for"), secs("secs", "", 0.1), word("s, by"),
+      el("input", { type: "number", "data-f": "strength", min: 1, max: 200, style: "width:62px;flex:none", value: it.strength, onchange: ev => set(() => { it.strength = dec(ev.target.value, 1, 200); }) }), word("pixels"));
+    case "letterbox": return el("div", { class: "brow" }, word("black bars"),
+      el("select", { "data-f": "on", style: "flex:none", onchange: ev => set(() => { it.on = ev.target.value === "1"; }) }, opts([{ value: "1", label: "slide in" }, { value: "0", label: "slide out" }], it.on ? "1" : "0")),
+      word("above and below"));
+    case "wait": return [el("div", { class: "brow" }, word("pause for"), secs("secs", "", 0.1), word("seconds")),
+      hint("A pause in the game, not time on the story's clock.")];
+    case "fade": return el("div", { class: "brow" }, word("fade"),
+      el("select", { "data-f": "to", style: "flex:none", onchange: ev => set(() => { it.to = ev.target.value; }) }, opts(FADE_OPTS, it.to)),
+      word("over"), secs("secs", "Seconds the fade takes (0: at once)"), word("s"));
+    case "walk": {
+      const ch = charById(it.who);
+      return el("div", { class: "brow", style: "flex-wrap:nowrap" },
+        el("div", { style: "flex:1;min-width:0" },
+          el("div", { class: "brow" }, el("select", { "data-f": "who", onchange: ev => set(() => { it.who = ev.target.value; }) }, opts(shownOpts(), it.who)), word("crosses to the"),
+            el("select", { "data-f": "slot", style: "flex:none", onchange: ev => set(() => { it.slot = ev.target.value; }) }, opts(meta.slots, it.slot))),
+          el("div", { class: "brow", style: "margin-top:4px" }, word("taking"), secs("secs", "Seconds the walk takes (0: at once)"), word("seconds"))),
+        ch && ch.sprite && el("img", { class: "mini", src: spriteUrl(ch, "neutral") }));
+    }
+    default: return null;
+  }
+}
+/** The buttons that add these blocks, under the scene's other ones. `add` is the inspector's (label, make, needs). */
+function adventureAddBar(s, add) {
+  const before = selItem >= 0 ? s.items.slice(0, selItem + 1) : s.items;
+  const lastOf = t => before.slice().reverse().find(x => x.t === t);
+  // who is on stage here, to walk: the last shown
+  const onStage = (lastOf("show") || {}).who || (doc.characters.find(c => c.sprite) || { id: "" }).id;
+  return [el("div", { class: "addbar adv" }, el("span", { class: "flab", text: "Adventure" }),
+      add("Quest", () => {
+        if (!doc.quests.length) { toast("Make a quest first (the Quests tab).", true); return null; }
+        return { t: "quest", act: "start", quest: doc.quests[0].id, objective: "" };
+      }),
+      add("Travel", () => ({ t: "travel" })),
+      add("Explore", () => ({ t: "explore", place: "" })),
+      add("Return", () => ({ t: "return" }))),
+    el("div", { class: "addbar adv" }, el("span", { class: "flab", text: "Staging" }),
+      add("Camera", () => ({ t: "camera", x: 0.5, y: 0.5, zoom: 1.5, secs: 2 })),
+      add("Shake", () => ({ t: "shake", secs: 0.5, strength: 6 })),
+      add("Letterbox", () => ({ t: "letterbox", on: !(lastOf("letterbox") || { on: false }).on })),
+      add("Wait", () => ({ t: "wait", secs: 1 })),
+      add("Fade", () => ({ t: "fade", to: (lastOf("fade") || {}).to === "black" || (lastOf("fade") || {}).to === "white" ? "in" : "black", secs: 1 })),
+      add("Walk", () => ({ t: "walk", who: onStage, slot: "left", secs: 1 }), "portrait"))];
+}
+
+// ---- the story's player character (Scenes > This story)
+function playerRow() {
+  const probs = problems.filter(p => !p.scene && (p.msg.startsWith("the player character") || p.msg.startsWith("the story has recipes but no player")));
+  return [el("div", { class: "sect", text: "The player" }),
+    el("div", { class: "brow" }, el("label", { text: "plays as", style: "flex:none" }),
+      el("select", { id: "playerSel", style: "flex:1", title: "The character the player plays: what they have is the player's inventory", onchange: ev => change(() => { doc.player = ev.target.value; }) },
+        opts([{ value: "", label: "Nobody in particular (no inventory)" }, ...charOpts()], doc.player))),
+    el("div", { class: "sub dim", style: "margin-top:2px", text: "What this character has is the inventory: crafting, and taking or using things while exploring, need one." }),
+    probs.map(p => el("div", { class: "pmsg " + p.level, text: p.msg }))];
+}
+
+// ---- the Quests tab: the player's quests, and the recipes
+const openParts = new Set();   // quest and recipe cards shown open ("q:id", "r:id")
+function openPart(at) {
+  const q = at.quest != null ? doc.quests[at.quest] : null, r = at.recipe != null ? doc.recipes[at.recipe] : null;
+  if (q) openParts.add("q:" + q.id); if (r) openParts.add("r:" + r.id);
+}
+/** What the checks found wrong with a quest or a recipe (they name it "quest 'x', ..." or "recipe 'x' ..."). */
+function partProblems(word, plural, id) {
+  return problems.filter(p => !p.scene && (p.msg.startsWith(`${word} '${id}'`) || p.msg === `two ${plural} are called '${id}'` || p.msg.startsWith(`a ${word}'s id '${id}'`)));
+}
+const partMsg = (word, id, msg) => msg.replace(new RegExp(`^${word} '${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}'(, | )`), "");
+/** The quest or recipe a problem is about, from its message (for the problem list). */
+function adventurePartOf(msg) {
+  const q = /^(?:quest|two quests are called|a quest's id) '([^']*)'/.exec(msg), qi = q ? doc.quests.findIndex(x => x.id === q[1]) : -1;
+  if (qi >= 0) return { quest: qi };
+  const r = /^(?:recipe|two recipes are called|a recipe's id) '([^']*)'/.exec(msg), ri = r ? doc.recipes.findIndex(x => x.id === r[1]) : -1;
+  if (ri >= 0) return { recipe: ri };
+  if (/^the player character|^the story has recipes but no player/.test(msg)) return { player: true };
+  return null;
+}
+/** Every piece of text in these parts, for Find: [where, object, key, what]. */
+function adventureTexts() {
+  const out = [];
+  doc.quests.forEach((q, k) => {
+    const at = { quest: k }, name = `quest '${q.id}'`;
+    out.push([at, q, "title", "Quest"], [at, q, "about", `${name}, about`]);
+    q.objectives.forEach(o => out.push([at, o, "text", `${name}, objective`]));
+    [...q.on_done, ...q.on_fail].filter(a => a.do === "note").forEach(a => out.push([at, a, "text", `${name}, note`]));
+  });
+  doc.recipes.forEach((r, k) => {
+    out.push([{ recipe: k }, r, "label", "Recipe"]);
+    r.effects.filter(a => a.do === "note").forEach(a => out.push([{ recipe: k }, a, "text", `recipe '${r.id}', note`]));
+  });
+  return out;
+}
+/** An id field that renames: `taken` says whether another already has it; `rename` changes it everywhere. */
+function idField(value, title, taken, rename) {
+  return el("input", { type: "text", "data-f": "id", class: "gid", placeholder: "id", title, value, onchange: ev => {
+    const to = ev.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_");
+    if (!to || to === value) { ev.target.value = value; return; }
+    if (taken(to)) { toast(`The id '${to}' is taken`, true); ev.target.value = value; return; }
+    change(() => rename(to));
+  } });
+}
+/** Up, down and remove buttons for item `k` of a list. `remove` may refuse (returning false). */
+function listButtons(list, k, what, remove) {
+  return [el("button", { class: "ghost", title: "Move up", text: "↑", disabled: k === 0, onclick: () => change(() => list.splice(k - 1, 0, list.splice(k, 1)[0])) }),
+    el("button", { class: "ghost", title: "Move down", text: "↓", disabled: k === list.length - 1, onclick: () => change(() => list.splice(k + 1, 0, list.splice(k, 1)[0])) }),
+    el("button", { class: "ghost danger", title: "Remove this " + what, text: "✕", onclick: () => { if (remove && remove() === false) return; change(() => list.splice(k, 1)); } })];
+}
+const tickBox = (f, on, text, flip, title) => el("label", { class: "tick", title: title || "" }, el("input", { type: "checkbox", "data-f": f, checked: on, onchange: ev => change(() => flip(ev.target.checked)) }), " " + text);
+const otherwise = text => el("span", { class: "sub dim", text: "(" + text + ")" });
+const condRowOf = (cond, extra) => el("div", { class: "brow cond" }, condEditor(cond, fn => change(() => fn(cond))), extra);
+/** A card's head: an icon, a name and a line about it; a click opens or closes it. */
+function partHead(key, icon, name, sub, probs) {
+  const level = probs.some(p => p.level === "error") ? "error" : probs.length ? "warning" : "";
+  return el("div", { class: "head", onclick: () => { if (openParts.has(key)) openParts.delete(key); else openParts.add(key); renderLeft(); } },
+    el("span", { class: "picon", text: icon }),
+    el("div", { style: "flex:1;min-width:0" }, el("div", { class: "nm", text: name }), el("div", { class: "sub", text: sub })),
+    level && el("span", { class: "dot " + level }),
+    el("span", { class: "dim", text: openParts.has(key) ? "▾" : "▸" }));
+}
+function questCard(q, k) {
+  const key = "q:" + q.id, open = openParts.has(key), probs = partProblems("quest", "quests", q.id), list = doc.quests;
+  const required = q.objectives.filter(o => !o.optional).length;
+  const sub = [q.id, `${q.objectives.length} objective${q.objectives.length === 1 ? "" : "s"}`, q.hidden && "hidden", q.when ? "taken up by itself" : "taken up by a scene", q.by != null && "by " + hhmm(q.by)].filter(Boolean).join(" · ");
+  return el("div", { class: "card part quest" + (open ? " open" : "") + (probs.some(p => p.level === "error") ? " error" : ""), "data-quest": k },
+    partHead(key, "\u{1F4DC}", q.title || "(no title)", sub, probs),
+    open && [
+      bindText(el("input", { type: "text", "data-f": "title", placeholder: "What the journal calls it", style: "width:100%;font-weight:600;margin-top:8px" }), q, "title", () => scheduleLeftHead()),
+      el("div", { class: "brow" },
+        idField(q.id, `Conditions ask how it stands as quest.${q.id}: 0 not taken up, 1 under way, 2 succeeded, -1 failed`, to => list.some(o => o.id === to), to => {
+          renameEverywhere("quest", q.id, to); openParts.delete(key); openParts.add("q:" + to); q.id = to;
+        }),
+        tickBox("hidden", q.hidden, "hidden", on => q.hidden = on, "Not in the journal until it is taken up"),
+        el("span", { style: "flex:1" }),
+        listButtons(list, k, "quest", () => { const uses = usesOfQuest(q.id); if (uses.length) { toast(`Quest '${q.title || q.id}' is still used: ${[...new Set(uses)].slice(0, 4).join(", ")}.`, true); return false; } })),
+      bindText(el("textarea", { rows: 2, "data-f": "about", placeholder: "What the journal says about it", style: "margin-top:4px" }), q, "about"),
+      el("div", { class: "gsect", text: "Taken up" }),
+      el("div", { class: "brow" }, tickBox("when", !!q.when, "when", on => q.when = on ? firstCond() : null), !q.when && otherwise("only by a Quest block in a scene")),
+      q.when && condRowOf(q.when),
+      el("div", { class: "gsect", text: "Objectives, in order" }),
+      q.objectives.map((o, i) => objectiveRow(q, o, i)),
+      el("button", { class: "small", "data-add": "objective", text: "+ Objective", onclick: () => change(() => {
+        q.objectives.push({ id: uniqueId("step" + (q.objectives.length + 1), q.objectives.map(o => o.id)), text: "Something to do", done: null, after: false, optional: false });
+      }) }),
+      el("div", { class: "gsect", text: "Succeeds when" }),
+      el("div", { class: "sub dim", text: required ? `the ${required === 1 ? "objective" : required + " objectives"} not marked optional ${required === 1 ? "is" : "are"} met` + (q.done.length ? ", and:" : "") : q.done.length ? "these hold:" : "at once: nothing must be done first" }),
+      q.done.map((c, i) => condRowOf(c, el("button", { class: "ghost danger", title: "Remove this condition", text: "✕", onclick: () => change(() => q.done.splice(i, 1)) }))),
+      el("button", { class: "small", "data-add": "qdone", title: "Success also needs all of these to hold", text: "+ And also", onclick: () => change(() => q.done.push(firstCond())) }),
+      el("div", { class: "gsect", text: "Fails" }),
+      el("div", { class: "brow" }, tickBox("fail", !!q.fail, "when", on => q.fail = on ? firstCond() : null), !q.fail && otherwise("never")),
+      q.fail && condRowOf(q.fail),
+      doc.clock ? el("div", { class: "brow" }, tickBox("by", q.by != null, q.fail ? "or if not done by" : "if not done by", on => q.by = on ? Math.min(1439, doc.clock.start + 8 * 60) : null),
+          q.by != null ? timeInput(q.by, m => change(() => q.by = m)) : otherwise("no deadline"))
+        : q.by != null && el("div", { class: "brow" }, el("span", { class: "pmsg warning", style: "flex:1", text: `A deadline of ${hhmm(q.by)}, but the story keeps no clock.` }), el("button", { class: "ghost danger", text: "Remove", onclick: () => change(() => q.by = null) })),
+      el("div", { class: "gsect", text: "When it succeeds" }),
+      actionList(q.on_done, QUEST_ACTIONS, PLAYER_DOES, "Action", "qondone"),
+      el("div", { class: "gsect", text: "When it fails" }),
+      actionList(q.on_fail, QUEST_ACTIONS, PLAYER_DOES, "Action", "qonfail")],
+    probs.map(p => el("div", { class: "pmsg " + p.level, text: partMsg("quest", q.id, p.msg) })));
+}
+function objectiveRow(q, o, i) {
+  return el("div", { class: "obj", "data-obj": i },
+    el("div", { class: "brow" },
+      el("span", { class: "stepno", text: i + 1 + "." }),
+      bindText(el("input", { type: "text", "data-f": "text", placeholder: "What the journal says to do", style: "flex:1" }), o, "text")),
+    el("div", { class: "brow" },
+      idField(o.id, `Conditions ask whether it is met as quest.${q.id}.${o.id} (1 once met)`, to => q.objectives.some(x => x.id === to), to => {
+        renameEverywhere("objective", q.id + "." + o.id, q.id + "." + to); o.id = to;
+      }),
+      el("span", { style: "flex:1" }),
+      listButtons(q.objectives, i, "objective")),
+    el("div", { class: "brow" },
+      tickBox("optional", o.optional, "optional", on => o.optional = on, "Not needed for the quest to succeed"),
+      tickBox("after", o.after, "after the one before", on => o.after = on, "Hidden, and not met, until the objective before it is")),
+    el("div", { class: "brow" }, tickBox("done", !!o.done, "met when", on => o.done = on ? firstCond() : null), !o.done && otherwise("only by a Quest block")),
+    o.done && condRowOf(o.done));
+}
+/** A list of so many of a thing (what a recipe uses up or makes). */
+function amountRows(list, key, addText) {
+  return [list.map((a, i) => el("div", { class: "brow", "data-amt": key + ":" + i },
+      el("input", { type: "number", "data-f": "n", min: 1, style: "width:54px;flex:none", value: a.n, onchange: ev => change(() => { a.n = Math.max(1, num(ev.target.value)); }) }),
+      el("select", { "data-f": "thing", onchange: ev => change(() => { a.thing = ev.target.value; }) }, opts(thingOpts(), a.thing)),
+      el("button", { class: "ghost danger", title: "Remove", text: "✕", onclick: () => change(() => list.splice(i, 1)) }))),
+    el("button", { class: "small", "data-add": key, text: "+ " + addText, onclick: () => {
+      if (!doc.things.length) { toast("First give the story something to have (Properties tab: items).", true); return; }
+      change(() => list.push({ thing: (doc.things.find(t => t.kind === "item" && !list.some(x => x.thing === t.id)) || doc.things[0]).id, n: 1 }));
+    } })];
+}
+const amountsText = list => list.map(a => `${thingLabel(a.thing)}${a.n === 1 ? "" : " " + a.n}`).join(", ");
+function recipeCard(r, k) {
+  const key = "r:" + r.id, open = openParts.has(key), probs = partProblems("recipe", "recipes", r.id), list = doc.recipes;
+  const sub = [r.id, (r.inputs.length ? amountsText(r.inputs) : "nothing") + " → " + (r.outputs.length ? amountsText(r.outputs) : "nothing"), r.place && "at " + r.place, r.minutes > 0 && r.minutes + " min"].filter(Boolean).join(" · ");
+  return el("div", { class: "card part recipe" + (open ? " open" : "") + (probs.some(p => p.level === "error") ? " error" : ""), "data-recipe": k },
+    partHead(key, "\u{1F528}", r.label || "(no label)", sub, probs),
+    open && [
+      bindText(el("input", { type: "text", "data-f": "label", placeholder: "What the crafting screen calls it", style: "width:100%;font-weight:600;margin-top:8px" }), r, "label"),
+      el("div", { class: "brow" },
+        idField(r.id, `Conditions ask how many times it was made as crafted.${r.id}`, to => list.some(o => o.id === to), to => {
+          renameEverywhere("recipe", r.id, to); openParts.delete(key); openParts.add("r:" + to); r.id = to;
+        }),
+        el("span", { style: "flex:1" }),
+        listButtons(list, k, "recipe", () => { const uses = usesOfRecipe(r.id); if (uses.length) { toast(`Recipe '${r.label || r.id}' is still used: ${[...new Set(uses)].slice(0, 4).join(", ")}.`, true); return false; } })),
+      el("div", { class: "gsect", text: "Uses up" }), amountRows(r.inputs, "rin", "Thing used up"),
+      el("div", { class: "gsect", text: "Needs to hand (kept)" }),
+      r.tools.map((t, i) => el("div", { class: "brow", "data-tool": i },
+        el("select", { "data-f": "thing", onchange: ev => change(() => { r.tools[i] = ev.target.value; }) }, opts(thingOpts(), t)),
+        el("button", { class: "ghost danger", title: "Remove", text: "✕", onclick: () => change(() => r.tools.splice(i, 1)) }))),
+      el("button", { class: "small", "data-add": "rtool", text: "+ Tool", onclick: () => {
+        if (!doc.things.length) { toast("First give the story something to have (Properties tab: items).", true); return; }
+        change(() => r.tools.push((doc.things.find(t => t.kind === "item" && !r.tools.includes(t.id)) || doc.things[0]).id));
+      } }),
+      el("div", { class: "gsect", text: "Makes" }), amountRows(r.outputs, "rout", "Thing made"),
+      el("div", { class: "gsect", text: "Where, and how long" }),
+      el("div", { class: "brow" },
+        el("select", { "data-f": "place", title: "Where it must be made (the player is where the story is)", onchange: ev => change(() => { r.place = ev.target.value; }) }, opts([{ value: "", label: "Anywhere" }, ...meta.bgs], r.place)),
+        el("input", { type: "number", "data-f": "minutes", min: 0, style: "width:62px;flex:none", value: r.minutes, title: "Minutes on the story's clock that making it takes", onchange: ev => change(() => { r.minutes = Math.max(0, num(ev.target.value)); }) }),
+        el("label", { style: "flex:none", text: "minutes" })),
+      el("div", { class: "gsect", text: "Known" }),
+      el("div", { class: "brow" }, tickBox("known", !!r.known, "only when", on => r.known = on ? firstCond() : null), !r.known && otherwise("from the start")),
+      r.known && condRowOf(r.known),
+      el("div", { class: "gsect", text: "What else making it does" }),
+      actionList(r.effects, RECIPE_ACTIONS, MAKER_DOES, "Effect", "reffect")],
+    probs.map(p => el("div", { class: "pmsg " + p.level, text: partMsg("recipe", r.id, p.msg) })));
+}
+/** A quest's title being typed changes its card's head after a moment (not the whole panel, which would take the cursor). */
+function scheduleLeftHead() {
+  clearTimeout(scheduleLeftHead.timer);
+  scheduleLeftHead.timer = setTimeout(() => document.querySelectorAll("#leftBody .card.quest").forEach(card => { const q = doc.quests[+card.dataset.quest]; const nm = q && $(".head .nm", card); if (nm) nm.textContent = q.title || "(no title)"; }), 200);
+}
+function renderQuests(host) {
+  const noPlayer = problems.filter(p => !p.scene && p.msg.startsWith("the story has recipes but no player"));
+  appendAll(host,
+    el("div", { class: "sub dim", style: "margin-bottom:8px", text: "The player's own quests, listed in the game's journal (J), and what can be made on its crafting screen (C)." }),
+    el("div", { class: "brow", style: "margin-bottom:8px" }, el("label", { style: "flex:none", text: "The player plays" }),
+      el("span", { class: "chip link", text: doc.player ? ((charById(doc.player) || {}).name || doc.player) : "nobody yet", title: "Chosen under Scenes → This story", onclick: () => flashPart({ player: true }) })),
+    el("div", { class: "sect", text: "Quests" }),
+    !doc.quests.length && el("div", { class: "sub dim", text: "Things for the player to do: taken up when a condition holds or a scene says so, ticked off objective by objective, and ending in success or failure." }),
+    doc.quests.map(questCard),
+    el("button", { style: "margin-top:6px", "data-add": "quest", text: "+ Quest", onclick: () => change(() => {
+      const id = uniqueId("quest", doc.quests.map(q => q.id));
+      doc.quests.push({ id, title: "A new quest", about: "", hidden: false, when: null, fail: null, by: null, objectives: [{ id: "first", text: "Something to do", done: null, after: false, optional: false }], done: [], on_done: [], on_fail: [] });
+      openParts.add("q:" + id);
+    }) }),
+    el("div", { class: "sect", style: "margin-top:18px", text: "Recipes" }),
+    noPlayer.map(p => el("div", { class: "pmsg " + p.level, text: p.msg })),
+    !doc.recipes.length && el("div", { class: "sub dim", text: "What can be made from other things: what it uses up, what it needs to hand, what it makes, where and how long it takes." }),
+    doc.recipes.map(recipeCard),
+    el("button", { style: "margin-top:6px", "data-add": "recipe", text: "+ Recipe", onclick: () => change(() => {
+      const id = uniqueId("recipe", doc.recipes.map(r => r.id)), items = doc.things.filter(t => t.kind === "item");
+      doc.recipes.push({ id, label: "Something to make", inputs: items[0] ? [{ thing: items[0].id, n: 1 }] : [], tools: [], outputs: items[1] ? [{ thing: items[1].id, n: 1 }] : [], place: "", minutes: 0, known: null, effects: [] });
+      openParts.add("r:" + id);
+    }) }));
+  host.querySelectorAll("textarea").forEach(grow);
+}
+
 // ------------------------------------------------------------ left panel
 function renderLeft() {
   document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   const host = $("#leftBody"), scroll = host.scrollTop; host.textContent = "";
-  ({ cast: renderCast, props: renderProps, scenes: renderScenes })[tab](host);
+  ({ cast: renderCast, props: renderProps, scenes: renderScenes, quests: renderQuests })[tab](host);
   host.append(el("datalist", { id: "actEvents" }, eventNames().map(n => el("option", { value: n }))));
   host.scrollTop = scroll;
 }
@@ -1856,6 +2413,7 @@ function renderScenes(host) {
     el("div", { class: "sect", style: "margin-top:0", text: "This story" }),
     bindText(el("input", { type: "text", placeholder: "Title (shown on the title screen)", style: "width:100%;font-weight:600" }), doc, "title", () => { const o = $("#storySel").selectedOptions[0]; if (o) o.textContent = doc.title || "Untitled story"; }),
     bindText(el("input", { type: "text", placeholder: "Subtitle", style: "width:100%;margin-top:6px" }), doc, "subtitle"),
+    playerRow(),
     el("div", { class: "sect", text: "Clock" }),
     el("label", { style: "display:flex;gap:6px;align-items:center" }, el("input", { id: "clockOn", type: "checkbox", checked: !!doc.clock, onchange: ev => change(() => doc.clock = ev.target.checked ? { start: 7 * 60, per_line: 1 } : null) }), "The story keeps time (needed for schedules)"),
     doc.clock && el("div", { class: "brow", style: "margin-top:6px" }, el("label", { text: "the day starts at" }), timeInput(doc.clock.start, m => change(() => doc.clock.start = m)),
@@ -1881,7 +2439,8 @@ function renderScenes(host) {
     const level = problems.some(p => p.scene === s.label && p.level === "error") ? "error" : problems.some(p => p.scene === s.label) ? "warning" : "";
     const row = el("div", { class: "srow scene" + (si === sel ? " on" : ""), draggable: true, onclick: () => select(si, -1, true) },
       el("span", { class: "grip", text: "☰" }), el("span", { style: "flex:1 0 auto", text: s.label || "(unnamed)" }),
-      s.chapter && el("span", { class: "tag", style: "background:#313a78", text: s.chapter.split(":")[0] }),
+      s.cutscene && el("span", { class: "tag cut", title: "A cutscene", text: "\u{1F3AC}" }),
+      s.chapter &&el("span", { class: "tag", style: "background:#313a78", text: s.chapter.split(":")[0] }),
       effects(si).map(e => effectChip(e)), level && el("span", { class: "dot " + level }));
     row.addEventListener("dragstart", ev => { drag = { type: "scene", scene: si }; ev.dataTransfer.setData("text/plain", "scene"); ev.dataTransfer.effectAllowed = "move"; });
     row.addEventListener("dragend", () => { drag = null; document.querySelectorAll(".dropbefore,.dropafter").forEach(n => n.classList.remove("dropbefore", "dropafter")); });
@@ -1903,9 +2462,10 @@ function renderProblems() {
     el("span", { class: "dot " + p.level }), el("span", {}, p.scene && el("b", { text: p.scene + ": " }), p.msg))));
   if (!host.childElementCount) host.append(el("div", { class: "empty", text: "Nothing wrong with the story." }));
   if (!$("#insp").contains(document.activeElement)) renderInspector();
-  // (the cheat codes, and an open character's goals, show their problems where they are)
-  if ((tab === "scenes" || (tab === "cast" && openChar)) && !$("#left").contains(document.activeElement)) renderLeft();
-  else if (tab === "scenes" || (tab === "cast" && openChar)) leftStale = true;
+  // (the cheat codes, quests, recipes and an open character's goals show their problems where they are)
+  const shows = tab === "scenes" || tab === "quests" || (tab === "cast" && openChar);
+  if (shows && !$("#left").contains(document.activeElement)) renderLeft();
+  else if (shows) leftStale = true;
 }
 // Problems that came in while a field on the left was being typed in are shown there once
 // the typing is over, when the focus leaves that panel (not on moving from one of its fields
@@ -1925,13 +2485,16 @@ function showStoryPart(msg) {
   const ch = g && charById(g[1]), gi = ch ? ch.goals.findIndex(x => x.id === g[2]) : -1;
   if (gi >= 0) { flashPart({ goal: { who: ch.id, gi } }); return; }
   const c = /^(?:cheat code|two cheat codes are the same:) '([^']*)'/.exec(msg), k = c ? doc.cheats.findIndex(x => codeName(x.code) === c[1]) : msg === "a cheat code is empty" ? doc.cheats.findIndex(x => !x.code.trim()) : -1;
-  if (k >= 0) flashPart({ cheat: k });
+  if (k >= 0) { flashPart({ cheat: k }); return; }
+  const part = adventurePartOf(msg);
+  if (part) flashPart(part);
 }
 /** Bring a goal ({goal: {who, gi}}) or a cheat code ({cheat: k}) into view in the left panel, and make it flash. */
 function flashPart(at) {
-  if (at.goal) { tab = "cast"; openChar = at.goal.who; } else tab = "scenes";
+  if (at.goal) { tab = "cast"; openChar = at.goal.who; } else if (at.quest != null || at.recipe != null) { tab = "quests"; openPart(at); } else tab = "scenes";
   renderLeft();
-  const box = at.goal ? $(`#leftBody [data-goal="${at.goal.who}:${at.goal.gi}"]`) : $(`#leftBody [data-cheat="${at.cheat}"]`);
+  const box = at.goal ? $(`#leftBody [data-goal="${at.goal.who}:${at.goal.gi}"]`) : at.quest != null ? $(`#leftBody [data-quest="${at.quest}"]`)
+    : at.recipe != null ? $(`#leftBody [data-recipe="${at.recipe}"]`) : at.player ? $("#playerSel") : $(`#leftBody [data-cheat="${at.cheat}"]`);
   if (box) { box.scrollIntoView({ block: "center" }); box.classList.remove("flash"); void box.offsetWidth; box.classList.add("flash"); }
 }
 function renderAll(opts) {
@@ -3049,6 +3612,8 @@ function textFields() {
     addAt({ cheat: k }, c, "label", `cheat code ${c.code}`);
     c.effects.filter(a => a.do === "note").forEach(a => addAt({ cheat: k }, a, "text", `cheat code ${c.code}, note`));
   });
+  // the player's quests and their objectives, and what can be made
+  adventureTexts().forEach(([at, obj, key, what]) => addAt(at, obj, key, what));
   return out;
 }
 /** What is searched for, as a pattern; null (with the reason in finder.bad) when there is nothing usable. */
@@ -3159,7 +3724,7 @@ function renderFind() {
   const host = $("#find"); host.textContent = "";
   const again = () => { finder.idx = -1; renderFindHits(); };
   appendAll(host,
-    el("div", { class: "brow" }, el("input", { id: "findQ", type: "text", placeholder: "Find in dialogue, choices, cards, notes, goals…", style: "flex:1", value: finder.q,
+    el("div", { class: "brow" }, el("input", { id: "findQ", type: "text", placeholder: "Find in dialogue, choices, cards, notes, goals, quests…", style: "flex:1", value: finder.q,
         oninput: ev => { finder.q = ev.target.value; again(); },
         onkeydown: ev => { if (ev.key === "Enter") { ev.preventDefault(); stepFind(ev.shiftKey ? -1 : 1); } } }),
       el("button", { id: "findPrev", class: "ghost", text: "‹", title: "Previous match (Shift+Enter)", onclick: () => stepFind(-1) }),
@@ -3367,7 +3932,7 @@ function saveViewNow() {
 function restoreView() {
   const v = recall("view:" + storyId);
   if (!v) return;
-  if (["cast", "props", "scenes"].includes(v.tab)) tab = v.tab;
+  if (["cast", "props", "scenes", "quests"].includes(v.tab)) tab = v.tab;
   curChapter = v.chapter && chapterDef(v.chapter) ? v.chapter : "";
   const si = v.scene ? sceneIndex(v.scene) : -1;
   sel = si >= 0 && chapterOf(si) === curChapter ? si : -1; selItem = -1;
@@ -3469,11 +4034,12 @@ function jumpGo() {
 let comesAll = false;
 function comesFrom(s) {
   const incoming = doc.scenes.flatMap((x, i) => exits(i).filter(e => e.kind !== "end" && e.target === s.label).map(e => ({ si: i, ...e })));
-  const what = e => e.kind === "choice" ? `choice “${e.text}”` : e.kind === "if" ? e.text : e.kind === "goto" ? "jump" : "continues";
+  const what = e => e.kind === "choice" ? `choice “${e.text}”` : e.kind === "if" ? e.text : e.kind === "goto" ? "jump" : e.kind === "travel" || e.kind === "explore" ? e.text : "continues";
   const shown = comesAll ? incoming : incoming.slice(0, 6);
   return el("div", { class: "comes" }, el("span", { class: "flab", text: "Comes from" }),
     s.label === "start" && el("span", { class: "chip", text: "the story starts here" }),
-    !incoming.length && s.label !== "start" && el("span", { style: "color:var(--gold)", text: "Nothing leads here." }),
+    s.cutscene && el("span", { class: "chip", style: "background:#4a2f66", text: "plays by itself, as a cutscene" }),
+    !incoming.length && s.label !== "start" && !s.cutscene && el("span", { style: "color:var(--gold)", text: "Nothing leads here." }),
     shown.map(e => el("span", { class: "chip link", "data-from": e.si, title: "Go there", text: `${doc.scenes[e.si].label} · ${what(e)}`, onclick: () => select(e.si, e.item == null ? -1 : e.item, true) })),
     incoming.length > 6 && el("button", { class: "ghost", style: "font-size:11px", text: comesAll ? "fewer" : `+${incoming.length - 6} more`, onclick: () => { comesAll = !comesAll; renderInspector(); } }));
 }
@@ -3481,7 +4047,7 @@ function comesFrom(s) {
 // ------------------------------------------------- editing from the keyboard
 /** Where a new block goes: after the selected one; otherwise at the end, but ahead of whatever closes the scene. */
 function insertionPoint(s, it) {
-  const closing = x => x && ["choice", "goto", "end"].includes(x.t);
+  const closing = x => x && ["choice", "goto", "end", "travel", "explore", "return"].includes(x.t);
   let at = selItem >= 0 && selItem < s.items.length ? selItem + 1 : s.items.length;
   if (selItem < 0 && closing(s.items[at - 1]) && !closing(it)) at--;
   return at;
@@ -3547,7 +4113,7 @@ function copySelection(ev) {
 }
 /** What pasted blocks name that this story does not have: speakers, properties, things, places and scenes. */
 function missingFrom(items) {
-  const miss = { speaker: new Set(), property: new Set(), thing: new Set(), place: new Set(), scene: new Set(), goal: new Set() };
+  const miss = { speaker: new Set(), property: new Set(), thing: new Set(), place: new Set(), scene: new Set(), goal: new Set(), quest: new Set() };
   const person = id => { if (id && id !== "n" && !charById(id)) miss.speaker.add(id); };
   const scene = label => { if (label && sceneIndex(label) < 0) miss.scene.add(label); };
   const cond = c => {
@@ -3556,6 +4122,9 @@ function missingFrom(items) {
     if (v === "clock" || v === "day" || v.startsWith("event.")) return;
     const goal = /^goal\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(v);
     if (goal) { const ch = charById(goal[1]); if (!ch) person(goal[1]); else if (!(ch.goals || []).some(g => g.id === goal[2])) miss.goal.add(goal[1] + "." + goal[2]); return; }
+    const quest = /^quest\.([A-Za-z0-9_]+)/.exec(v);
+    if (quest) { if (!questById(quest[1])) miss.quest.add(quest[1]); return; }
+    if (SPECIAL_VAR.test(v)) return;   // (what has been made, visited, taken or seen: the checks say if it is unknown)
     if (v.startsWith("@")) person(v.slice(1).split(".")[0]);
     else if (has) { person(has[1]); if (!thingById(has[2])) miss.thing.add(has[2]); }
     else if (!varById(v)) miss.property.add(v);
@@ -3570,6 +4139,9 @@ function missingFrom(items) {
     if (it.t === "goto") scene(it.target);
     if (it.t === "choice") (it.options || []).forEach(o => { cond(o.cond); scene(o.target); });
     if (it.t === "bg" && !meta.bgs.includes(it.name)) miss.place.add(it.name);
+    if (it.t === "walk") person(it.who);
+    if (it.t === "explore" && it.place && !meta.bgs.includes(it.place)) miss.place.add(it.place);
+    if (it.t === "quest" && it.quest && !questById(it.quest)) miss.quest.add(it.quest);
   }
   return Object.entries(miss).filter(([, set]) => set.size).map(([kind, set]) => `${kind}${set.size > 1 ? "s" : ""} ${[...set].map(x => `'${x}'`).join(", ")}`);
 }
