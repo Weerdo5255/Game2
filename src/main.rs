@@ -460,11 +460,14 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
         let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
         let down = window.get_mouse_down(MouseButton::Left);
         let right = window.get_mouse_down(MouseButton::Right);
+        let right_click = right && !was_right;
         // (only while a scene is playing: a click on the title or a menu does not hide the next scene)
-        if right && !was_right && !matches!(game.kind(), "title" | "map") && !game.menu_open() {
+        // (exploring a place, a right click puts away the item in hand instead)
+        if right && !was_right && !matches!(game.kind(), "title" | "map") && !game.menu_open() && !game.exploring() {
             hidden = !hidden;
         }
-        if game.kind() == "title" {
+        // (nor does a place being explored stay hidden: its hotspots are what the player needs to see)
+        if game.kind() == "title" || game.exploring() {
             hidden = false;
         }
         was_right = right;
@@ -497,7 +500,8 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             history: pressed(&[Key::H]),
             // Page Up opens the history and goes back through it, as the wheel does
             scroll: if wheel > 0.0 || pressed(&[Key::PageUp]) { 1 } else if wheel < 0.0 { -1 } else { 0 },
-            hide: window.is_key_down(Key::Tab) || hidden,
+            // (exploring a place, Tab picks the next hotspot instead)
+            hide: (window.is_key_down(Key::Tab) && !game.exploring()) || hidden,
             console: pressed(&[Key::Backquote, Key::F8]),
             // (whatever was typed since the last frame; only the console reads it)
             text: std::mem::take(&mut *typed.borrow_mut()),
@@ -511,6 +515,9 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             yes: pressed(&[Key::Y]),
             no: pressed(&[Key::N]),
             back: pressed(&[Key::Escape]),
+            back_held: window.is_key_down(Key::Escape),
+            tab: pressed(&[Key::Tab]),
+            right_click,
             click: down && !was_down,
             mouse,
             mouse_moved: mouse != last_mouse,
@@ -612,6 +619,8 @@ fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &st
                 return;
             }
             "title" => return,
+            // (a place to explore: the first thing there that leads on)
+            "explore" => game.auto_explore(),
             _ => game.update(&Input { advance: true, ..Input::default() }, 0.0),
         }
     }

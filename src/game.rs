@@ -73,6 +73,12 @@ pub struct Input {
     pub yes: bool,
     pub no: bool,
     pub back: bool,
+    /// Esc held down (held for a second, it skips the rest of a cutscene).
+    pub back_held: bool,
+    /// Tab pressed: in a place being explored, the next hotspot.
+    pub tab: bool,
+    /// The right mouse button pressed: in a place being explored, puts away the item in hand.
+    pub right_click: bool,
     pub click: bool,
     pub mouse: (i32, i32),
     pub mouse_moved: bool,
@@ -357,6 +363,10 @@ enum Mode {
     /// `Vm::map_places`), as they would a choice.
     Map { sel: usize },
     Ending { title: String, lines: Vec<String>, t: f32 },
+    /// The player looks round a place, clicking its hotspots and the people in it.
+    Explore { place: String },
+    /// A pause in the story (a `wait`, or a `fade` taking its time), this many seconds more.
+    Wait { left: f32 },
 }
 
 pub struct Game {
@@ -453,6 +463,10 @@ pub struct Game {
     reveal: bool,
     /// This session has already counted the run being played as a cheated one.
     cheat_counted: bool,
+    /// What camera, letterbox, shake, fade and walk blocks are doing to the picture, and cutscene skipping.
+    staging: Staging,
+    /// The item in hand and what is lit while a place is explored.
+    exploring: Exploring,
 }
 
 impl Game {
@@ -474,6 +488,198 @@ pub struct WorldView {
     /// Left, centre, right: who stands there, their expression, how far
     /// they have faded in (0..1) and whether someone else is speaking.
     pub cast: [Option<(String, String, f32, bool)>; 3],
+}
+
+// ------------------------------------------------- staging: what cutscene blocks do to the picture
+
+/// How long Esc must be held to skip the rest of a cutscene, in seconds.
+const SKIP_HOLD: f32 = 1.0;
+/// How tall each letterbox bar is when it is all the way in.
+const BAR_H: i32 = 72;
+/// How long the bars take to slide in or out.
+const BARS_SECS: f32 = 0.5;
+/// How long the camera takes to come back to the whole picture once a cutscene is over.
+const CAMERA_BACK_SECS: f32 = 0.8;
+/// The camera on the whole picture: its point (0..1 across and down) and zoom.
+const WHOLE: [f32; 3] = [0.5, 0.5, 1.0];
+
+/// How long a finished line in a cutscene stays before it moves on by itself.
+fn read_time(chars: usize) -> f32 {
+    1.2 + chars as f32 * 0.045
+}
+
+/// A number going smoothly from one value to another over some seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ease {
+    from: f32,
+    to: f32,
+    t: f32,
+    secs: f32,
+}
+
+impl Ease {
+    /// Standing still at a value.
+    fn at(v: f32) -> Ease {
+        Ease { from: v, to: v, t: 0.0, secs: 0.0 }
+    }
+
+    fn now(&self) -> f32 {
+        if self.secs <= 0.0 || self.t >= self.secs {
+            return self.to;
+        }
+        // (starts and stops gently, as a hand on a camera would)
+        let k = self.t / self.secs;
+        self.from + (self.to - self.from) * k * k * (3.0 - 2.0 * k)
+    }
+
+    /// Head for `to` from wherever it is now; no time at all is a cut.
+    fn go(&mut self, to: f32, secs: f32) {
+        *self = Ease { from: self.now(), to, t: 0.0, secs: secs.max(0.0) };
+    }
+
+    fn done(&self) -> bool {
+        self.secs <= 0.0 || self.t >= self.secs
+    }
+}
+
+/// The picture as the presentation blocks have left it.
+struct Staging {
+    /// The camera's point across, down, and its zoom (1 = the whole frame).
+    camera: [Ease; 3],
+    /// The letterbox bars: 0 out, 1 all the way in.
+    bars: Ease,
+    /// A shake: seconds left, of how many, and how far (pixels).
+    shake: (f32, f32, f32),
+    /// A veil over the picture (fades): how much it covers (0..1), and its colour.
+    veil: Ease,
+    veil_col: u32,
+    /// People crossing the stage: how far (pixels) they are drawn from where they now stand.
+    walks: HashMap<String, Ease>,
+    /// A cutscene was playing when last looked, to notice one ending.
+    in_cutscene: bool,
+    /// How long Esc has been held in a cutscene.
+    hold: f32,
+    /// Skipping a cutscene: how many cutscenes deep the skip began.
+    skip_depth: Option<usize>,
+    /// How long the finished line in a cutscene has been read.
+    read: f32,
+}
+
+impl Default for Staging {
+    fn default() -> Staging {
+        Staging {
+            camera: WHOLE.map(Ease::at),
+            bars: Ease::at(0.0),
+            shake: (0.0, 0.0, 0.0),
+            veil: Ease::at(0.0),
+            veil_col: BLACK,
+            walks: HashMap::new(),
+            in_cutscene: false,
+            hold: 0.0,
+            skip_depth: None,
+            read: 0.0,
+        }
+    }
+}
+
+impl Staging {
+    /// Everything that was on its way gets there at once (a skipped cutscene).
+    fn settle(&mut self) {
+        for e in self.camera.iter_mut().chain([&mut self.bars, &mut self.veil]) {
+            *e = Ease::at(e.to);
+        }
+        self.walks.clear();
+        self.shake = (0.0, 0.0, 0.0);
+    }
+}
+
+/// Crop the picture to the camera's view (its top left corner, in pixels, and
+/// its zoom) and scale that up to fill the frame again.
+fn look_at(c: &mut Canvas, left: f32, top: f32, zoom: f32) {
+    if zoom <= 1.0001 {
+        return;
+    }
+    let src = c.px.clone();
+    let (w, h) = (c.w, c.h);
+    let at = |x: i32, y: i32| src[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    for dy in 0..h {
+        let sy = top + (dy as f32 + 0.5) / zoom - 0.5;
+        let (y0, fy) = (sy.floor() as i32, ((sy - sy.floor()) * 256.0) as u32);
+        for dx in 0..w {
+            let sx = left + (dx as f32 + 0.5) / zoom - 0.5;
+            let (x0, fx) = (sx.floor() as i32, ((sx - sx.floor()) * 256.0) as u32);
+            // (blended between the four nearest pixels, so a slow pan does not shimmer)
+            let upper = mix(at(x0, y0), at(x0 + 1, y0), fx);
+            let lower = mix(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx);
+            c.px[(dy * w + dx) as usize] = mix(upper, lower, fy);
+        }
+    }
+}
+
+/// Move everything drawn by (dx, dy) pixels, the edges stretched to fill (a shake).
+fn shift(c: &mut Canvas, dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    let src = c.px.clone();
+    let (w, h) = (c.w, c.h);
+    for y in 0..h {
+        let sy = (y - dy).clamp(0, h - 1);
+        for x in 0..w {
+            c.px[(y * w + x) as usize] = src[(sy * w + (x - dx).clamp(0, w - 1)) as usize];
+        }
+    }
+}
+
+// ------------------------------------------------- exploring a place
+
+/// The inventory strip along the bottom: its top and height, and each item's box.
+const STRIP_Y: i32 = H - 64;
+const STRIP_H: i32 = 56;
+const ITEM_W: i32 = 168;
+/// How many items the strip has room for.
+const ITEMS_FIT: usize = 6;
+
+/// Where an item of the inventory is drawn: x, y, width, height.
+fn item_rect(k: usize) -> [i32; 4] {
+    [40 + k as i32 * (ITEM_W + 8), STRIP_Y + 8, ITEM_W, STRIP_H - 16]
+}
+
+/// Something in a place being explored that can be clicked.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    /// A hotspot, by id.
+    Spot(String),
+    /// Someone to talk to, by character id.
+    Talker(String),
+    /// An item of the player's, in the strip.
+    Item(String),
+}
+
+/// What exploring a place keeps from one frame to the next.
+#[derive(Default)]
+struct Exploring {
+    /// The item in hand, to use on the next thing clicked.
+    held: Option<String>,
+    /// What is lit: under the mouse, or picked with Tab.
+    focus: Option<Target>,
+    /// The mouse lit it (the label follows the pointer), and where the pointer is.
+    by_mouse: bool,
+    mouse: (i32, i32),
+    /// What the last click said, and for how many seconds more.
+    said: Option<(String, f32)>,
+}
+
+/// Corner marks around a box: faint for every hotspot, bold for the one lit.
+fn corners(c: &mut Canvas, r: [i32; 4], col: u32, thick: i32) {
+    let [x, y, w, h] = r;
+    let len = (w.min(h) / 3).clamp(6, 22);
+    for (cx, cy, right, down) in [(x, y, true, true), (x + w, y, false, true), (x, y + h, true, false), (x + w, y + h, false, false)] {
+        let hx = if right { cx } else { cx - len };
+        let vy = if down { cy } else { cy - len };
+        c.rect_blend(hx, if down { cy } else { cy - thick }, len, thick, col);
+        c.rect_blend(if right { cx } else { cx - thick }, vy, thick, len, col);
+    }
 }
 
 fn wrap(text: &str, cols: usize) -> Vec<String> {
@@ -619,6 +825,8 @@ impl Game {
             reveal_goals: false,
             reveal: false,
             cheat_counted: false,
+            staging: Staging::default(),
+            exploring: Exploring::default(),
         }
     }
 
@@ -840,6 +1048,9 @@ impl Game {
         self.presence_place.clear();
         self.slots = [None, None, None];
         self.fade = None;
+        // (a new start: the whole picture, no bars, no veil, nothing in hand)
+        self.staging = Staging::default();
+        self.exploring = Exploring::default();
         self.toasts.clear();
         self.audio.stop_voice();
         self.audio.play_music("");
@@ -914,7 +1125,8 @@ impl Game {
     /// (and the story is not on its title screen or a chapter card).
     #[cfg_attr(not(feature = "world3d"), allow(dead_code))]
     pub fn world_view(&self) -> Option<WorldView> {
-        if matches!(self.mode, Mode::Title { .. } | Mode::Card { .. }) || !self.script.world.contains(&self.bg) {
+        // (a place being explored is shown as its painting, where the hotspots are drawn)
+        if matches!(self.mode, Mode::Title { .. } | Mode::Card { .. } | Mode::Explore { .. }) || !self.script.world.contains(&self.bg) {
             return None;
         }
         let speaking = self.speaking();
@@ -953,6 +1165,8 @@ impl Game {
             Mode::Choice { .. } => "choice",
             Mode::Map { .. } => "map",
             Mode::Ending { .. } => "ending",
+            Mode::Explore { .. } => "explore",
+            Mode::Wait { .. } => "wait",
         }
     }
 
@@ -1090,6 +1304,10 @@ impl Game {
             let Some((i, cmd)) = next else {
                 break;
             };
+            // (a cutscene being skipped goes through its lines and pauses at once)
+            if self.skipped(&cmd) {
+                continue;
+            }
             match cmd {
                 Cmd::Bg(name) => {
                     if name != self.bg {
@@ -1205,24 +1423,23 @@ impl Game {
                     self.save_to("auto", true);
                     return;
                 }
-                // (until explore mode is drawn: the first spot or person that leads on, as a headless run goes)
                 Cmd::Explore(place) => {
-                    let led = self.vm.auto_explore(&self.script, &place);
-                    let changes = std::mem::take(&mut self.vm.changes);
-                    self.tell_changes(&changes);
-                    self.collect_goal_news();
-                    if led.is_some() {
-                        self.play_due_cutscene();
+                    if self.begin_explore(i, place) {
+                        return;
                     }
                 }
-                // (crossing at once, until walks are drawn)
-                Cmd::Walk { who, slot, .. } => {
-                    if let Some(from) = (0..3).find(|i| self.slots[*i].as_ref().map_or(false, |s| s.who == who)) {
-                        if from != slot {
-                            let walker = self.slots[from].take();
-                            self.slots[from] = self.slots[slot].take();
-                            self.slots[slot] = walker;
-                        }
+                cmd @ (Cmd::Camera { .. } | Cmd::Shake { .. } | Cmd::Letterbox(_) | Cmd::Walk { .. }) => self.stage(cmd),
+                // a pause, and a fade that takes its time, hold the story until they are over
+                Cmd::Wait(secs) => {
+                    self.cur_pc = i;
+                    self.mode = Mode::Wait { left: secs };
+                    return;
+                }
+                Cmd::Fade { to, secs } => {
+                    if self.veil(&to, secs) {
+                        self.cur_pc = i;
+                        self.mode = Mode::Wait { left: secs };
+                        return;
                     }
                 }
                 Cmd::Card(title, sub) => {
@@ -1254,7 +1471,8 @@ impl Game {
         // (also mid-fade into a new place: the save resumes at that change of place, which is
         // safe to do twice, so closing the window then does not lose what was just read)
         let fading = matches!(self.mode, Mode::Run) && self.fade.is_some() && matches!(self.script.cmds.get(self.cur_pc), Some(Cmd::Bg(_)));
-        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. } | Mode::Map { .. } | Mode::Card { .. }) && !fading {
+        // (a place being explored resumes at its Explore block, which shows it again)
+        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. } | Mode::Map { .. } | Mode::Card { .. } | Mode::Explore { .. }) && !fading {
             return None;
         }
         let mut s = format!("story={}\nhash={:016x}\nsaved={}\n", self.script.title, self.fingerprint, now_secs());
@@ -1563,6 +1781,7 @@ impl Game {
         for s in self.slots.iter_mut().flatten() {
             s.appear = (s.appear + dt * 4.0).min(1.0);
         }
+        self.stage_time(dt);
         let title = matches!(self.mode, Mode::Title { .. });
         if !title {
             let secs = dt as f64;
@@ -1596,8 +1815,11 @@ impl Game {
             return;
         }
 
-        // (I always closes the ledger, even when there is nothing left in it to show)
-        if inp.ledger && (self.ledger || self.ledger_has_rows()) {
+        // Esc held in a cutscene, or putting away the item in hand, is not a way back to the title
+        let esc_taken = self.take_keys(inp, dt);
+        // (I always closes the ledger, even when there is nothing left in it to show; exploring, I picks an item instead)
+        let exploring = matches!(self.mode, Mode::Explore { .. });
+        if inp.ledger && !exploring && (self.ledger || self.ledger_has_rows()) {
             self.ledger = !self.ledger;
         }
         if inp.console {
@@ -1655,7 +1877,7 @@ impl Game {
         if inp.save && !title {
             self.save_to("quick", false);
         }
-        if inp.back {
+        if inp.back && !esc_taken {
             if title {
                 self.quit = true;
             } else if self.dirty && !matches!(self.mode, Mode::Ending { .. }) {
@@ -1700,16 +1922,12 @@ impl Game {
             t += dt * if skipping { 3.0 } else { 1.0 };
             if t >= FADE_HALF {
                 if let Some(b) = pending.take() {
-                    self.bg = b;
-                    self.slots = [None, None, None];
-                    self.dismissed.clear();
-                    // whoever is in the new place is there as it comes into view
-                    self.presence_place.clear();
-                    self.sync_presence();
+                    self.arrive(b);
                 }
             }
             if t >= FADE_HALF * 2.0 {
-                self.run();
+                // (arriving somewhere is a safe point for a cutscene)
+                self.run_on();
             } else {
                 self.fade = Some((t, pending));
             }
@@ -1732,6 +1950,7 @@ impl Game {
 
         let cps = self.settings.cps();
         let (auto, auto_delay, speaking) = (self.settings.auto, self.settings.auto_delay, self.audio.speaking());
+        let in_cutscene = self.vm.in_cutscene();
         match &mut self.mode {
             Mode::Title { sel } => {
                 let has_save = self.newest.is_some();
@@ -1780,6 +1999,14 @@ impl Game {
             Mode::Say { pages, page, shown, .. } => {
                 let total: usize = pages[*page].iter().map(|l| l.chars().count()).sum();
                 *shown += dt * if skipping { 2000.0 } else { cps };
+                // in a cutscene a finished page moves on by itself after a reading time (a click moves it sooner)
+                if in_cutscene && (*shown as usize) >= total && !speaking {
+                    // (a long, stalled frame counts as a short one: a line is never passed unread)
+                    self.staging.read += dt.min(0.1);
+                    if self.staging.read >= read_time(total) {
+                        go = true;
+                    }
+                }
                 if auto && (*shown as usize) >= total {
                     // a finished page waits a while (longer for more words, and for the voice to finish), then moves on by itself
                     self.auto_t += dt;
@@ -1789,6 +2016,7 @@ impl Game {
                 }
                 if go {
                     self.auto_t = 0.0;
+                    self.staging.read = 0.0;
                     if (*shown as usize) < total {
                         *shown = total as f32;
                     } else if *page + 1 < pages.len() {
@@ -1834,6 +2062,15 @@ impl Game {
                 *t += dt;
                 if (inp.advance || inp.click) && *t > 1.0 {
                     self.to_title();
+                }
+            }
+            Mode::Explore { .. } => self.update_explore(inp, dt),
+            // (a pause is timed: a click does not cut it short)
+            Mode::Wait { left } => {
+                *left -= dt;
+                *left -= if skipping { dt * 7.0 } else { 0.0 };
+                if *left <= 0.0 {
+                    self.run();
                 }
             }
         }
@@ -2524,7 +2761,12 @@ impl Game {
         let world = self.overlay.filter(|_| self.script.world.contains(&bg));
         match world {
             Some(backdrop) => c.clear(backdrop),
-            None => self.draw_bg(c, &bg),
+            None => {
+                self.draw_bg(c, &bg);
+                // the camera's crop of the painting, scaled to the frame
+                let (left, top, zoom) = self.camera_view();
+                look_at(c, left, top, zoom);
+            }
         }
 
         // cast; whoever is not speaking is dimmed (in a 3D world they stand in it instead)
@@ -2535,7 +2777,8 @@ impl Game {
             let dir = self.art_dir.as_deref();
             let Some(def) = self.script.character(&s.who) else { continue };
             let spr = self.sprites.entry(key).or_insert_with(|| art::sprite(def, &s.expr, dir));
-            let x = 72 + i as i32 * art::SPR_W;
+            // (someone crossing the stage is drawn on the way)
+            let x = 72 + i as i32 * art::SPR_W + self.staging.walks.get(&s.who).map_or(0.0, Ease::now) as i32;
             let mut y = 30 + ((1.0 - s.appear) * 18.0) as i32;
             if def.sprite == "a" || self.bg == "axis" {
                 // the Admiral bobs; at the axis, so does everyone
@@ -2544,6 +2787,11 @@ impl Game {
             let dim = speaking.as_ref().map_or(false, |w| w != &s.who);
             c.blit(spr, x, y, dim, (s.appear * 256.0) as u32);
         }
+        if world.is_none() {
+            let (dx, dy) = self.shake_offset();
+            shift(c, dx, dy);
+        }
+        self.render_staging(c);
 
         // hidden for a look at the picture: only an ending stays
         if self.hide_ui && !matches!(self.mode, Mode::Ending { .. }) {
@@ -2606,8 +2854,14 @@ impl Game {
                     c.text_c(W / 2, top + 140 + h, "Press Enter", rgb(150, 160, 220), 2);
                 }
             }
+            Mode::Explore { place } => {
+                let place = place.clone();
+                self.render_explore(c, &place);
+                self.render_hud(c);
+            }
             _ => {}
         }
+        self.render_skip_ring(c);
     }
 
     /// Who has what: every character with something the player may see.
@@ -3401,6 +3655,589 @@ impl Game {
     }
 }
 
+// ------------------------------------------------- cutscenes and the presentation blocks
+
+impl Game {
+    /// The camera's view of the painting now: its top left corner (pixels) and zoom.
+    fn camera_view(&self) -> (f32, f32, f32) {
+        let [x, y, zoom] = self.staging.camera.map(|e| e.now());
+        let zoom = zoom.clamp(1.0, 20.0);
+        let (vw, vh) = (W as f32 / zoom, H as f32 / zoom);
+        // (the view stays on the painting, however near its edge the point is)
+        ((x * W as f32 - vw / 2.0).clamp(0.0, W as f32 - vw), (y * H as f32 - vh / 2.0).clamp(0.0, H as f32 - vh), zoom)
+    }
+
+    /// Where a point of the painting (0..1 across and down) is on screen, through the camera.
+    fn on_screen(&self, fx: f32, fy: f32) -> (f32, f32) {
+        let (left, top, zoom) = self.camera_view();
+        ((fx * W as f32 - left) * zoom, (fy * H as f32 - top) * zoom)
+    }
+
+    /// How far a shake throws the stage this frame; it dies away as it ends.
+    fn shake_offset(&self) -> (i32, i32) {
+        let (left, total, strength) = self.staging.shake;
+        if left <= 0.0 || total <= 0.0 {
+            return (0, 0);
+        }
+        let a = strength * left / total;
+        (((self.time * 71.0).sin() * a).round() as i32, ((self.time * 53.0 + 1.3).cos() * a * 0.7).round() as i32)
+    }
+
+    /// Time passes for the camera, the bars, a shake, a fade and walks; and a
+    /// cutscene that has just ended takes its bars and camera away with it.
+    fn stage_time(&mut self, dt: f32) {
+        let playing = self.vm.in_cutscene();
+        let st = &mut self.staging;
+        if st.in_cutscene && !playing {
+            // (a cutscene leaves the picture as it found it, should its last blocks forget to)
+            if st.bars.to > 0.0 {
+                st.bars.go(0.0, BARS_SECS);
+            }
+            for (e, whole) in st.camera.iter_mut().zip(WHOLE) {
+                if e.to != whole {
+                    e.go(whole, CAMERA_BACK_SECS);
+                }
+            }
+        }
+        st.in_cutscene = playing;
+        for e in st.camera.iter_mut().chain([&mut st.bars, &mut st.veil]) {
+            e.t += dt;
+        }
+        st.shake.0 = (st.shake.0 - dt).max(0.0);
+        for w in st.walks.values_mut() {
+            w.t += dt;
+        }
+        st.walks.retain(|_, w| !w.done());
+    }
+
+    /// Carry out a camera, shake, letterbox or walk block. None of them holds
+    /// the story: the next line is shown while they move.
+    fn stage(&mut self, cmd: Cmd) {
+        // (a cutscene being skipped gets everything at once)
+        let quick = self.staging.skip_depth.is_some();
+        let secs = |s: f32| if quick { 0.0 } else { s.max(0.0) };
+        match cmd {
+            Cmd::Camera { x, y, zoom, secs: s } => {
+                let to = [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), zoom.clamp(1.0, 20.0)];
+                for (e, v) in self.staging.camera.iter_mut().zip(to) {
+                    e.go(v, secs(s));
+                }
+            }
+            Cmd::Shake { secs: s, strength } => {
+                if !quick && s > 0.0 {
+                    self.staging.shake = (s, s, strength.max(0.0));
+                }
+            }
+            Cmd::Letterbox(on) => self.staging.bars.go(if on { 1.0 } else { 0.0 }, secs(BARS_SECS)),
+            Cmd::Walk { who, slot, secs: s } => {
+                let Some(from) = (0..3).find(|i| self.slots[*i].as_ref().map_or(false, |sl| sl.who == who)) else { return };
+                if from == slot || slot > 2 {
+                    return;
+                }
+                // whoever stood there takes the walker's place: the two cross
+                let walker = self.slots[from].take();
+                self.slots[from] = self.slots[slot].take();
+                self.slots[slot] = walker;
+                let s = secs(s);
+                if s > 0.0 {
+                    let gap = (from as f32 - slot as f32) * art::SPR_W as f32;
+                    self.staging.walks.insert(who, Ease { from: gap, to: 0.0, t: 0.0, secs: s });
+                    if let Some(other) = &self.slots[from] {
+                        self.staging.walks.insert(other.who.clone(), Ease { from: -gap, to: 0.0, t: 0.0, secs: s });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A fade block: the veil comes down (black or white) or lifts ("in").
+    /// Whether the story should wait while it does.
+    fn veil(&mut self, to: &str, secs: f32) -> bool {
+        let secs = if self.staging.skip_depth.is_some() { 0.0 } else { secs.max(0.0) };
+        if to == "in" {
+            self.staging.veil.go(0.0, secs);
+        } else {
+            // (from black to white the colour changes at once, and the cover goes on)
+            self.staging.veil_col = if to == "white" { WHITE } else { BLACK };
+            self.staging.veil.go(1.0, secs);
+        }
+        secs > 0.0
+    }
+
+    /// Be in a new place: its painting, the whole of it, and whoever is due there.
+    fn arrive(&mut self, place: String) {
+        self.bg = place;
+        self.slots = [None, None, None];
+        self.dismissed.clear();
+        // whoever is in the new place is there as it comes into view
+        self.presence_place.clear();
+        self.sync_presence();
+        self.staging.camera = WHOLE.map(Ease::at);
+        self.staging.walks.clear();
+    }
+
+    /// While a cutscene is being skipped: a command it passes through at once
+    /// (true), or one to carry out as ever (false). Once the story is out of
+    /// the cutscene, or at something that needs the player, skipping stops.
+    fn skipped(&mut self, cmd: &Cmd) -> bool {
+        let Some(depth) = self.staging.skip_depth else { return false };
+        if self.vm.calls.len() < depth {
+            self.staging.skip_depth = None;
+            self.staging.settle();
+            return false;
+        }
+        match cmd {
+            // (passed, but kept in the history, so what was skipped can still be read)
+            Cmd::Say { who, text } => {
+                self.remember(who, text.clone());
+                true
+            }
+            Cmd::Bg(place) => {
+                if *place != self.bg {
+                    self.arrive(place.clone());
+                }
+                true
+            }
+            Cmd::Wait(_) => true,
+            Cmd::Choice(_) | Cmd::Card(..) | Cmd::End(..) | Cmd::Travel | Cmd::Explore(_) => {
+                self.staging.skip_depth = None;
+                self.staging.settle();
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Esc held in a cutscene fills the ring and, after a second, skips the
+    /// rest of it; exploring, Esc puts away the item in hand. True when Esc
+    /// was used so (it then does not ask about going back to the title).
+    fn take_keys(&mut self, inp: &Input, dt: f32) -> bool {
+        let skippable = self.vm.in_cutscene() && matches!(self.mode, Mode::Say { .. } | Mode::Wait { .. });
+        if !(skippable && inp.back_held) {
+            self.staging.hold = 0.0;
+        }
+        if skippable {
+            if inp.back_held {
+                self.staging.hold += dt;
+                if self.staging.hold >= SKIP_HOLD {
+                    self.staging.hold = 0.0;
+                    self.skip_cutscene();
+                }
+            }
+            return inp.back || inp.back_held;
+        }
+        matches!(self.mode, Mode::Explore { .. }) && inp.back && self.exploring.held.take().is_some()
+    }
+
+    /// Skip the rest of the cutscene playing: everything it does still
+    /// happens, at once, and the story is shown again where it comes back to.
+    fn skip_cutscene(&mut self) {
+        let depth = self.vm.calls.len();
+        if depth == 0 {
+            return;
+        }
+        self.audio.stop_voice();
+        self.staging.skip_depth = Some(depth);
+        self.staging.read = 0.0;
+        self.run();
+        self.staging.skip_depth = None;
+        self.staging.settle();
+    }
+
+    /// The letterbox bars and the veil of a fade, over the stage and under the words.
+    fn render_staging(&self, c: &mut Canvas) {
+        let bars = (self.staging.bars.now() * BAR_H as f32).round() as i32;
+        if bars > 0 {
+            c.rect(0, 0, W, bars, BLACK);
+            c.rect(0, H - bars, W, bars, BLACK);
+        }
+        let veil = self.staging.veil.now();
+        if veil > 0.0 {
+            c.rect_blend(0, 0, W, H, with_alpha(self.staging.veil_col, (veil * 255.0).round() as u32));
+        }
+    }
+
+    /// In a cutscene: "HOLD ESC: SKIP", with a ring that fills while Esc is held.
+    fn render_skip_ring(&self, c: &mut Canvas) {
+        if !self.vm.in_cutscene() || self.hide_ui || !matches!(self.mode, Mode::Say { .. } | Mode::Wait { .. }) {
+            return;
+        }
+        let label = "HOLD ESC: SKIP";
+        let w = label.len() as i32 * 16;
+        // (above the SKIP / AUTO tags when they are shown)
+        let y = if self.skip_on || self.settings.auto { 392 } else { 428 };
+        let x = W - 24 - w;
+        let (cx, cy) = (x - 22, y + 7);
+        c.rect_blend(x - 42, y - 8, w + 56, 30, rgba(8, 8, 28, 160));
+        c.ring(cx, cy, 10, rgb(110, 116, 160));
+        let k = (self.staging.hold / SKIP_HOLD).clamp(0.0, 1.0);
+        let steps = (k * 40.0) as i32;
+        for i in 0..steps {
+            let a = -std::f32::consts::FRAC_PI_2 + i as f32 / 40.0 * std::f32::consts::TAU;
+            c.rect(cx + (a.cos() * 10.0).round() as i32 - 1, cy + (a.sin() * 10.0).round() as i32 - 1, 3, 3, GOLD);
+        }
+        c.text_sh(x, y, label, if k > 0.0 { GOLD } else { rgb(170, 178, 220) }, 2);
+    }
+}
+
+// ------------------------------------------------- exploring a place
+
+impl Game {
+    /// Whether the player is looking round a place (Tab then picks hotspots,
+    /// rather than hiding the text box).
+    #[cfg_attr(not(feature = "world3d"), allow(dead_code))]
+    pub fn exploring(&self) -> bool {
+        matches!(self.mode, Mode::Explore { .. })
+    }
+
+    /// An Explore block: the player looks round the place. False if there is
+    /// nothing there to click or talk to (the story then goes straight on).
+    fn begin_explore(&mut self, i: usize, place: String) -> bool {
+        if self.vm.spots_here(&self.script, &place).is_empty() && self.vm.talkers_here(&self.script, &place).is_empty() {
+            return false;
+        }
+        self.cur_pc = i;
+        if place != self.bg {
+            // the place comes into view first; the block is come to again once it has
+            self.vm.pc = i;
+            self.fade = Some((0.0, Some(place)));
+            return true;
+        }
+        self.sync_presence();
+        self.visited(i);
+        self.exploring = Exploring::default();
+        self.skip_on = false;
+        self.mode = Mode::Explore { place };
+        // (like a choice, a good place to come back to)
+        self.save_to("auto", true);
+        true
+    }
+
+    /// The player's items, as the strip shows them: (thing, how many).
+    fn inventory(&self) -> Vec<(String, i32)> {
+        if self.script.character(&self.script.player).is_none() {
+            return Vec::new();
+        }
+        self.script
+            .things
+            .iter()
+            .filter(|t| t.kind == "item" && !t.hidden)
+            .map(|t| (t.id.clone(), self.vm.has(&self.script, &self.script.player, &t.id)))
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    }
+
+    /// What can be clicked in the place, where on screen (x, y, w, h), and its name:
+    /// the hotspots (through the camera), the people to talk to, and the items in the strip.
+    fn explore_targets(&self, place: &str) -> Vec<(Target, [i32; 4], String)> {
+        let mut out = Vec::new();
+        for sp in self.vm.spots_here(&self.script, place) {
+            let (x0, y0) = self.on_screen(sp.x, sp.y);
+            let (x1, y1) = self.on_screen(sp.x + sp.w, sp.y + sp.h);
+            let label = if sp.label.is_empty() { sp.id.clone() } else { sp.label.clone() };
+            out.push((Target::Spot(sp.id.clone()), [x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32], label));
+        }
+        let mut tags = 0;
+        for (who, _) in self.vm.talkers_here(&self.script, place) {
+            let name = self.speaker(&who).0;
+            // over their portrait if they are on stage, else a name tag down the right
+            let rect = match (0..3).find(|i| self.slots[*i].as_ref().map_or(false, |s| s.who == who)) {
+                Some(i) => [72 + i as i32 * art::SPR_W + 88, 70, art::SPR_W - 176, 380],
+                None => {
+                    tags += 1;
+                    [W - 252, 56 + (tags - 1) * 42, 228, 34]
+                }
+            };
+            out.push((Target::Talker(who), rect, if name.is_empty() { "someone".into() } else { name }));
+        }
+        for (k, (thing, n)) in self.inventory().into_iter().take(ITEMS_FIT).enumerate() {
+            let label = self.thing_label(&thing);
+            out.push((Target::Item(thing), item_rect(k), if n > 1 { format!("{} x{}", label, n) } else { label }));
+        }
+        out
+    }
+
+    /// What is under the pointer: the strip and the people first (they are
+    /// drawn over the painting), then the smallest hotspot there.
+    fn explore_hit(targets: &[(Target, [i32; 4], String)], (mx, my): (i32, i32)) -> Option<Target> {
+        let inside = |r: &[i32; 4]| mx >= r[0] && my >= r[1] && mx < r[0] + r[2] && my < r[1] + r[3];
+        let over = |t: &Target| !matches!(t, Target::Spot(_));
+        targets
+            .iter()
+            .find(|(t, r, _)| over(t) && inside(r))
+            .or_else(|| targets.iter().filter(|(t, r, _)| !over(t) && inside(r)).min_by_key(|(_, r, _)| r[2] * r[3]))
+            .map(|(t, _, _)| t.clone())
+    }
+
+    /// What the label says over a target, with the item in hand in mind.
+    fn target_words(&self, t: &Target, label: &str) -> String {
+        let held = self.exploring.held.as_deref().map(|h| self.thing_label(h));
+        match (t, held) {
+            (Target::Talker(_), _) => format!("Talk to {}", label),
+            (Target::Item(x), Some(h)) if self.exploring.held.as_deref() == Some(x.as_str()) => format!("Put away {}", h),
+            (Target::Item(_), Some(h)) => format!("Use {} with {}", h, label),
+            (Target::Spot(_), Some(h)) => format!("Use {} on {}", h, label),
+            _ => label.to_string(),
+        }
+    }
+
+    /// The keys and the mouse while a place is explored: the pointer lights
+    /// what it is over and a click acts on it; Tab picks the next thing and
+    /// Enter acts on it; I takes the next item in hand; a right click (or Esc)
+    /// puts it away.
+    fn update_explore(&mut self, inp: &Input, dt: f32) {
+        let Mode::Explore { place } = &self.mode else { return };
+        let place = place.clone();
+        if let Some((_, t)) = &mut self.exploring.said {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.exploring.said = None;
+            }
+        }
+        let targets = self.explore_targets(&place);
+        let under = Game::explore_hit(&targets, inp.mouse);
+        if inp.mouse_moved || inp.click {
+            self.exploring.focus = under.clone();
+            self.exploring.by_mouse = true;
+            self.exploring.mouse = inp.mouse;
+        }
+        // (what was lit may be gone: taken, used up)
+        if self.exploring.focus.as_ref().map_or(false, |f| !targets.iter().any(|(t, _, _)| t == f)) {
+            self.exploring.focus = None;
+        }
+        let items = self.inventory();
+        if self.exploring.held.as_ref().map_or(false, |h| !items.iter().any(|(t, _)| t == h)) {
+            self.exploring.held = None;
+        }
+        if inp.right_click {
+            self.exploring.held = None;
+        }
+        if inp.ledger && !items.is_empty() {
+            let at = self.exploring.held.as_ref().and_then(|h| items.iter().position(|(t, _)| t == h));
+            self.exploring.held = match at {
+                None => Some(items[0].0.clone()),
+                Some(i) => items.get(i + 1).map(|(t, _)| t.clone()),
+            };
+        }
+        if inp.tab && !targets.is_empty() {
+            let at = self.exploring.focus.as_ref().and_then(|f| targets.iter().position(|(t, _, _)| t == f));
+            self.exploring.focus = Some(targets[at.map_or(0, |i| (i + 1) % targets.len())].0.clone());
+            self.exploring.by_mouse = false;
+        }
+        if inp.click {
+            self.exploring.said = None;
+            match under {
+                Some(t) => self.explore_act(&place, t),
+                // (a click on nothing puts the item in hand away)
+                None => self.exploring.held = None,
+            }
+        } else if inp.advance {
+            match self.exploring.focus.clone() {
+                Some(t) => {
+                    self.exploring.said = None;
+                    self.explore_act(&place, t);
+                }
+                None => {
+                    self.exploring.focus = targets.first().map(|(t, _, _)| t.clone());
+                    self.exploring.by_mouse = false;
+                }
+            }
+        }
+    }
+
+    /// Click something in the place: a hotspot (with the item in hand, if
+    /// any), someone to talk to, or an item (taking it in hand, or using the
+    /// one in hand with it).
+    fn explore_act(&mut self, place: &str, t: Target) {
+        match t {
+            Target::Spot(id) => {
+                let held = self.exploring.held.clone();
+                let out = self.vm.click_spot(&self.script, place, &id, held.as_deref());
+                self.dirty = true;
+                let changes = std::mem::take(&mut self.vm.changes);
+                self.tell_changes(&changes);
+                self.collect_goal_news();
+                if out.goto.is_some() {
+                    self.move_on(out.say, true);
+                } else if !self.after_explore_action(&out.say) {
+                    self.exploring.said = Some((out.say.clone(), 2.5 + out.say.chars().count() as f32 * 0.05));
+                }
+            }
+            Target::Talker(who) => {
+                if self.vm.talk_to(&self.script, place, &who).is_some() {
+                    self.dirty = true;
+                    self.move_on(String::new(), true);
+                }
+            }
+            Target::Item(thing) => self.use_item(&thing),
+        }
+    }
+
+    /// After something done in a place that did not lead on: a cutscene that
+    /// has become due plays now (once what was said has been read), and comes
+    /// back to the place. Whether one did.
+    fn after_explore_action(&mut self, say: &str) -> bool {
+        if self.vm.due_cutscene(&self.script).is_none() {
+            return false;
+        }
+        // (back to the Explore block itself, which shows the place again)
+        self.vm.pc = self.cur_pc;
+        self.move_on(say.to_string(), false);
+        true
+    }
+
+    /// An item clicked: taken in hand; or, with another in hand, the two put
+    /// together if a known recipe uses both ("These don't go together" if none does).
+    fn use_item(&mut self, thing: &str) {
+        let h = match self.exploring.held.take() {
+            None => {
+                self.exploring.held = Some(thing.to_string());
+                return;
+            }
+            // (the item in hand clicked again is put away)
+            Some(h) if h == thing => return,
+            Some(h) => h,
+        };
+        let say = match self.vm.recipe_combining(&self.script, &h, thing).map(|r| (r.id.clone(), r.label.clone())) {
+            None => "These don't go together.".to_string(),
+            Some((id, label)) => {
+                let player = self.script.player.clone();
+                match self.vm.craft(&self.script, &player, &id) {
+                    Ok(()) => {
+                        self.dirty = true;
+                        let changes = std::mem::take(&mut self.vm.changes);
+                        self.tell_changes(&changes);
+                        self.collect_goal_news();
+                        let made = format!("Made: {}", label);
+                        if self.after_explore_action(&made) {
+                            return;
+                        }
+                        made
+                    }
+                    Err(why) => format!("{}: {}", label, why),
+                }
+            }
+        };
+        self.exploring.said = Some((say, 3.0));
+    }
+
+    /// Leave the place being explored and go on with the story (from where
+    /// the VM now is), saying first what the click said, if anything.
+    /// `led`: the click led to another scene (a save then resumes there).
+    fn move_on(&mut self, say: String, led: bool) {
+        self.exploring = Exploring::default();
+        if say.trim().is_empty() {
+            self.run_on();
+            return;
+        }
+        if led {
+            self.cur_pc = self.vm.pc;
+        }
+        // said as a line of narration, read before the story goes on (or a due cutscene plays)
+        self.remember(NARRATOR, say.clone());
+        self.auto_t = 0.0;
+        self.staging.read = 0.0;
+        self.say_read = true;
+        self.skip_noted = false;
+        let lines = wrap(&say, COLS);
+        self.mode = Mode::Say { who: NARRATOR.to_string(), pages: lines.chunks(LINES).map(|c| c.to_vec()).collect(), page: 0, shown: 0.0 };
+    }
+
+    /// A headless run explores as the VM's own rule does: the first thing that
+    /// leads on; if nothing does, the story goes on past the block.
+    pub fn auto_explore(&mut self) {
+        let Mode::Explore { place } = &self.mode else { return };
+        let place = place.clone();
+        let led = self.vm.auto_explore(&self.script, &place);
+        let changes = std::mem::take(&mut self.vm.changes);
+        self.tell_changes(&changes);
+        self.collect_goal_news();
+        self.exploring = Exploring::default();
+        if led.is_none() {
+            self.vm.pc = self.cur_pc + 1;
+        }
+        self.run_on();
+    }
+
+    /// The place being explored: marks on its hotspots, the people to talk
+    /// to, the inventory strip, what was said, and the label of what is lit.
+    fn render_explore(&self, c: &mut Canvas, place: &str) {
+        let targets = self.explore_targets(place);
+        let lit = self.exploring.focus.as_ref();
+        for (t, r, label) in &targets {
+            let on = lit == Some(t);
+            match t {
+                Target::Spot(_) => corners(c, *r, if on { GOLD } else { rgba(236, 240, 255, 130) }, if on { 3 } else { 2 }),
+                Target::Talker(who) if self.slots.iter().flatten().any(|s| &s.who == who) => {
+                    if on {
+                        corners(c, *r, GOLD, 3);
+                    }
+                }
+                Target::Talker(_) => {
+                    c.panel(r[0], r[1], r[2], r[3]);
+                    c.text_sh(r[0] + 14, r[1] + 9, &fit_text(&format!("Talk: {}", label), 12), if on { GOLD } else { WHITE }, 2);
+                }
+                Target::Item(_) => {}
+            }
+        }
+        let mut bottom = H - 8;
+        if self.script.character(&self.script.player).is_some() {
+            bottom = STRIP_Y - 8;
+            c.panel(24, STRIP_Y, W - 48, STRIP_H);
+            let items = self.inventory();
+            if items.is_empty() {
+                c.text_sh(44, STRIP_Y + 20, "Nothing in your pockets yet.", rgb(150, 160, 220), 2);
+            }
+            for (t, r, label) in targets.iter().filter(|(t, _, _)| matches!(t, Target::Item(_))) {
+                let Target::Item(thing) = t else { continue };
+                let held = self.exploring.held.as_deref() == Some(thing.as_str());
+                let on = lit == Some(t);
+                c.rect_blend(r[0], r[1], r[2], r[3], rgba(70, 92, 200, if held { 210 } else if on { 140 } else { 70 }));
+                c.frame(r[0], r[1], r[2], r[3], if held { GOLD } else if on { WHITE } else { rgb(104, 122, 204) });
+                c.text_c(r[0] + r[2] / 2, r[1] + 12, &fit_text(label, 9), if held { GOLD } else { WHITE }, 2);
+            }
+            if items.len() > ITEMS_FIT {
+                c.text_sh(W - 92, STRIP_Y + 20, &format!("+{}", items.len() - ITEMS_FIT), rgb(200, 210, 255), 2);
+            }
+        }
+        // what the last click said; else how to play
+        match &self.exploring.said {
+            Some((say, _)) => {
+                let lines: Vec<String> = wrap(say, 66).into_iter().take(2).collect();
+                let h = 20 + lines.len() as i32 * 26;
+                c.panel(24, bottom - h, W - 48, h);
+                for (i, line) in lines.iter().enumerate() {
+                    c.text_sh(48, bottom - h + 12 + i as i32 * 26, line, WHITE, 2);
+                }
+            }
+            None => {
+                let hint = match &self.exploring.held {
+                    Some(h) => fit_text(&format!("In hand: {}. Click where to use it.  Esc: put away", self.thing_label(h)), 68),
+                    None => "Click: look, take, go   Tab: next   Enter: click   I: items".to_string(),
+                };
+                let w = hint.chars().count() as i32 * 16 + 24;
+                c.rect_blend(W / 2 - w / 2, bottom - 30, w, 28, rgba(8, 8, 28, 160));
+                c.text_c(W / 2, bottom - 24, &hint, rgb(200, 210, 255), 2);
+            }
+        }
+        // the label of what is lit: by the pointer, or over what Tab picked
+        if let Some((t, r, label)) = targets.iter().find(|(t, _, _)| lit == Some(t)) {
+            let words = fit_text(&self.target_words(t, label), 60);
+            let w = words.chars().count() as i32 * 16 + 24;
+            // (over what Tab picked, or just inside it where the clock would be in the way)
+            let (x, y) = if self.exploring.by_mouse {
+                (self.exploring.mouse.0 + 18, self.exploring.mouse.1 + 22)
+            } else {
+                (r[0] + r[2] / 2 - w / 2, if r[1] - 42 < 48 { r[1] + 8 } else { r[1] - 42 })
+            };
+            let (x, y) = (x.clamp(8, W - w - 8), y.clamp(8, H - 44));
+            c.panel(x, y, w, 36);
+            c.text_sh(x + 12, y + 10, &words, GOLD, 2);
+        }
+    }
+}
+
 impl Drop for Game {
     /// However the game ends (a closed window, a 3D presenter shutting
     /// down), what was played since the last save is kept in the auto slot.
@@ -3657,6 +4494,10 @@ end Done | .
             }
             if matches!(g.mode, Mode::Choice { .. }) {
                 g.pick(0);
+                settle(&mut g);
+            } else if g.exploring() {
+                // (the pantry is explored as a headless run explores it)
+                g.auto_explore();
                 settle(&mut g);
             } else {
                 advance(&mut g);
@@ -4433,6 +5274,371 @@ end Other | Away.
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    const ROOMS: &str = "title Rooms
+clock 08:00 | 1
+character p | Pip | #c8b4ff | p
+character c | Cook | #ffb070 | c
+player p
+item key | Brass key | 0
+item cloth | Cloth | 0
+item thread | Thread | 0
+item rope | Rope | 0
+item sash | Sash | 0
+holds p | key 1 | cloth 1 | rope 1
+schedule c | 05:00 pantry
+var heat | Heat | 0
+recipe sash | A sash | needs cloth 1, thread 1 | makes sash 1
+spot pantry shelf | The shelf | 0.05 0.2 0.25 0.35 | look Jars, and a reel of thread. | take thread 1
+spot pantry box | The box | 0.62 0.1 0.15 0.15 | look A locked box.
+use pantry box | key | say The box opens. | goto opened | consume
+use pantry box | rope | say You tie it shut. | add heat 1
+spot pantry door | The door | 0.85 0.1 0.14 0.8 | look The hall. | go hall
+talk c | pantry | chat
+
+*start
+bg pantry
+show c neutral center
+c: Have a look round.
+explore
+
+*chat
+c: Hello.
+explore pantry
+
+*opened
+n: Opened.
+end Opened | .
+
+*hall
+end Hall | .
+
+*bell
+cutscene heat >= 1
+letterbox on
+n: The bell.
+letterbox off
+";
+
+    /// Where things are on screen in ROOMS: the shelf, the box, the door, the
+    /// cook (on stage in the middle), and the n-th item of the strip.
+    const SHELF: (i32, i32) = (200, 240);
+    const BOX: (i32, i32) = (800, 113);
+    const DOOR: (i32, i32) = (1060, 300);
+    const COOK: (i32, i32) = (576, 260);
+    fn item_at(k: usize) -> (i32, i32) {
+        let r = item_rect(k);
+        (r[0] + r[2] / 2, r[1] + r[3] / 2)
+    }
+
+    fn click_at(g: &mut Game, at: (i32, i32)) {
+        press(g, Input { mouse: at, mouse_moved: true, ..Input::default() });
+        press(g, Input { mouse: at, click: true, ..Input::default() });
+    }
+
+    /// What the last click in the place said.
+    fn said(g: &Game) -> Option<String> {
+        g.exploring.said.as_ref().map(|(s, _)| s.clone())
+    }
+
+    /// From a new game of ROOMS to the pantry, being explored.
+    fn in_pantry() -> Game {
+        let mut g = game(ROOMS);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Have a look round."));
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        g
+    }
+
+    #[test]
+    fn exploring_a_place_looks_takes_uses_goes_and_talks() {
+        let mut g = in_pantry();
+        // the pointer lights what it is over, and the label says it
+        press(&mut g, Input { mouse: SHELF, mouse_moved: true, ..Input::default() });
+        assert_eq!(g.exploring.focus, Some(Target::Spot("shelf".into())));
+        // a click looks, and takes what can be taken: the spot is gone afterwards
+        click_at(&mut g, SHELF);
+        assert_eq!(said(&g).as_deref(), Some("Jars, and a reel of thread."));
+        assert_eq!(g.vm.has(&g.script, "p", "thread"), 1);
+        assert!(g.vm.spots_here(&g.script, "pantry").iter().all(|s| s.id != "shelf"));
+        assert!(g.exchanges.iter().any(|e| e == "p thread +1"), "{:?}", g.exchanges);
+        // a look that leads nowhere keeps the place
+        click_at(&mut g, BOX);
+        assert_eq!((said(&g).as_deref(), g.kind()), (Some("A locked box."), "explore"));
+        // with an item in hand that does nothing there: nothing happens
+        click_at(&mut g, item_at(1));
+        assert_eq!(g.exploring.held.as_deref(), Some("cloth"));
+        press(&mut g, Input { mouse: DOOR, mouse_moved: true, ..Input::default() });
+        let (t, _, label) = g.explore_targets("pantry").into_iter().find(|(t, _, _)| *t == Target::Spot("door".into())).unwrap();
+        assert_eq!(g.target_words(&t, &label), "Use Cloth on The door");
+        click_at(&mut g, DOOR);
+        assert_eq!(said(&g).as_deref(), Some("Nothing happens."));
+        assert_eq!(g.kind(), "explore");
+        // the cook, on stage, is clicked over her portrait to talk to; her scene comes back here
+        click_at(&mut g, COOK);
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Hello."));
+        advance(&mut g);
+        assert!(g.exploring());
+        // using the key on the box: what it says is read, the key is used up, and the story goes on there
+        click_at(&mut g, item_at(0));
+        click_at(&mut g, BOX);
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("The box opens."));
+        assert_eq!(g.vm.has(&g.script, "p", "key"), 0);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Opened."));
+        advance(&mut g);
+        assert_eq!(g.ending_title(), Some("Opened"));
+        // a door: its look is read, then the story goes through it
+        let mut g = in_pantry();
+        click_at(&mut g, DOOR);
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("The hall."));
+        advance(&mut g);
+        assert_eq!(g.ending_title(), Some("Hall"));
+    }
+
+    #[test]
+    fn the_inventory_strip_uses_items_on_spots_and_puts_them_together() {
+        let mut g = in_pantry();
+        click_at(&mut g, SHELF);
+        assert_eq!(g.inventory(), [("key".to_string(), 1), ("cloth".to_string(), 1), ("thread".to_string(), 1), ("rope".to_string(), 1)]);
+        // two things no recipe puts together
+        click_at(&mut g, item_at(0));
+        click_at(&mut g, item_at(3));
+        assert_eq!(said(&g).as_deref(), Some("These don't go together."));
+        assert_eq!(g.exploring.held, None);
+        // the cloth with the thread: a known recipe uses both, so it is made
+        click_at(&mut g, item_at(2));
+        click_at(&mut g, item_at(1));
+        assert_eq!(said(&g).as_deref(), Some("Made: A sash"));
+        assert_eq!((g.vm.has(&g.script, "p", "sash"), g.vm.has(&g.script, "p", "cloth"), g.vm.value(&g.script, "crafted.sash")), (1, 0, 1));
+        assert!(g.goal_log.iter().any(|l| l.ends_with("crafted sash")), "{:?}", g.goal_log);
+        // the item in hand clicked again, a right click, and Esc all put it away (Esc not asking about the title)
+        click_at(&mut g, item_at(0));
+        click_at(&mut g, item_at(0));
+        assert_eq!(g.exploring.held, None);
+        click_at(&mut g, item_at(0));
+        press(&mut g, Input { right_click: true, ..Input::default() });
+        assert_eq!(g.exploring.held, None);
+        click_at(&mut g, item_at(0));
+        press(&mut g, Input { back: true, back_held: true, ..Input::default() });
+        assert!(g.exploring.held.is_none() && !g.confirm);
+        // I goes through the items in hand, and back to none
+        let items = g.inventory().len();
+        press(&mut g, Input { ledger: true, ..Input::default() });
+        assert_eq!(g.exploring.held.as_deref(), Some("key"));
+        assert!(!g.ledger, "exploring, I is for items, not the ledger");
+        for _ in 0..items {
+            press(&mut g, Input { ledger: true, ..Input::default() });
+        }
+        assert_eq!(g.exploring.held, None);
+        // the rope on the box: what it says is read first, then the cutscene it set off plays, then the pantry is back
+        press(&mut g, Input { ledger: true, ..Input::default() });
+        press(&mut g, Input { ledger: true, ..Input::default() });
+        assert_eq!(g.exploring.held.as_deref(), Some("rope"));
+        // (by the keyboard: Tab to the box, Enter to use the rope on it)
+        press(&mut g, Input { mouse: (300, 500), mouse_moved: true, ..Input::default() });
+        assert_eq!(g.exploring.focus, None);
+        press(&mut g, Input { tab: true, ..Input::default() });
+        assert_eq!(g.exploring.focus, Some(Target::Spot("box".into())));
+        press(&mut g, Input { advance: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("You tie it shut."));
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("The bell."));
+        assert!(g.vm.in_cutscene());
+        advance(&mut g);
+        assert!(g.exploring() && !g.vm.in_cutscene());
+        assert_eq!((g.var("heat"), g.vm.value(&g.script, "seen.bell")), (1, 1));
+        // saved while exploring, it comes back to the place
+        let dir = temp("explore-save");
+        g.set_save_dir(dir.clone(), None);
+        press(&mut g, Input { save: true, ..Input::default() });
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert!(g.exploring(), "{}", g.kind());
+        assert_eq!(g.vm.has(&g.script, "p", "sash"), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const BELLS: &str = "title Bells
+var heat | Heat
+var rung | Rung
+
+*start
+n: One.
+add heat 1
+n: Two.
+event moved
+bg pantry
+n: Three.
+n: Four.
+end Done | .
+
+*bell
+cutscene heat >= 1 | every
+add rung 1
+n: A bell.
+
+*arrival
+cutscene event.moved == 1 | priority 5
+n: Somewhere new.
+";
+
+    #[test]
+    fn cutscenes_play_at_safe_points_once_or_every_time_and_come_back_to_the_very_place() {
+        let mut g = game(BELLS);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Two."));
+        // after a line is read
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A bell."));
+        // ... and on arriving in a new place (the higher priority first)
+        advance(&mut g);
+        assert_eq!((line(&g).as_deref(), g.bg.as_str()), (Some("Somewhere new."), "pantry"));
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Three."), "back at the very place it left: not past it, not the bell again before a line");
+        // an `every` cutscene plays again once the story has moved on; a `once` one never does
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A bell."));
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Four."));
+        assert_eq!((g.vm.value(&g.script, "seen.bell"), g.vm.value(&g.script, "seen.arrival"), g.var("rung")), (2, 1, 2));
+    }
+
+    const SKIPPED: &str = "title Skipped
+var heat | Heat
+
+*start
+bg study
+n: One.
+add heat 1
+n: Two.
+n: Three.
+end Done | .
+
+*bell
+cutscene heat >= 1
+letterbox on
+camera 0.3 0.4 2 | 1
+n: A.
+wait 3
+add heat 5
+bg pantry
+n: B.
+fade black | 1
+fade in | 1
+letterbox off
+n: C.
+";
+
+    #[test]
+    fn holding_esc_skips_a_cutscene_and_everything_it_does_still_happens() {
+        let mut g = game(SKIPPED);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A."));
+        // a press of Esc alone does nothing in a cutscene (it does not ask about the title)
+        press(&mut g, Input { back: true, back_held: true, ..Input::default() });
+        assert!(!g.confirm);
+        g.update(&Input { back_held: true, ..Input::default() }, 0.5);
+        assert!(g.vm.in_cutscene() && g.staging.hold > 0.4);
+        g.update(&Input { back_held: true, ..Input::default() }, 0.6);
+        assert_eq!(line(&g).as_deref(), Some("Three."));
+        assert!(!g.vm.in_cutscene());
+        assert_eq!((g.var("heat"), g.bg.as_str()), (6, "pantry"));
+        // the picture is as the cutscene left it: bars gone, veil lifted; the camera then comes back
+        assert_eq!((g.staging.bars.now(), g.staging.veil.now()), (0.0, 0.0));
+        let skipped: Vec<&str> = g.backlog.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(skipped.ends_with(&["A.", "B.", "C.", "Three."]), "the lines skipped are in the history: {:?}", skipped);
+        g.update(&Input::default(), 1.0);
+        assert_eq!(g.camera_view(), (0.0, 0.0, 1.0));
+        // letting go before the second is up skips nothing
+        let mut g = game(SKIPPED);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        g.update(&Input { back_held: true, ..Input::default() }, 0.7);
+        g.update(&Input::default(), 0.1);
+        g.update(&Input { back_held: true, ..Input::default() }, 0.7);
+        assert_eq!(line(&g).as_deref(), Some("A."));
+    }
+
+    #[test]
+    fn the_camera_bars_waits_fades_and_walks_move_over_time() {
+        let story = "title Staged
+character q | Quince | #ffd27f | q
+
+*start
+bg pantry
+show q neutral left
+n: Here.
+letterbox on
+camera 0.25 0.5 2 | 2
+walk q right | 1
+n: Look.
+wait 1.5
+fade white | 1
+n: Bright.
+fade in | 1
+end Done | .
+";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!((g.staging.bars.now(), g.camera_view()), (0.0, (0.0, 0.0, 1.0)));
+        press(&mut g, Input { advance: true, ..Input::default() });
+        // the bars slide in over half a second; the camera takes its two
+        assert_eq!(line(&g).as_deref(), Some("Look."));
+        assert!(g.slots[2].as_ref().map_or(false, |s| s.who == "q") && g.slots[0].is_none());
+        let (bars0, walk0) = (g.staging.bars.now(), g.staging.walks.get("q").map(Ease::now));
+        assert!(bars0 == 0.0 && walk0 == Some(-2.0 * art::SPR_W as f32), "{} {:?}", bars0, walk0);
+        g.update(&Input::default(), 0.25);
+        let bars1 = g.staging.bars.now();
+        assert!(bars1 > 0.2 && bars1 < 0.8, "{}", bars1);
+        let zoom1 = g.camera_view().2;
+        assert!(zoom1 > 1.0 && zoom1 < 1.3, "{}", zoom1);
+        g.update(&Input::default(), 0.5);
+        assert_eq!(g.staging.bars.now(), 1.0);
+        g.update(&Input::default(), 0.5);
+        assert!(g.staging.walks.is_empty(), "the walk is over after its second");
+        g.update(&Input::default(), 1.0);
+        // (the point near the left edge: the view keeps to the painting)
+        assert_eq!(g.camera_view(), (0.0, H as f32 / 4.0, 2.0));
+        // a wait holds the story for its time, and a click does not cut it short
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert_eq!(g.kind(), "wait");
+        press(&mut g, Input { click: true, ..Input::default() });
+        g.update(&Input::default(), 1.0);
+        assert_eq!(g.kind(), "wait");
+        g.update(&Input::default(), 0.6);
+        // a fade takes its time too, and leaves its veil on
+        assert_eq!(g.kind(), "wait");
+        g.update(&Input::default(), 1.1);
+        assert_eq!((line(&g).as_deref(), g.staging.veil.now(), g.staging.veil_col), (Some("Bright."), 1.0, WHITE));
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.ending_title(), Some("Done"));
+        assert_eq!(g.staging.veil.now(), 0.0);
+    }
+
+    #[test]
+    fn a_headless_run_explores_as_the_vm_does() {
+        let mut g = in_pantry();
+        // (the first spot that leads on, in the story's order: the box, with the key held)
+        g.auto_explore();
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Opened."));
+    }
+
     #[test]
     fn every_screen_over_the_game_draws() {
         // BSAS_SHOTS=dir writes each one as a picture, to look at
@@ -4532,6 +5738,26 @@ end Other | Away.
         advance(&mut g);
         advance(&mut g);
         shoot(&mut g, "map_parchment");
+        // a place being explored: an item in hand, the label by the pointer, the strip, what was said
+        let mut g = in_pantry();
+        click_at(&mut g, SHELF);
+        click_at(&mut g, item_at(3));
+        press(&mut g, Input { mouse: BOX, mouse_moved: true, ..Input::default() });
+        shoot(&mut g, "explore");
+        press(&mut g, Input { mouse: (300, 500), mouse_moved: true, ..Input::default() });
+        press(&mut g, Input { tab: true, ..Input::default() });
+        press(&mut g, Input { tab: true, ..Input::default() });
+        press(&mut g, Input { tab: true, ..Input::default() });
+        shoot(&mut g, "explore_keys");
+        // a cutscene: letterboxed, the camera in close, Esc being held
+        let mut g = game(SKIPPED);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        g.update(&Input::default(), 1.0);
+        g.update(&Input { back_held: true, ..Input::default() }, 0.6);
+        shoot(&mut g, "cutscene");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
