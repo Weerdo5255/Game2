@@ -1,8 +1,9 @@
 // End-to-end test of the editor's conveniences, in a real browser: editing
 // blocks from the keyboard, the jump palette and back/forward, "Comes from",
 // Find's options, copy and paste (also between stories), Play from here with
-// chosen values, the AI dialog's Stop button and kept tries, and the editor
-// remembering where you were.
+// chosen values, the AI dialog's Stop button and kept tries, leaving the
+// full-screen views, stepping through the problems (F8), the help panel,
+// and the editor remembering where you were.
 //
 //   cargo build && node tools/editor_qol_e2e.js [screenshot-dir]
 //
@@ -278,6 +279,56 @@ let server = null, browser = null;
   await p.waitForFunction(() => !ai.busy);
   assert(!(await p.isVisible('#aiDlg')), 'closing the dialog while it works stops the request too');
   await p.unroute('**/api/ai/character');
+
+  // ---- leaving the full-screen views: the jump palette and Esc go back to the graph
+  await p.click('#mapBtn');
+  assert(await p.isVisible('#mapView'), 'the Map is open');
+  await unfocus();
+  await p.keyboard.press('Control+p');
+  await p.waitForSelector('#jump.show #jumpQ:focus');
+  await p.fill('#jumpQ', 'duel_swan');
+  await p.waitForFunction(() => (document.querySelector('#jump .row.on b') || {}).textContent === 'duel_swan');
+  await p.keyboard.press('Enter');
+  assert(!(await p.isVisible('#mapView')) && await here() === 'duel_swan' && await p.isVisible(`.node[data-i="${await p.evaluate(() => sceneIndex('duel_swan'))}"].sel`), 'Ctrl+P then Enter from the Map closes it and selects the scene on the graph');
+  await p.click('#spotsBtn');
+  await unfocus();
+  await p.keyboard.press('Escape');
+  assert(!(await p.isVisible('#spotView')) && await p.evaluate(() => onGraph()), 'Esc in the Hotspots, with nothing picked, goes back to the graph');
+
+  // ---- stepping through the problems
+  await p.evaluate(() => change(() => [1, 5].forEach(i => doc.scenes[i].items.unshift({ t: 'goto', target: 'no_such_scene' }))));
+  await p.waitForFunction(() => problems.filter(x => x.level === 'error').length >= 2);
+  await p.click('#probBtn');
+  await unfocus();
+  await p.keyboard.press('F8'); await p.keyboard.press('F8');
+  const second = await p.evaluate(() => listedProblems()[1].scene);
+  assert(await here() === second && await p.isVisible('#probs') && await p.evaluate(() => document.querySelector('#probs .prow.cur').dataset.k === '1'), `F8 twice selects the second problem's scene (${second}), with the list still open and the problem marked`);
+  await p.keyboard.press('Shift+F8');
+  assert(await here() === await p.evaluate(() => listedProblems()[0].scene), 'Shift+F8 goes back to the first');
+  await p.check('#errorsOnly');
+  assert(await p.evaluate(() => listedProblems().every(x => x.level === 'error')) && await p.locator('#probs .prow[data-k]').count() === await p.evaluate(() => problems.filter(x => x.level === 'error').length), '"errors only" leaves the warnings out');
+  await p.uncheck('#errorsOnly');
+  await p.click('#probNext');
+  assert(await here() === await p.evaluate(() => listedProblems()[0].scene), 'the › beside the problems button steps too');
+  await p.keyboard.press('Escape');
+  await p.click('#playBtn');
+  assert(await here() === await p.evaluate(() => problems.find(x => x.level === 'error').scene) && (await toastText()).includes('Fix the errors'), 'Play with errors goes to the first error');
+  await p.evaluate(() => undo());
+  await p.waitForFunction(() => !problems.some(x => x.level === 'error'));
+  await p.keyboard.press('Escape');
+
+  // ---- the help panel: ? and F1, its keys from one list
+  await unfocus();
+  await p.keyboard.press('Shift+Slash');
+  assert(await p.isVisible('#help') && await p.locator('#helpKeys tr').count() === await p.evaluate(() => EDITOR_KEYS.length), "'?' opens the help, with a row for every key");
+  const sections = await p.$$eval('#help h3', hs => hs.map(h => h.textContent));
+  assert(['Graph', 'Cast', 'Properties', 'Quests', 'Scenes', 'World', 'Manage', 'Find', 'Keys'].every(s => sections.some(h => h.startsWith(s))), 'its sections follow the bar: ' + sections.join(', '));
+  if (out) await p.screenshot({ path: path.join(out, 'help.png') });
+  await p.keyboard.press('Escape');
+  assert(!(await p.isVisible('#help')), 'Esc closes it');
+  await p.keyboard.press('F1');
+  assert(await p.isVisible('#help'), 'F1 opens it too');
+  await p.click('#helpClose');
 
   // ---- copy and paste, within a story and into another
   await go('soup_yes');

@@ -1053,7 +1053,8 @@ impl State {
         }))
     }
 
-    fn meta(&self) -> Value {
+    /// What the page needs to know about this build and the game's own art.
+    fn meta() -> Value {
         let looks: BTreeMap<&str, BTreeMap<String, String>> = art::SPRITES.iter().map(|s| (*s, art::look_defaults(s))).collect();
         json!({
             "exprs": art::EXPRS, "bgs": art::BACKGROUNDS, "sprites": art::SPRITES,
@@ -1253,7 +1254,7 @@ impl State {
                     // tidy what a hand-edited file may leave loose (a scene in a chapter that was never declared, say)
                     doc.sanitize();
                     let p = problems(&doc, &story);
-                    let mut meta = self.meta();
+                    let mut meta = Self::meta();
                     meta["path"] = json!(story.display().to_string());
                     meta["bgs"] = json!(crate::painting::backgrounds_for(Some(&story)));
                     meta["painted"] = json!(crate::painting::names(&story));
@@ -1739,31 +1740,6 @@ impl State {
     }
 }
 
-/// Every event the story names: started or ended in a scene, by a goal or
-/// a cheat code, or waited for by a condition, an interruption or a goal.
-/// (The same list the editor offers.)
-fn event_names(doc: &Doc) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let mut asked: Vec<&str> = doc.characters.iter().flat_map(|c| c.interrupts.iter().map(|i| i.when.var.as_str())).collect();
-    for g in doc.characters.iter().flat_map(|c| &c.goals) {
-        asked.extend(g.when.iter().chain(&g.done).chain(&g.fail).map(|c| c.var.as_str()));
-    }
-    let actions = doc.characters.iter().flat_map(|c| &c.goals).flat_map(|g| g.steps.iter().chain(&g.on_done).chain(&g.on_fail)).chain(doc.cheats.iter().flat_map(|c| &c.effects));
-    names.extend(actions.filter(|a| a.act == "event" && !a.var.is_empty()).map(|a| a.var.clone()));
-    for item in doc.scenes.iter().flat_map(|s| &s.items) {
-        match item {
-            Item::Event { name, .. } => {
-                names.insert(name.clone());
-            }
-            Item::If { var, .. } => asked.push(var),
-            Item::Choice { options } => asked.extend(options.iter().filter_map(|o| o.cond.as_ref()).map(|c| c.var.as_str())),
-            _ => {}
-        }
-    }
-    names.extend(asked.into_iter().filter_map(|v| v.strip_prefix("event.")).map(str::to_string));
-    names
-}
-
 /// A whole number from the page, kept within what a story can hold.
 fn preset_number(v: &Value, what: &str) -> Result<i64, String> {
     v.as_i64().map(|n| n.clamp(-9999, 9999)).ok_or_else(|| format!("{} needs a whole number", what))
@@ -1771,10 +1747,12 @@ fn preset_number(v: &Value, what: &str) -> Result<i64, String> {
 
 /// The game's command line for "play from here": the story, the scene, and
 /// whatever starting state the writer chose in the editor's "with…" panel,
-/// as `--set ID=N` (a property, `event.NAME` as 1 or 0, or `goal.WHO.ID`
-/// as 1 succeeded or -1 failed), `--time HH:MM`
-/// and `--has WHO:THING=N`. The page's request is checked against the story
-/// here, so a stale or hand-made one cannot hand the game an id it lacks.
+/// as `--set ID=N` (any name `Script::settable` takes: a property,
+/// `event.NAME` as 1 or 0, `goal.WHO.ID`, `quest.ID`, `quest.ID.OBJ`,
+/// `visited.P`, `crafted.R`, `seen.S` or `spot.P.ID`), `--time HH:MM`,
+/// `--has WHO:THING=N` and `--place NAME`. The page's request is checked
+/// against the story here, so a stale or hand-made one cannot hand the game
+/// an id it lacks.
 fn play_args(doc: &Doc, story: &Path, label: &str, procedural: bool, preset: &Value) -> Result<Vec<std::ffi::OsString>, String> {
     if !doc.scenes.iter().any(|s| s.label == label) {
         return Err(format!("no scene called '{}'", label));
@@ -1785,17 +1763,9 @@ fn play_args(doc: &Doc, story: &Path, label: &str, procedural: bool, preset: &Va
         args.push("--procedural".into());
     }
     if let Some(set) = preset["set"].as_object() {
-        let events = event_names(doc);
+        let script = crate::script::Script::compile(doc);
         for (id, v) in set {
-            let goal = |rest: &str| rest.split_once('.').map_or(false, |(who, g)| doc.characters.iter().any(|c| c.id == who && c.goals.iter().any(|x| x.id == g)));
-            let known = match (id.strip_prefix("event."), id.strip_prefix("goal.")) {
-                (Some(e), _) => events.contains(e),
-                (_, Some(rest)) => goal(rest),
-                _ => doc.vars.iter().any(|d| d.id == *id),
-            };
-            if !known {
-                return Err(format!("the story has no property, event or goal called '{}'", id));
-            }
+            script.settable(id)?;
             let n = preset_number(v, id)?;
             args.push("--set".into());
             args.push(format!("{}={}", id, n).into());
@@ -1827,7 +1797,22 @@ fn play_args(doc: &Doc, story: &Path, label: &str, procedural: bool, preset: &Va
         args.push("--has".into());
         args.push(format!("{}:{}={}", who, thing, n).into());
     }
+    if let Some(place) = preset["place"].as_str().filter(|p| !p.is_empty()) {
+        if !story_place(doc, story, place) {
+            return Err(format!("the story has no place called '{}'", place));
+        }
+        args.push("--place".into());
+        args.push(place.into());
+    }
     Ok(args)
+}
+
+/// Can a run start in this place: one on the map, one that has hotspots or
+/// that a scene shows, or a background the game knows?
+fn story_place(doc: &Doc, story: &Path, name: &str) -> bool {
+    let on_map = doc.map.as_ref().map_or(false, |m| m.places.iter().any(|p| p.place == name));
+    let shown = doc.scenes.iter().flat_map(|s| &s.items).any(|it| matches!(it, Item::Bg { name: n } if n == name));
+    on_map || shown || doc.spots.iter().any(|sp| sp.place == name) || known_place(story, name)
 }
 
 fn open_browser(url: &str) {
@@ -1914,6 +1899,10 @@ mod tests {
             "cheats": [{ "code": "LATE", "label": "Later", "effects": [{ "do": "event", "var": "dusk", "on": true }] }],
             "things": [{ "id": "coin", "kind": "item" }],
             "clock": { "start": 420 },
+            "quests": [{ "id": "fetch", "title": "Fetch", "objectives": [{ "id": "ask" }], "on_done": [{ "do": "event", "var": "thanked", "on": true }] }],
+            "recipes": [{ "id": "stew", "outputs": [{ "thing": "coin", "n": 1 }] }],
+            "map": { "places": [{ "place": "yard", "label": "Yard", "scene": "hall" }] },
+            "spots": [{ "place": "yard", "id": "key", "uses": [{ "effects": [{ "do": "event", "var": "unlocked", "on": true }] }] }],
             "scenes": [
                 { "label": "start", "items": [{ "t": "event", "name": "alarm", "on": true }, { "t": "if", "var": "event.fire", "op": "==", "val": 1, "target": "hall" }] },
                 { "label": "hall", "items": [{ "t": "say", "who": "q", "text": "Here." }] },
@@ -1941,6 +1930,26 @@ mod tests {
         // numbers are kept within what a story holds (and a try-out run never touches the player's saves)
         let big = strings(play_args(&doc, Path::new("s.txt"), "hall", false, &json!({ "set": { "trust": 123456 } })).unwrap());
         assert_eq!(big[5..], ["--set", "trust=9999"]);
+        // the adventure parts: quests and their objectives, places been to, recipes made, hotspots taken, where to start
+        let adventure = json!({ "set": { "quest.fetch": 2, "quest.fetch.ask": 1, "visited.yard": 1, "crafted.stew": 3, "spot.yard.key": 1 }, "place": "yard" });
+        let rest = strings(play_args(&doc, Path::new("s.txt"), "hall", false, &adventure).unwrap())[5..].join(" ");
+        for want in ["--set quest.fetch=2", "--set quest.fetch.ask=1", "--set visited.yard=1", "--set crafted.stew=3", "--set spot.yard.key=1", "--place yard"] {
+            assert!(rest.contains(want), "{} missing from {}", want, rest);
+        }
+    }
+
+    #[test]
+    fn the_page_is_told_whether_this_build_shows_3d() {
+        // (the page warns on Play when a story has 3D places and this build cannot show them)
+        assert_eq!(State::meta()["world3d"], json!(cfg!(feature = "world3d")));
+    }
+
+    #[test]
+    fn play_from_here_knows_events_only_a_quest_or_a_hotspot_starts() {
+        let doc = story();
+        let preset = json!({ "set": { "event.thanked": 1, "event.unlocked": 1 } });
+        let rest = strings(play_args(&doc, Path::new("s.txt"), "hall", false, &preset).unwrap()).join(" ");
+        assert!(rest.contains("--set event.thanked=1") && rest.contains("--set event.unlocked=1"), "{}", rest);
     }
 
     #[test]
@@ -1952,6 +1961,11 @@ mod tests {
         assert!(bad(json!({ "set": { "goal.q.lose": 1 } })).contains("goal.q.lose"));
         assert!(bad(json!({ "set": { "goal.v.find": 1 } })).contains("goal.v.find"));
         assert!(bad(json!({ "set": { "trust": "lots" } })).contains("whole number"));
+        // (the game's own check, word for word)
+        assert_eq!(bad(json!({ "set": { "quest.fetch.nosuch": 1 } })), "the story has no property, event, goal, quest, objective, place, recipe, cutscene or hotspot called 'quest.fetch.nosuch'");
+        assert!(bad(json!({ "set": { "spot.yard.door": 1 } })).contains("spot.yard.door"));
+        assert!(bad(json!({ "set": { "visited.moon": 1 } })).contains("visited.moon"));
+        assert!(bad(json!({ "place": "moon" })).contains("'moon'"));
         assert!(bad(json!({ "has": [["v", "coin", 1]] })).contains("'v'"));
         assert!(bad(json!({ "has": [["q", "key", 1]] })).contains("'key'"));
         assert!(bad(json!({ "time": 1440 })).contains("within the day"));

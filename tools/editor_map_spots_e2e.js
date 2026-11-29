@@ -277,7 +277,7 @@ end Done
   assert(/^talk c \| pantry \| pantry_visit$/m.test(text), 'the talk is saved');
   const run = play();
   // (headless, it travels to the first open place, and the key opens the door: used up, and the thread granted)
-  assert(run.some(l => /^exchanges: .*p thread \+1.*p brass -1/.test(l)) && run.some(l => l.startsWith('ending: Done')), `the game travels by the map, uses the key on the door and goes on: ${run.slice(-3).join(' / ')}`);
+  assert(run.some(l => /^exchanges: .*p thread \+1.*p brass -1/.test(l)) && run.some(l => /^ending: (\S+ \| )?Done/.test(l)), `the game travels by the map, uses the key on the door and goes on: ${run.slice(-3).join(' / ')}`);
 
   // ---- reloaded: the same story, and the views draw it again
   // (positions are kept as 32-bit numbers, so they come back as the nearest such number: compare them to a thousandth)

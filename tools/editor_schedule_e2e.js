@@ -104,7 +104,7 @@ end Done
   let moves = (lines.find(l => l.startsWith('schedule:')) || '');
   assert(moves.includes('08:00 q is in pantry') && !moves.includes('study'), 'the game has Quince in the pantry by schedule alone, and not in the study: ' + moves);
   const example = spawnSync(exe, ['--story', path.join(root, 'assets', 'example_schedule.txt'), '--autoplay', '0'], { encoding: 'utf8' }).stdout;
-  assert(example.includes('08:20 q leaves pantry') && example.includes('c arrives in vista') && example.includes('c leaves vista') && example.includes('q is in study') && example.includes('ending: Done'), 'the example story has people leave on time, come running for an event, and go back after it');
+  assert(example.includes('08:20 q leaves pantry') && example.includes('c arrives in vista') && example.includes('c leaves vista') && example.includes('q is in study') && /^ending: (\S+ \| )?Done/m.test(example), 'the example story has people leave on time, come running for an event, and go back after it');
 
   // ---- an Event block brings them to the study; a Time block moves the clock
   await p.evaluate(() => { const si = sceneIndex('start'); select(si, 3, true); });

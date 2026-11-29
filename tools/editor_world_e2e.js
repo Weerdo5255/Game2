@@ -1,5 +1,6 @@
 // End-to-end test of choosing how places are shown (paintings or a 3D
-// world), for a whole story and place by place, in a real browser.
+// world), for a whole story and place by place, in a real browser; and of
+// the World view's undo and redo.
 //
 //   cargo build && node tools/editor_world_e2e.js
 //
@@ -68,9 +69,35 @@ let browser = null;
   assert(exported.story.locales.vista === '3d' && exported.story.render === '', 'and is part of an exported story');
   // the story still plays the same without a window, and reloads the same
   const run = spawnSync(exe, ['--story', main, '--autoplay', '0,0,1,0,0,2,3'], { encoding: 'utf8' });
-  assert(run.stdout.includes("ending: The Admiral's Peace"), 'the story plays exactly as before: ' + run.stdout.trim().split('\n').pop());
+  assert(/^ending: (\S+ \| )?The Admiral's Peace/m.test(run.stdout), 'the story plays exactly as before: ' + run.stdout.trim().split('\n').pop());
   await p.reload({ waitUntil: 'commit' }); await p.waitForSelector('.node');
   assert(await p.evaluate(() => doc.locales.vista === '3d' && doc.render === ''), 'and reloads the same');
+
+  // ---- the World view's undo and redo: placing a part, taking it back, putting it back
+  await p.click('#worldBtn');
+  await p.waitForFunction(() => world.data && world.gl);
+  if (await p.locator('#worldLeft button', { hasText: 'An empty room' }).count()) await p.locator('#worldLeft button', { hasText: 'An empty room' }).click();
+  await p.waitForFunction(() => world.data.parts);
+  const parts = () => p.evaluate(() => world.data.parts.length);
+  const n0 = await parts();
+  await p.click('[data-add-part="box"]');
+  assert(await parts() === n0 + 1 && await p.isDisabled('#worldRedo'), 'a box is placed (nothing to redo yet)');
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+z');
+  assert(await parts() === n0 && await p.isEnabled('#worldRedo'), 'Ctrl+Z takes it back, and Redo is offered');
+  await p.keyboard.press('Control+Shift+z');
+  assert(await parts() === n0 + 1, 'Ctrl+Shift+Z puts it back (it no longer undoes)');
+  await p.click('#worldUndo');
+  await p.keyboard.press('Control+y');
+  assert(await parts() === n0 + 1, 'and so does Ctrl+Y');
+  await p.click('#worldUndo');
+  await p.click('#worldRedo');
+  assert(await parts() === n0 + 1, 'and the Redo button');
+  await p.click('#worldUndo');
+  await p.click('[data-add-part="box"]');
+  assert(await p.isDisabled('#worldRedo') && await p.evaluate(() => world.redo.length === 0), 'a new change leaves nothing to redo');
+  await p.evaluate(() => { world.dirty = false; });
+  await p.click('#worldBtn');
 
   console.log('page errors:', JSON.stringify(errs));
   if (errs.length) process.exitCode = 1;

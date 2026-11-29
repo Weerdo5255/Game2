@@ -40,7 +40,7 @@ let browser = null;
   assert(three.includes('7 scenes') && three.includes("Quince's trust −1…+2") && three.includes('Detente 0…+1'), 'a panel shows what the chapter passes out, as a range over every route: ' + three.match(/passes out(.*?)depends on/)[1]);
   assert(/depends on.*Quince's trust/.test(three), 'and the properties it depends on');
   assert(await p.locator(`${panel('Three:')} .in`).count() === 1 && await p.locator(`${panel('Three:')} .out`).count() === 2, 'with its ways in and its ways out');
-  assert((await p.locator('#edges path').count()) >= 8, 'chapters are wired together on the main graph');
+  assert((await p.evaluate(() => edgeList.length)) >= 8 && (await p.locator('#edges path').count()) > 0, 'chapters are wired together on the main graph');
   await p.screenshot({ path: path.join(out, 'chapters.png') });
 
   // selecting a chapter shows its summary
@@ -143,7 +143,7 @@ let browser = null;
   const text = fs.readFileSync(story, 'utf8');
   assert(/^chapter Three: Below Stairs \| -?\d+ -?\d+ \| The servants compare notes\.$/m.test(text) && text.includes('*share_nothing\n# @chapter Three: Below Stairs\n'), 'chapters, their positions and notes are saved in the story file');
   const run = spawnSync(exe, ['--procedural', '--story', story, '--autoplay', '0,0,1,0,0,2,3'], { encoding: 'utf8' });
-  assert(run.status === 0 && run.stdout.includes("ending: The Admiral's Peace"), 'the game plays the chaptered story exactly as before: ' + run.stdout.trim());
+  assert(run.status === 0 && /^ending: (\S+ \| )?The Admiral's Peace/m.test(run.stdout), 'the game plays the chaptered story exactly as before: ' + run.stdout.trim());
   await p.reload(); await p.waitForSelector('.node.chapter');
   assert(await p.locator('.node.chapter').count() === 8 && (await p.textContent(panel('Three:'))).includes('The servants compare notes.'), 'and it reloads the same');
 
