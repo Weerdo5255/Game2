@@ -115,7 +115,9 @@ each chapter card, before each choice, and when the window is closed;
 **Continue** on the title screen loads the newest save. A save records the
 scene and how far into it the game was, as well as a fingerprint of the
 story, so a story that has been edited since still resumes in the same scene
-(at the same line if it is still there), with a note saying so. A save from
+(at the same line if it is still there, else at the next line, choice, map,
+place to explore or card), with a note saying so. It also keeps how the
+picture was left: the camera, the letterbox bars and a fade's veil. A save from
 a different story is refused. An old `below_stairs.sav` in the working
 directory is still offered by Continue until there is a newer save.
 
@@ -939,8 +941,11 @@ between two places.
 A scene's `travel` block stops the story for the player to pick an open
 place on the map, as a choice does (and, like a choice, it is saved by
 itself and can be saved at). If no place is open the story goes straight on
-past it. While `roam` holds, M opens the same map at any line or choice
-(not in a cutscene), and M or Esc close it again.
+past it, also when the last open place closes while the map is up (by
+something made at the workbench, say). While `roam` holds, M opens the same
+map at any line or choice (not in a cutscene, nor during a `wait` or a timed
+`fade`), and M or Esc close it again. Roaming away from under a fade's veil
+lifts it, since the scene that would have lifted it is left for good.
 
 The map screen shows the places on parchment or over the faded painting,
 the roads between them, the place the story is in ("you are here"), and
@@ -1004,7 +1009,11 @@ any, holds: clicking them goes on to the scene.
 A scene's `explore` block (or `explore pantry`, for a place other than the
 one the story is in) stops the story while the player explores, until a
 `go`, a use's `goto` or a talk leads on; the story goes on from that scene.
-The checks point out a place with nothing that leads on. Taking things and
+The checks point out a place with nothing that leads on. If nothing there
+can lead on, even after taking, using and making what the player could, the
+story goes straight on past the block; the same goes when something done
+there (or made, or cheated) closes the last way on, once what it said has
+been read. Taking things and
 using them needs a player character. Played without a window, an `explore`
 follows the first spot (in the story's order) that leads on, or else talks
 to the first person who can be talked to, or else takes what can be taken
@@ -1027,7 +1036,9 @@ take it in hand, then click a hotspot to use it there; click another item
 to put the two together, which makes whatever known recipe uses both (or
 says "These don't go together", or why the recipe cannot be made now).
 Clicking the item in hand again, a right click, a click on nothing or Esc
-puts it away.
+puts it away. With more items than the strip has room for, its last box
+("More 1/2") turns to the next page of them; the item in hand stays in hand,
+so any two can be put together.
 
 From the keyboard: Tab lights the next hotspot, person or item (in a place
 being explored Tab does not hide the text box), Enter clicks what is lit, I
@@ -1107,10 +1118,11 @@ paintings.
 In a cutscene, lines move on by themselves once there has been time to read
 them (or on a click), and "HOLD ESC: SKIP" is shown: holding Esc for a
 second (the ring fills) skips the rest. Everything it does still happens, at
-once, its lines go into the history, and the story is shown again where the
+once (a cutscene it sets off on the way is played, and skipped, within it),
+its lines go into the history, and the story is shown again where the
 cutscene comes back to (or at a choice inside it, which still waits for the
-player). A press of Esc alone in a cutscene does not offer to go back to the
-title.
+player). A press of Esc alone in a cutscene (at a line, a choice or a map
+inside it) does not offer to go back to the title.
 
 `assets/example_adventure.txt` is a small story that uses the player
 character, quests, crafting, the map, a place to explore and a cutscene.

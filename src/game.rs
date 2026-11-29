@@ -342,6 +342,8 @@ struct Loaded {
     rumours: Vec<(String, String, String)>,
     reveal_goals: bool,
     reveal: bool,
+    /// How the picture was left: the camera (across, down, zoom), the bars, the veil and its colour.
+    stage: Option<([f32; 3], f32, f32, u32)>,
 }
 
 struct Slot {
@@ -645,6 +647,16 @@ fn item_rect(k: usize) -> [i32; 4] {
     [40 + k as i32 * (ITEM_W + 8), STRIP_Y + 8, ITEM_W, STRIP_H - 16]
 }
 
+/// How many items a page of the strip shows, of this many held: all of them
+/// if they fit, else one fewer, the last box turning the page.
+fn strip_page_size(items: usize) -> usize {
+    if items <= ITEMS_FIT {
+        ITEMS_FIT
+    } else {
+        ITEMS_FIT - 1
+    }
+}
+
 /// Something in a place being explored that can be clicked.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
@@ -654,6 +666,8 @@ enum Target {
     Talker(String),
     /// An item of the player's, in the strip.
     Item(String),
+    /// The last box of a strip with more items than fit: the next page of them.
+    More,
 }
 
 /// What exploring a place keeps from one frame to the next.
@@ -668,6 +682,8 @@ struct Exploring {
     mouse: (i32, i32),
     /// What the last click said, and for how many seconds more.
     said: Option<(String, f32)>,
+    /// The page of the inventory strip shown, when there are more items than fit.
+    page: usize,
 }
 
 /// Corner marks around a box: faint for every hotspot, bold for the one lit.
@@ -1484,6 +1500,11 @@ impl Game {
             s += &format!("cmd={:016x}\n", print);
         }
         s += &format!("pc={}\nbg={}\nmusic={}\n", self.cur_pc, self.bg, self.audio.current_music());
+        // how the presentation blocks left the picture (where each was heading: a save does not
+        // catch a pan or a fade halfway), since the blocks that did it are not run again
+        let st = &self.staging;
+        let [cx, cy, zoom] = st.camera.each_ref().map(|e| e.to);
+        s += &format!("stage={}|{}|{}|{}|{}|{:06x}\n", cx, cy, zoom, st.bars.to, st.veil.to, st.veil_col);
         for (i, slot) in self.slots.iter().enumerate() {
             if let Some(sl) = slot {
                 s += &format!("slot{}={},{}{}\n", i, sl.who, sl.expr, if sl.auto { ",auto" } else { "" });
@@ -1595,11 +1616,11 @@ impl Game {
                 let wanted = get("cmd").and_then(|h| u64::from_str_radix(h, 16).ok());
                 // the same line, nearest to where it was
                 let found = range.clone().filter(|i| wanted.is_some() && self.script.cmd_print(*i) == wanted).min_by_key(|i| i.abs_diff(range.start + offset));
-                // failing that, as far into the scene, but at a line, choice or card: never on a command
-                // (a change, a gift) whose effect the save already holds, which would apply it twice
+                // failing that, as far into the scene, but at a line, choice, map, place to explore or card:
+                // never on a command (a change, a gift) whose effect the save already holds, which would apply it twice
                 let pc = found.or_else(|| {
                     let at = self.script.pc_of(label, offset)?;
-                    (at..range.end).find(|i| matches!(self.script.cmds[*i], Cmd::Say { .. } | Cmd::Choice(_) | Cmd::Travel | Cmd::Card(..)))
+                    (at..range.end).find(|i| matches!(self.script.cmds[*i], Cmd::Say { .. } | Cmd::Choice(_) | Cmd::Travel | Cmd::Explore(_) | Cmd::Card(..)))
                 }).unwrap_or(range.start);
                 if pc >= self.script.cmds.len() {
                     return Err(format!("The story has changed: scene '{}' is empty now", label));
@@ -1616,7 +1637,7 @@ impl Game {
         let keys = save_pairs(text);
         let (pc, note) = self.resume_point(&keys)?;
         let stats = Stats::from_pairs(&keys, "stat.");
-        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false };
+        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false, stage: None };
         let vm = &mut l.vm;
         for (k, v) in keys {
             if k.starts_with("stat.") {
@@ -1630,6 +1651,14 @@ impl Game {
                 l.reveal_goals = v == "1";
             } else if k == "reveal" {
                 l.reveal = v == "1";
+            } else if k == "stage" {
+                let parts: Vec<&str> = v.split('|').collect();
+                if let [cx, cy, zoom, bars, veil, col] = parts[..] {
+                    let num = |t: &str| t.parse::<f32>().ok().filter(|n| n.is_finite());
+                    if let (Some(cx), Some(cy), Some(zoom), Some(bars), Some(veil), Ok(col)) = (num(cx), num(cy), num(zoom), num(bars), num(veil), u32::from_str_radix(col, 16)) {
+                        l.stage = Some(([cx.clamp(0.0, 1.0), cy.clamp(0.0, 1.0), zoom.clamp(1.0, 20.0)], bars.clamp(0.0, 1.0), veil.clamp(0.0, 1.0), col));
+                    }
+                }
             } else if k == "bg" {
                 l.bg = v.to_string();
             } else if k == "music" {
@@ -1709,6 +1738,14 @@ impl Game {
         self.rumours = l.rumours;
         self.reveal_goals = l.reveal_goals;
         self.reveal = l.reveal;
+        // the picture as it was: the camera, the bars, and a veil that a fade left down
+        // (a save from before saves kept these comes back to the whole picture, as ever)
+        if let Some((camera, bars, veil, col)) = l.stage {
+            self.staging.camera = camera.map(Ease::at);
+            self.staging.bars = Ease::at(bars);
+            self.staging.veil = Ease::at(veil);
+            self.staging.veil_col = col;
+        }
         if self.ledger && !self.ledger_has_rows() {
             self.ledger = false;
         }
@@ -2050,6 +2087,11 @@ impl Game {
             }
             Mode::Map { sel } => {
                 let at = *sel;
+                // with no place open any more (the workbench, the console) there is nothing to pick: the story goes straight on
+                if !self.vm.map_places(&self.script).iter().any(|p| p.open) {
+                    self.run_on();
+                    return;
+                }
                 let (now, go) = self.map_input(inp, at);
                 if let Mode::Map { sel } = &mut self.mode {
                     *sel = now;
@@ -2286,6 +2328,8 @@ impl Game {
                         self.dismissed.clear();
                         self.presence_place.clear();
                     }
+                    // (a cutscene playing is left for good, as a goto in the story leaves it)
+                    self.vm.calls.clear();
                     self.vm.jump(&self.script, arg(1));
                     self.run();
                     Ok(format!("Gone to scene '{}'", arg(1)))
@@ -3121,8 +3165,9 @@ impl Game {
 
     /// Whether the story is waiting on the player (a line, a choice, a place to
     /// pick), outside a cutscene: then they may turn to the map or the workbench.
+    /// (Not during a pause or a timed fade: the story is not waiting on them then.)
     fn free_to_act(&self) -> bool {
-        !matches!(self.mode, Mode::Title { .. } | Mode::Run | Mode::Card { .. } | Mode::Ending { .. }) && self.fade.is_none() && !self.vm.in_cutscene()
+        !matches!(self.mode, Mode::Title { .. } | Mode::Run | Mode::Card { .. } | Mode::Ending { .. } | Mode::Wait { .. }) && self.fade.is_none() && !self.vm.in_cutscene()
     }
 
     /// Open the journal; on the goals' page when the story has no quests of the player's own.
@@ -3515,7 +3560,11 @@ impl Game {
         let Some(spot) = self.vm.map_places(&self.script).into_iter().nth(sel) else { return };
         match self.vm.travel(&self.script, &spot.place) {
             Ok(()) => {
-                self.menu = None;
+                // (roaming away leaves the scene for good: a fade's veil it left down, for a
+                // `fade in` there that is never come to now, is lifted)
+                if self.menu.take().is_some() {
+                    self.staging.veil = Ease::at(0.0);
+                }
                 self.remember(CHOSE, format!("went to: {}", spot_label(&spot)));
                 let place = spot.place.clone();
                 self.count(|s| {
@@ -3788,14 +3837,18 @@ impl Game {
             return false;
         }
         match cmd {
-            // (passed, but kept in the history, so what was skipped can still be read)
+            // (passed, but kept in the history, so what was skipped can still be read; and, as
+            // when a line is read, a cutscene that has become due plays, skipped along with it)
             Cmd::Say { who, text } => {
                 self.remember(who, text.clone());
+                self.play_due_cutscene();
                 true
             }
+            // (arriving somewhere is a safe point for a cutscene, skipped or not)
             Cmd::Bg(place) => {
                 if *place != self.bg {
                     self.arrive(place.clone());
+                    self.play_due_cutscene();
                 }
                 true
             }
@@ -3811,7 +3864,8 @@ impl Game {
 
     /// Esc held in a cutscene fills the ring and, after a second, skips the
     /// rest of it; exploring, Esc puts away the item in hand. True when Esc
-    /// was used so (it then does not ask about going back to the title).
+    /// was used so, or pressed anywhere in a cutscene (it then does not ask
+    /// about going back to the title).
     fn take_keys(&mut self, inp: &Input, dt: f32) -> bool {
         let skippable = self.vm.in_cutscene() && matches!(self.mode, Mode::Say { .. } | Mode::Wait { .. });
         if !(skippable && inp.back_held) {
@@ -3827,7 +3881,10 @@ impl Game {
             }
             return inp.back || inp.back_held;
         }
-        matches!(self.mode, Mode::Explore { .. }) && inp.back && self.exploring.held.take().is_some()
+        let put_away = matches!(self.mode, Mode::Explore { .. }) && inp.back && self.exploring.held.take().is_some();
+        // (at a choice, a map or a fade inside a cutscene, Esc alone is not a way out either)
+        let in_cutscene = self.vm.in_cutscene() && !matches!(self.mode, Mode::Title { .. } | Mode::Ending { .. });
+        put_away || (in_cutscene && (inp.back || inp.back_held))
     }
 
     /// Skip the rest of the cutscene playing: everything it does still
@@ -3891,10 +3948,47 @@ impl Game {
         matches!(self.mode, Mode::Explore { .. })
     }
 
-    /// An Explore block: the player looks round the place. False if there is
-    /// nothing there to click or talk to (the story then goes straight on).
+    /// Whether anything in a place can still lead on: tried on a copy of the
+    /// story's state as a headless run explores (the first spot or person that
+    /// leads on; else take what can be taken, try each use, look again), and
+    /// also with each recipe the player could make along the way, since the
+    /// strip and the workbench can make things while exploring.
+    fn can_lead_on(&self, place: &str) -> bool {
+        let mut vm = self.vm.clone();
+        let player = self.script.player.clone();
+        let mut made = HashSet::new();
+        loop {
+            if vm.auto_explore(&self.script, place).is_some() {
+                return true;
+            }
+            let craftable = self.script.recipes.iter().find(|r| !made.contains(&r.id) && vm.knows_recipe(&self.script, &r.id) && vm.can_craft(&self.script, &player, &r.id).is_ok());
+            let Some(r) = craftable else { return false };
+            made.insert(r.id.clone());
+            if vm.craft(&self.script, &player, &r.id).is_err() {
+                return false;
+            }
+        }
+    }
+
+    /// While a place is explored: if nothing there can lead on any more (what
+    /// was done there, made or cheated closed the last way on), the story goes
+    /// straight on past the Explore block, as when nothing led on to begin
+    /// with, saying first what the last click said. Whether it went on.
+    fn explore_dead_end(&mut self, say: &str) -> bool {
+        let Mode::Explore { place } = &self.mode else { return false };
+        if self.can_lead_on(&place.clone()) {
+            return false;
+        }
+        self.vm.pc = self.cur_pc + 1;
+        self.move_on(say.to_string(), false);
+        true
+    }
+
+    /// An Explore block: the player looks round the place. False if nothing
+    /// there can lead on, now or after anything the player could do there
+    /// (the story then goes straight on, as it does played without a window).
     fn begin_explore(&mut self, i: usize, place: String) -> bool {
-        if self.vm.spots_here(&self.script, &place).is_empty() && self.vm.talkers_here(&self.script, &place).is_empty() {
+        if !self.can_lead_on(&place) {
             return false;
         }
         self.cur_pc = i;
@@ -3951,9 +4045,17 @@ impl Game {
             };
             out.push((Target::Talker(who), rect, if name.is_empty() { "someone".into() } else { name }));
         }
-        for (k, (thing, n)) in self.inventory().into_iter().take(ITEMS_FIT).enumerate() {
+        // (more items than fit are shown a page at a time; the item in hand stays in hand across pages)
+        let items = self.inventory();
+        let per = strip_page_size(items.len());
+        let pages = items.len().div_ceil(per).max(1);
+        let page = self.exploring.page % pages;
+        for (k, (thing, n)) in items.into_iter().skip(page * per).take(per).enumerate() {
             let label = self.thing_label(&thing);
             out.push((Target::Item(thing), item_rect(k), if n > 1 { format!("{} x{}", label, n) } else { label }));
+        }
+        if pages > 1 {
+            out.push((Target::More, item_rect(ITEMS_FIT - 1), format!("More {}/{}", page + 1, pages)));
         }
         out
     }
@@ -3975,6 +4077,7 @@ impl Game {
         let held = self.exploring.held.as_deref().map(|h| self.thing_label(h));
         match (t, held) {
             (Target::Talker(_), _) => format!("Talk to {}", label),
+            (Target::More, _) => "Next page of items".to_string(),
             (Target::Item(x), Some(h)) if self.exploring.held.as_deref() == Some(x.as_str()) => format!("Put away {}", h),
             (Target::Item(_), Some(h)) => format!("Use {} with {}", h, label),
             (Target::Spot(_), Some(h)) => format!("Use {} on {}", h, label),
@@ -3987,6 +4090,10 @@ impl Game {
     /// Enter acts on it; I takes the next item in hand; a right click (or Esc)
     /// puts it away.
     fn update_explore(&mut self, inp: &Input, dt: f32) {
+        // (the workbench or the console may have closed the last way on since the last frame)
+        if self.explore_dead_end("") {
+            return;
+        }
         let Mode::Explore { place } = &self.mode else { return };
         let place = place.clone();
         if let Some((_, t)) = &mut self.exploring.said {
@@ -4015,10 +4122,12 @@ impl Game {
         }
         if inp.ledger && !items.is_empty() {
             let at = self.exploring.held.as_ref().and_then(|h| items.iter().position(|(t, _)| t == h));
-            self.exploring.held = match at {
-                None => Some(items[0].0.clone()),
-                Some(i) => items.get(i + 1).map(|(t, _)| t.clone()),
-            };
+            let next = at.map_or(0, |i| i + 1);
+            self.exploring.held = items.get(next).map(|(t, _)| t.clone());
+            // (the strip turns to the page the item taken in hand is on)
+            if next < items.len() {
+                self.exploring.page = next / strip_page_size(items.len());
+            }
         }
         if inp.tab && !targets.is_empty() {
             let at = self.exploring.focus.as_ref().and_then(|f| targets.iter().position(|(t, _, _)| t == f));
@@ -4060,7 +4169,7 @@ impl Game {
                 self.collect_goal_news();
                 if out.goto.is_some() {
                     self.move_on(out.say, true);
-                } else if !self.after_explore_action(&out.say) {
+                } else if !self.after_explore_action(&out.say) && !self.explore_dead_end(&out.say) {
                     self.exploring.said = Some((out.say.clone(), 2.5 + out.say.chars().count() as f32 * 0.05));
                 }
             }
@@ -4071,6 +4180,7 @@ impl Game {
                 }
             }
             Target::Item(thing) => self.use_item(&thing),
+            Target::More => self.exploring.page += 1,
         }
     }
 
@@ -4110,7 +4220,7 @@ impl Game {
                         self.tell_changes(&changes);
                         self.collect_goal_news();
                         let made = format!("Made: {}", label);
-                        if self.after_explore_action(&made) {
+                        if self.after_explore_action(&made) || self.explore_dead_end(&made) {
                             return;
                         }
                         made
@@ -4178,7 +4288,7 @@ impl Game {
                     c.panel(r[0], r[1], r[2], r[3]);
                     c.text_sh(r[0] + 14, r[1] + 9, &fit_text(&format!("Talk: {}", label), 12), if on { GOLD } else { WHITE }, 2);
                 }
-                Target::Item(_) => {}
+                Target::Item(_) | Target::More => {}
             }
         }
         let mut bottom = H - 8;
@@ -4189,16 +4299,19 @@ impl Game {
             if items.is_empty() {
                 c.text_sh(44, STRIP_Y + 20, "Nothing in your pockets yet.", rgb(150, 160, 220), 2);
             }
-            for (t, r, label) in targets.iter().filter(|(t, _, _)| matches!(t, Target::Item(_))) {
-                let Target::Item(thing) = t else { continue };
-                let held = self.exploring.held.as_deref() == Some(thing.as_str());
+            for (t, r, label) in targets.iter().filter(|(t, _, _)| matches!(t, Target::Item(_) | Target::More)) {
                 let on = lit == Some(t);
+                let Target::Item(thing) = t else {
+                    // (the page turner: drawn plainer than an item)
+                    c.rect_blend(r[0], r[1], r[2], r[3], rgba(40, 46, 90, if on { 200 } else { 120 }));
+                    c.frame(r[0], r[1], r[2], r[3], if on { WHITE } else { rgb(104, 122, 204) });
+                    c.text_c(r[0] + r[2] / 2, r[1] + 12, &fit_text(label, 9), rgb(200, 210, 255), 2);
+                    continue;
+                };
+                let held = self.exploring.held.as_deref() == Some(thing.as_str());
                 c.rect_blend(r[0], r[1], r[2], r[3], rgba(70, 92, 200, if held { 210 } else if on { 140 } else { 70 }));
                 c.frame(r[0], r[1], r[2], r[3], if held { GOLD } else if on { WHITE } else { rgb(104, 122, 204) });
                 c.text_c(r[0] + r[2] / 2, r[1] + 12, &fit_text(label, 9), if held { GOLD } else { WHITE }, 2);
-            }
-            if items.len() > ITEMS_FIT {
-                c.text_sh(W - 92, STRIP_Y + 20, &format!("+{}", items.len() - ITEMS_FIT), rgb(200, 210, 255), 2);
             }
         }
         // what the last click said; else how to play
@@ -5759,5 +5872,337 @@ end Done | .
         g.update(&Input { back_held: true, ..Input::default() }, 0.6);
         shoot(&mut g, "cutscene");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const DEAD_END: &str = "title Dead end
+clock 08:00 | 1
+character p | Pip | #c8b4ff | p
+character c | Cook | #ffb070 | c
+player p
+item rope | Rope | 0
+holds p | rope 1
+schedule c | 05:00 pantry
+var trust | Trust | 1
+spot pantry shelf | The shelf | 0.05 0.2 0.25 0.35 | look Jars.
+spot pantry box | The box | 0.62 0.1 0.15 0.15 | look A box.
+use pantry box | rope | say You tie it shut. | add trust -1
+talk c | pantry | chat | when trust >= 1
+
+*start
+bg pantry
+n: Look.
+explore
+n: Went on.
+end Fell | .
+
+*chat
+end Chat | .
+";
+
+    #[test]
+    fn an_explore_where_nothing_can_lead_on_goes_straight_on_then_or_later() {
+        // nothing leads on to begin with (the cook will not talk): the story goes straight on, as played headless
+        let mut g = game(&DEAD_END.replace("var trust | Trust | 1", "var trust | Trust | 0"));
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Went on."), "{}", g.kind());
+        // something done there closes the last way on: what it said is read, then the story goes on
+        let mut g = game(DEAD_END);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        g.exploring.held = Some("rope".into());
+        g.explore_act("pantry", Target::Spot("box".into()));
+        assert_eq!(line(&g).as_deref(), Some("You tie it shut."));
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Went on."));
+        // ... and so does a change made elsewhere (the console, the workbench) while the place is open
+        let mut g = game(DEAD_END);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        g.vm.vars.insert("trust".into(), 0);
+        press(&mut g, Input::default());
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Went on."));
+    }
+
+    #[test]
+    fn a_travel_map_with_no_place_open_any_more_goes_straight_on() {
+        let story = "title Roads
+var way | Way | 1
+map Roads
+map_place hall | The hall | 0.3 0.5 | scene hall | open way >= 1
+map_place yard | The yard | 0.7 0.5 | scene yard | open way >= 2
+
+*start
+bg study
+n: Pick.
+travel
+n: Went on.
+end Done | .
+
+*hall
+end Hall | .
+
+*yard
+end Yard | .
+";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "map");
+        // (as making something on the map, or a cheat, might do)
+        g.vm.vars.insert("way".into(), 0);
+        press(&mut g, Input::default());
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Went on."));
+    }
+
+    #[test]
+    fn a_save_made_exploring_an_edited_place_still_comes_back_to_the_explore() {
+        let story = "title Hall
+spot hall door | The door | 0.1 0.1 0.2 0.5 | look Out. | go out
+
+*start
+bg hall
+n: hello
+explore
+n: past the explore
+end Past | .
+
+*out
+end Out | .
+";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        let text = g.save_text().unwrap();
+        // the explore names its place now: the command is not the same, so the save finds its place by scene
+        let edited = game(&story.replace("explore\n", "explore hall\n"));
+        let (pc, note) = edited.resume_point(&save_pairs(&text)).unwrap();
+        assert!(matches!(edited.script.cmds[pc], Cmd::Explore(_)), "{:?}", edited.script.cmds[pc]);
+        assert!(note.is_some());
+    }
+
+    const NESTED: &str = "title Nested
+var heat | Heat
+
+*start
+n: One.
+add heat 1
+n: Two.
+n: Three.
+n: Four.
+end Done | .
+
+*a
+cutscene heat >= 1
+n: A1.
+event x
+n: A2.
+n: A3.
+event x off
+
+*b
+cutscene event.x == 1
+n: B.
+
+*away
+n: Away.
+end Away | .
+";
+
+    #[test]
+    fn a_skipped_cutscene_still_sets_off_the_cutscenes_it_would_have() {
+        let mut g = game(NESTED);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A1."));
+        g.update(&Input { back_held: true, ..Input::default() }, 0.5);
+        g.update(&Input { back_held: true, ..Input::default() }, 0.6);
+        assert_eq!(line(&g).as_deref(), Some("Three."));
+        assert_eq!(g.vm.value(&g.script, "seen.b"), 1);
+        let skipped: Vec<&str> = g.backlog.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(skipped.ends_with(&["A1.", "A2.", "B.", "A3.", "Three."]), "{:?}", skipped);
+    }
+
+    #[test]
+    fn the_consoles_goto_leaves_a_cutscene_for_good() {
+        let mut g = game(NESTED);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert!(g.vm.in_cutscene());
+        g.console = Some(String::new());
+        assert_eq!(g.run_console("goto away"), ["Gone to scene 'away'"]);
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Away."));
+        assert!(!g.vm.in_cutscene());
+    }
+
+    #[test]
+    fn esc_alone_anywhere_in_a_cutscene_does_not_ask_about_the_title() {
+        let story = "title Ask
+var heat | Heat
+
+*start
+n: One.
+add heat 1
+n: Two.
+end Done | .
+
+*bell
+cutscene heat >= 1
+n: A.
+choice
+- Yes => yes
+- No => yes
+
+*yes
+n: Yes.
+";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A."));
+        advance(&mut g);
+        assert_eq!(g.kind(), "choice");
+        assert!(g.vm.in_cutscene());
+        g.dirty = true;
+        press(&mut g, Input { back: true, back_held: true, ..Input::default() });
+        assert!(!g.confirm && g.kind() == "choice");
+    }
+
+    #[test]
+    fn a_save_keeps_the_bars_the_camera_and_the_veil() {
+        let dir = temp("staging-save");
+        let mut g = game(SKIPPED);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A."));
+        press(&mut g, Input { save: true, ..Input::default() });
+        g.new_game();
+        settle(&mut g);
+        press(&mut g, Input { load: true, ..Input::default() });
+        assert_eq!(line(&g).as_deref(), Some("A."));
+        assert!(g.vm.in_cutscene());
+        assert_eq!((g.staging.bars.now(), g.staging.camera.each_ref().map(|e| e.now())), (1.0, [0.3, 0.4, 2.0]));
+        // a veil a fade left down stays down
+        let story = "title Dark\n\n*start\nbg hall\nn: Light.\nfade white\nn: Dark.\nend Done | .\n";
+        let mut g = game(story);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!((line(&g).as_deref(), g.staging.veil.now()), (Some("Dark."), 1.0));
+        press(&mut g, Input { save: true, ..Input::default() });
+        g.new_game();
+        settle(&mut g);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!((line(&g).as_deref(), g.staging.veil.now(), g.staging.veil_col), (Some("Dark."), 1.0, WHITE));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_map_waits_out_a_pause_and_roaming_lifts_a_veil() {
+        let story = "title Roam
+map Roam | roam heat >= 0
+var heat | Heat
+map_place hall | The hall | 0.3 0.5 | scene hall
+
+*start
+bg study
+n: one
+wait 2
+fade black
+n: dark
+end Done | .
+
+*hall
+n: in hall
+end Hall | .
+";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert_eq!(g.kind(), "wait");
+        press(&mut g, Input { map: true, ..Input::default() });
+        assert!(g.menu.is_none(), "not during a pause");
+        settle(&mut g);
+        assert_eq!((line(&g).as_deref(), g.staging.veil.now()), (Some("dark"), 1.0));
+        // roaming away from under the veil: the scene that would lift it is left for good
+        press(&mut g, Input { map: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Map { .. })));
+        advance(&mut g);
+        assert_eq!((line(&g).as_deref(), g.staging.veil.now()), (Some("in hall"), 0.0));
+    }
+
+    #[test]
+    fn more_items_than_fit_are_shown_a_page_at_a_time_and_any_two_go_together() {
+        let story = "title Pockets
+character p | Pip | #c8b4ff | p
+player p
+item a | A | 0
+item b | B | 0
+item c | C | 0
+item d | D | 0
+item e | E | 0
+item f | F | 0
+item g | G | 0
+item h | H | 0
+item gh | GH | 0
+holds p | a 1 | b 1 | c 1 | d 1 | e 1 | f 1 | g 1 | h 1
+recipe gh | GH | needs g 1, h 1 | makes gh 1
+spot hall door | The door | 0.1 0.1 0.2 0.5 | look Out. | go out
+
+*start
+bg hall
+n: hello
+explore
+
+*out
+end Out | .
+";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        let strip = |g: &Game| g.explore_targets("hall").into_iter().filter(|(t, _, _)| !matches!(t, Target::Spot(_))).collect::<Vec<_>>();
+        // five items and a page turner in the last box (nothing is drawn over an item)
+        let first = strip(&g);
+        assert_eq!(first.len(), ITEMS_FIT);
+        assert_eq!(first[5], (Target::More, item_rect(5), "More 1/2".to_string()));
+        click_at(&mut g, item_at(5));
+        let second: Vec<Target> = strip(&g).into_iter().map(|(t, _, _)| t).collect();
+        assert_eq!(second, [Target::Item("f".into()), Target::Item("g".into()), Target::Item("h".into()), Target::More]);
+        // the two past the sixth go together
+        click_at(&mut g, item_at(1));
+        click_at(&mut g, item_at(2));
+        assert_eq!(said(&g).as_deref(), Some("Made: GH"));
+        assert_eq!(g.vm.has(&g.script, "p", "gh"), 1);
+        // I takes items in hand across pages, turning to the page each is on
+        g.exploring.page = 0;
+        for _ in 0..6 {
+            press(&mut g, Input { ledger: true, ..Input::default() });
+        }
+        assert_eq!((g.exploring.held.as_deref(), g.exploring.page), (Some("f"), 1));
     }
 }

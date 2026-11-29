@@ -466,8 +466,9 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
         if right && !was_right && !matches!(game.kind(), "title" | "map") && !game.menu_open() && !game.exploring() {
             hidden = !hidden;
         }
-        // (nor does a place being explored stay hidden: its hotspots are what the player needs to see)
-        if game.kind() == "title" || game.exploring() {
+        // (nor does a place being explored stay hidden: its hotspots are what the player needs to see;
+        // nor a map the story stops at, which a right click there could not show again)
+        if matches!(game.kind(), "title" | "map") || game.exploring() {
             hidden = false;
         }
         was_right = right;
