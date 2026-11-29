@@ -494,6 +494,8 @@ struct Loaded {
     /// The decisions made so far, and the chapter it was in.
     decisions: Vec<Decision>,
     chapter: String,
+    /// The line standing as the question for the next choice, and who said it.
+    question: (String, String),
 }
 
 struct Slot {
@@ -623,6 +625,10 @@ pub struct Game {
     decisions: Vec<Decision>,
     /// The title of the chapter card last shown this run, which the decisions are grouped under.
     chapter: String,
+    /// The line said last since the last chapter card, choice, journey or click that moved the
+    /// story on, and who said it: what a choice made now answers (kept in saves, so a choice
+    /// is logged the same way whether or not a save was loaded before it).
+    question: (String, String),
 }
 
 impl Game {
@@ -1002,6 +1008,7 @@ impl Game {
             exploring: Exploring::default(),
             decisions: Vec::new(),
             chapter: String::new(),
+            question: Default::default(),
         }
     }
 
@@ -1248,6 +1255,7 @@ impl Game {
         self.rumours.clear();
         self.decisions.clear();
         self.chapter.clear();
+        self.question = Default::default();
         self.reveal_goals = false;
         self.reveal = false;
         self.cheat_counted = false;
@@ -1364,7 +1372,7 @@ impl Game {
             let at = i.min(opts.len() - 1);
             let (lines, target) = opts[at].clone();
             let others = opts.iter().enumerate().filter(|(k, _)| *k != at).map(|(_, (l, _))| l.join(" ")).collect();
-            let (who, asked) = self.last_said();
+            let (who, asked) = std::mem::take(&mut self.question);
             self.decide(Decision { who, asked, others, ..self.decision(DecisionKind::Choice, &lines.join(" ")) });
             self.remember(CHOSE, format!("chose: {}", lines.join(" ")));
             self.count(|s| s.choices += 1);
@@ -1557,6 +1565,7 @@ impl Game {
                     self.auto_t = 0.0;
                     self.dirty = true;
                     self.remember(&who, text.clone());
+                    self.question = (who.clone(), text.clone());
                     let lines = wrap(&text, COLS);
                     let pages = lines.chunks(LINES).map(|c| c.to_vec()).collect();
                     self.mode = Mode::Say { who, pages, page: 0, shown: 0.0 };
@@ -1637,8 +1646,9 @@ impl Game {
                 Cmd::Card(title, sub) => {
                     self.reset_scene();
                     self.cur_pc = i;
-                    // (the decisions from here on are this chapter's)
+                    // (the decisions from here on are this chapter's, and nothing said before it is asked in it)
                     self.chapter = title.clone();
+                    self.question = Default::default();
                     self.mode = Mode::Card { title, sub, t: 0.0 };
                     // a new chapter: saved, so that it can be played from again
                     self.save_to("auto", true);
@@ -1743,6 +1753,10 @@ impl Game {
         for d in &self.decisions {
             s += &format!("decision={}\n", d.save_text());
         }
+        // (and the line a choice made now would answer)
+        if !self.question.1.is_empty() {
+            s += &format!("asked={}|{}\n", self.question.0.replace(['|', '\n'], " "), self.question.1.replace('\n', " "));
+        }
         // this run's numbers, cheated or not, go where it goes
         s += &self.stats.to_text("stat.");
         Some(s)
@@ -1826,7 +1840,7 @@ impl Game {
         let keys = save_pairs(text);
         let (pc, note) = self.resume_point(&keys)?;
         let stats = Stats::from_pairs(&keys, "stat.");
-        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false, stage: None, decisions: Vec::new(), chapter: String::new() };
+        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false, stage: None, decisions: Vec::new(), chapter: String::new(), question: Default::default() };
         let vm = &mut l.vm;
         for (k, v) in keys {
             if k.starts_with("stat.") {
@@ -1841,6 +1855,9 @@ impl Game {
                 l.decisions.extend(Decision::from_save_text(v));
             } else if k == "chapter" {
                 l.chapter = v.to_string();
+            } else if k == "asked" {
+                let (who, text) = v.split_once('|').unwrap_or(("", v));
+                l.question = (who.to_string(), text.to_string());
             } else if k == "reveal_goals" {
                 l.reveal_goals = v == "1";
             } else if k == "reveal" {
@@ -1957,6 +1974,7 @@ impl Game {
         // (and its decisions, which replace those of the run that was playing: never added to them)
         self.decisions = l.decisions;
         self.chapter = l.chapter;
+        self.question = l.question;
         self.run();
         self.stats = l.stats;
         self.lifetime = lifetime;
@@ -2516,6 +2534,8 @@ impl Game {
         let arg = |i: usize| words.get(i).copied().unwrap_or("");
         let num = |i: usize| words.get(i).and_then(|w| w.parse::<i32>().ok());
         let usage = |text: &str| Err(format!("Usage: {}", text));
+        // (a goto logs itself before it moves on: see there)
+        let mut logged = Some(logged);
         let reply: Result<String, String> = match cmd.as_str() {
             "help" => return CONSOLE_HELP.iter().map(|s| s.to_string()).collect(),
             "set" | "add" => match (words.len(), num(2)) {
@@ -2547,6 +2567,13 @@ impl Game {
                     }
                     // (a cutscene playing is left for good, as a goto in the story leaves it)
                     self.vm.calls.clear();
+                    // logged now, before what the scene gone to does (quests, a chapter card) and
+                    // before the auto save it may come to, which must hold it
+                    if let Some(d) = logged.take() {
+                        self.decide(d);
+                    }
+                    // (nothing said before it is asked there)
+                    self.question = Default::default();
                     self.vm.jump(&self.script, arg(1));
                     self.run();
                     Ok(format!("Gone to scene '{}'", arg(1)))
@@ -2576,7 +2603,9 @@ impl Game {
         };
         match reply {
             Ok(text) => {
-                self.decide(logged);
+                if let Some(d) = logged {
+                    self.decide(d);
+                }
                 self.after_cheat();
                 vec![text]
             }
@@ -3249,11 +3278,19 @@ const JOURNAL_DECISIONS: (i32, i32, i32, i32) = (W - 268, 14, 236, 34);
 
 /// Where the ending's words start, and its button for the page of decisions,
 /// for an ending text of so many lines.
+/// Below "Press Enter" while there is room; for a longer ending the words take the whole
+/// height, as they always did, and the button goes up into the top right corner, clear of them.
 fn ending_layout(lines: usize) -> (i32, (i32, i32, i32, i32)) {
     let h = lines as i32 * 30;
-    let top = ((H - h - 236) / 2).max(16);
-    (top, (W / 2 - 180, (top + 184 + h).min(H - 52), 360, 40))
+    let top = (H - h - 236) / 2;
+    if top >= 16 {
+        (top, (W / 2 - 180, top + 184 + h, 360, 40))
+    } else {
+        (((H - h - 190) / 2).max(4), ENDING_CORNER)
+    }
 }
+/// The ending's button for the page of decisions when the ending is too long for it below.
+const ENDING_CORNER: (i32, i32, i32, i32) = (W - 300, 4, 284, 34);
 
 const JOURNAL_TABS: [&str; 2] = ["Your quests", "Others' goals"];
 const TAB_W: i32 = 280;
@@ -3597,20 +3634,6 @@ impl Game {
         self.decisions.push(d);
     }
 
-    /// The last line said before now, and who said it: from the history; else
-    /// (just after a load, with the history empty) the scene's own last line before here.
-    fn last_said(&self) -> (String, String) {
-        if let Some((who, text)) = self.backlog.iter().rev().find(|(who, _)| who != CHOSE) {
-            return (who.clone(), text.clone());
-        }
-        let start = self.script.label_at(self.cur_pc).map_or(self.cur_pc, |(_, offset)| self.cur_pc - offset);
-        let said = (start..self.cur_pc.min(self.script.cmds.len())).rev().find_map(|i| match &self.script.cmds[i] {
-            Cmd::Say { who, text } => Some((who.clone(), text.clone())),
-            _ => None,
-        });
-        said.unwrap_or_default()
-    }
-
     /// The decision log as a headless run prints it: one line per entry.
     pub fn decision_lines(&self) -> Vec<String> {
         self.decisions
@@ -3902,12 +3925,13 @@ impl Game {
                 let changes = std::mem::take(&mut self.vm.changes);
                 self.tell_changes(&changes);
                 self.dirty = true;
+                // (what was made first, then the quests that making it ended, as when items are put together)
+                self.decide(self.decision(DecisionKind::Made, &label));
                 self.collect_goal_news();
                 // (its minutes may have moved people about)
                 if self.fade.is_none() && !self.bg.is_empty() {
                     self.sync_presence();
                 }
-                self.decide(self.decision(DecisionKind::Made, &label));
                 (format!("Made: {}", label), true)
             }
             Err(why) => (format!("Cannot make it: {}", why), false),
@@ -4079,6 +4103,7 @@ impl Game {
                     self.staging.veil = Ease::at(0.0);
                 }
                 self.remember(CHOSE, format!("went to: {}", spot_label(&spot)));
+                self.question = Default::default();
                 self.decide(self.decision(DecisionKind::Travel, spot_label(&spot)));
                 let place = spot.place.clone();
                 self.count(|s| {
@@ -4355,6 +4380,7 @@ impl Game {
             // when a line is read, a cutscene that has become due plays, skipped along with it)
             Cmd::Say { who, text } => {
                 self.remember(who, text.clone());
+                self.question = (who.clone(), text.clone());
                 self.play_due_cutscene();
                 true
             }
@@ -4746,6 +4772,8 @@ impl Game {
     /// `led`: the click led to another scene (a save then resumes there).
     fn move_on(&mut self, say: String, led: bool) {
         self.exploring = Exploring::default();
+        // (what the click said, or what was said before the place was explored, asks nothing)
+        self.question = Default::default();
         if say.trim().is_empty() {
             self.run_on();
             return;
@@ -6976,6 +7004,188 @@ end Out | .
         type_in(&mut g, "rosebud");
         type_in(&mut g, "give q key 1");
         assert_eq!(decided(&g), [(DecisionKind::Cheat, "rosebud (All the keys)".to_string()), (DecisionKind::Cheat, "give q key 1".to_string())]);
+    }
+
+    /// Chapters and scenes that open with a choice, said nothing to ask it.
+    const ASKED: &str = "title Asked
+*start
+card One
+n: First question?
+choice
+- Yes => two
+- No => two
+
+*two
+card Two
+choice
+- Red => three
+- Blue => three
+
+*three
+choice
+- Up => four
+- Down => four
+
+*four
+n: Last one?
+choice
+- A => done
+- B => done
+
+*done
+end Done | Fine.
+";
+
+    /// Play ASKED to its ending picking the first option, loading the auto save at each card
+    /// and choice first if `load`: what each choice was logged as asking.
+    fn asked_through(load: bool) -> Vec<String> {
+        let dir = temp(if load { "asked-load" } else { "asked" });
+        let mut g = game(ASKED);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        let mut loaded = false;
+        for _ in 0..200 {
+            settle(&mut g);
+            match g.kind() {
+                "ending" => break,
+                "card" | "choice" if load && !loaded => {
+                    g.load_from(&dir.join("auto.sav"));
+                    loaded = true;
+                }
+                "choice" => {
+                    g.pick(0);
+                    loaded = false;
+                }
+                _ => {
+                    press(&mut g, Input { advance: true, ..Input::default() });
+                    loaded = false;
+                }
+            }
+        }
+        assert!(g.ending_title().is_some());
+        let _ = std::fs::remove_dir_all(dir);
+        g.decisions.iter().map(|d| d.asked.clone()).collect()
+    }
+
+    #[test]
+    fn a_choice_asks_only_what_was_said_since_the_last_card_or_choice_loaded_or_not() {
+        // a chapter, and a scene gone to by a choice, that open with a choice ask nothing said before
+        let straight = asked_through(false);
+        assert_eq!(straight, ["First question?", "", "", "Last one?"]);
+        // and loading the auto save at each card and choice first logs them all the same
+        assert_eq!(asked_through(true), straight);
+        // the way on from a place being explored asks nothing said before the place was explored
+        let rooms = ROOMS.replace("*hall\nend Hall | .\n", "*hall\nchoice\n- On => opened\n- Back => opened\n");
+        let mut g = game(&rooms);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        click_at(&mut g, DOOR);
+        for _ in 0..5 {
+            if g.kind() == "choice" {
+                break;
+            }
+            advance(&mut g);
+        }
+        assert_eq!(g.kind(), "choice");
+        g.pick(0);
+        let d = g.decisions.iter().find(|d| d.kind == DecisionKind::Choice).unwrap();
+        assert_eq!((d.asked.as_str(), d.text.as_str()), ("", "On"));
+    }
+
+    #[test]
+    fn a_console_goto_is_logged_before_what_the_scene_gone_to_does_and_in_its_auto_save() {
+        let dir = temp("goto-log");
+        let story = CHEATS
+            .replace("*start\nbg pantry\n", "*start\ncard One\nbg pantry\n")
+            .replace("*other\n", "quest q2 | Second quest\nobjective q2 a | Do it\n\n*ch2\nquest start q2\ncard Two\nchoice\n- Go => other\n- Stay => other\n\n*other\n");
+        let mut g = game(&story);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("One."));
+        press(&mut g, Input { console: true, ..Input::default() });
+        type_in(&mut g, "goto ch2");
+        assert_eq!(g.kind(), "card");
+        // the goto first, then the quest the scene gone to started; both in the chapter it was typed in
+        assert_eq!(decided(&g), [(DecisionKind::Cheat, "goto ch2".to_string()), (DecisionKind::QuestTaken, "Second quest".to_string())]);
+        assert_eq!((g.decisions[0].chapter.as_str(), g.decisions[0].scene.as_str(), g.decisions[1].chapter.as_str()), ("One", "start", "One"));
+        let headers: Vec<String> = g.decision_rows().into_iter().filter(|r| r.head).map(|r| r.text).collect();
+        assert_eq!(headers, ["One"]);
+        // the auto save made at the card it came to holds it, so loading that keeps it
+        let auto = std::fs::read_to_string(dir.join("auto.sav")).unwrap();
+        assert!(auto.contains("\ndecision=cheat|One|start|"), "{}", auto);
+        g.load_from(&dir.join("auto.sav"));
+        settle(&mut g);
+        assert_eq!(decided(&g)[0], (DecisionKind::Cheat, "goto ch2".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_is_made_at_the_workbench_is_logged_before_the_quest_it_completes() {
+        let story = "title Sew
+character p | Pip | #ffb070 | p
+player p
+item cloth | Cloth | 0
+item sash | Sash | 0
+holds p | cloth 1
+quest sew | Sew a sash
+objective sew make | Make the sash | done crafted.sash >= 1
+recipe sash | A sash | needs cloth 1 | makes sash 1
+
+*start
+bg pantry
+quest start sew
+n: Make it.
+end Done | Fine.
+";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Make it."));
+        press(&mut g, Input { craft: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert_eq!(decided(&g), [(DecisionKind::QuestTaken, "Sew a sash".to_string()), (DecisionKind::Made, "A sash".to_string()), (DecisionKind::QuestDone, "Sew a sash".to_string())]);
+    }
+
+    #[test]
+    fn a_long_ending_keeps_its_button_clear_of_its_words_and_press_enter() {
+        let boxes_meet = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3;
+        for n in 1..=18 {
+            let (top, button) = ending_layout(n);
+            let h = n as i32 * 30;
+            let title = 40; // up to 40 letters at scale 4: wider than the screen's middle
+            // what is drawn: the heading, the title, the rule, the words (up to the full width) and Press Enter
+            let drawn = [
+                (W / 2 - 13 * 8, top, 13 * 16, 16),
+                ((W / 2 - title * 16).max(0), top + 40, (title * 32).min(W), 32),
+                (W / 2 - 300, top + 92, 600, 2),
+                (W / 2 - COLS as i32 * 8, top + 116, COLS as i32 * 16, h),
+                (W / 2 - 11 * 8, top + 140 + h, 11 * 16, 16),
+            ];
+            for d in drawn {
+                assert!(!boxes_meet(d, button), "{} lines: {:?} meets the button {:?}", n, d, button);
+            }
+            assert!(button.0 >= 0 && button.1 >= 0 && button.0 + button.2 <= W && button.1 + button.3 <= H, "{} lines", n);
+        }
+        // and a click on the button opens the page, wherever it is
+        let long = "x ".repeat(60 * 16);
+        let story = format!("title T\n*start\nend Long | {}\n", long.trim());
+        let mut g = game(&story);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(g.kind(), "ending");
+        let (_, (bx, by, _, _)) = match &g.mode {
+            Mode::Ending { lines, .. } => {
+                assert!(lines.len() >= 15, "{}", lines.len());
+                ending_layout(lines.len())
+            }
+            _ => unreachable!(),
+        };
+        press(&mut g, Input { mouse: (bx + 20, by + 10), click: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Decisions { .. })));
     }
 
     #[test]
