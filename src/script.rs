@@ -2501,7 +2501,9 @@ impl Doc {
                     continue;
                 }
                 targets.push(u.goto.clone());
-                settled |= sp.show.is_none() && u.when.is_none() && plain(u);
+                // (an earlier use for clicking that may answer without a goto comes first, condition or not)
+                let blocked = sp.uses[..k].iter().any(|e| plain(e) && e.goto.is_empty());
+                settled |= sp.show.is_none() && u.when.is_none() && plain(u) && !blocked;
             }
             if !sp.go.is_empty() && first_sure.is_none() {
                 targets.push(sp.go.clone());
@@ -4884,6 +4886,60 @@ impl Vm {
         None
     }
 
+    /// Whether anything in a place could still lead on, whatever the player
+    /// does there: tried on a copy of the story's state, round after round,
+    /// each round taking what can be taken, trying every use and making
+    /// every recipe that can be made, until something leads on (yes) or a
+    /// round changes nothing (no). A lever that must be pulled twice, or a
+    /// thing that must be made twice, is found that way. With the state
+    /// still changing after many rounds and nothing led on (a use that only
+    /// counts something down, say), the answer is no: a way on that takes
+    /// more than that many tries is not looked for.
+    pub fn could_lead_on(&self, s: &Script, place: &str) -> bool {
+        let mut vm = self.clone();
+        let player = s.player.clone();
+        for _ in 0..48 {
+            if vm.clone().auto_explore(s, place).is_some() || !vm.talkers_here(s, place).is_empty() {
+                return true;
+            }
+            let before = vm.state_key();
+            for sp in vm.spots_here(s, place) {
+                if (sp.take.is_some() || vm.spot_use(s, sp, None).is_some()) && vm.click_spot(s, place, &sp.id, None).goto.is_some() {
+                    return true;
+                }
+                for u in &sp.uses {
+                    if !u.thing.is_empty() && vm.spot_use(s, sp, Some(&u.thing)) == Some(u) && vm.click_spot(s, place, &sp.id, Some(&u.thing)).goto.is_some() {
+                        return true;
+                    }
+                }
+            }
+            if !player.is_empty() {
+                for r in &s.recipes {
+                    if vm.knows_recipe(s, &r.id) && vm.can_craft(s, &player, &r.id).is_ok() {
+                        let _ = vm.craft(s, &player, &r.id);
+                    }
+                }
+            }
+            if vm.state_key() == before {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// A fingerprint of what clicking and making can change: the
+    /// properties, what everyone holds and the events (not the clock).
+    pub fn state_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut vars: Vec<_> = self.vars.iter().collect();
+        vars.sort();
+        vars.hash(&mut h);
+        self.holdings.hash(&mut h);
+        self.events.hash(&mut h);
+        h.finish()
+    }
+
     // ------------------------------------------------- cutscenes
 
     /// The cutscene to play now, if any: of the scenes whose cutscene
@@ -6607,6 +6663,9 @@ mod tests {
         // (one with a condition may answer instead of the door)
         let p = found("use pantry door |  | when heat >= 1 | say It is stuck.");
         assert!(p.iter().any(|m| m.starts_with("warning") && m.contains("everything that leads on from 'pantry'")), "{:#?}", p);
+        // (nor is a use that goes somewhere while an earlier one with a condition may answer instead)
+        let p = found("use pantry door |  | when heat >= 1 | say It is stuck.\nuse pantry door |  | say Through. | goto hall");
+        assert!(p.iter().any(|m| m.contains("everything that leads on from 'pantry'")), "{:#?}", p);
         // (one that goes somewhere itself is still a sure way on, and so is a use of a thing:
         // then what follows the explore is never reached, as after any sure way on)
         for use_line in ["use pantry door |  | say Through. | goto hall", "use pantry door | key | say Unlocked."] {

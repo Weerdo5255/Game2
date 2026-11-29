@@ -1015,8 +1015,10 @@ The checks point out a place with nothing that leads on (a spot's `go`
 is not a way on while a use for a plain click, which comes first, can
 answer without a `goto`). If nothing there can lead on, even after taking,
 using and making what the player could, the story goes straight on past the
-block; the same goes when something done there (or made, or cheated) closes
-the last way on, once what it said has been read. Taking things and
+block (what the player could do is tried again and again, so a lever
+that must be pulled three times still counts as a way on); the same goes
+when something done there (or made, or cheated) closes the last way on, once
+what it said has been read. Taking things and
 using them needs a player character. Played without a window, an `explore`
 follows the first spot (in the story's order) that leads on, or else talks
 to the first person who can be talked to, or else takes what can be taken

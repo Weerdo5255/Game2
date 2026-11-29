@@ -684,6 +684,9 @@ struct Exploring {
     said: Option<(String, f32)>,
     /// The page of the inventory strip shown, when there are more items than fit.
     page: usize,
+    /// The story's state (Vm::state_key) when it was last asked whether anything
+    /// here can lead on, so that it is asked again only once something changed.
+    checked: Option<u64>,
 }
 
 /// Corner marks around a box: faint for every hotspot, bold for the one lit.
@@ -3956,26 +3959,12 @@ impl Game {
         matches!(self.mode, Mode::Explore { .. })
     }
 
-    /// Whether anything in a place can still lead on: tried on a copy of the
-    /// story's state as a headless run explores (the first spot or person that
-    /// leads on; else take what can be taken, try each use, look again), and
-    /// also with each recipe the player could make along the way, since the
-    /// strip and the workbench can make things while exploring.
+    /// Whether anything in a place can still lead on, whatever the player
+    /// does there (taking, using and making things, again and again: see
+    /// Vm::could_lead_on), since the strip and the workbench can make things
+    /// while exploring.
     fn can_lead_on(&self, place: &str) -> bool {
-        let mut vm = self.vm.clone();
-        let player = self.script.player.clone();
-        let mut made = HashSet::new();
-        loop {
-            if vm.auto_explore(&self.script, place).is_some() {
-                return true;
-            }
-            let craftable = self.script.recipes.iter().find(|r| !made.contains(&r.id) && vm.knows_recipe(&self.script, &r.id) && vm.can_craft(&self.script, &player, &r.id).is_ok());
-            let Some(r) = craftable else { return false };
-            made.insert(r.id.clone());
-            if vm.craft(&self.script, &player, &r.id).is_err() {
-                return false;
-            }
-        }
+        self.vm.could_lead_on(&self.script, place)
     }
 
     /// While a place is explored: if nothing there can lead on any more (what
@@ -3984,7 +3973,8 @@ impl Game {
     /// with, saying first what the last click said. Whether it went on.
     fn explore_dead_end(&mut self, say: &str) -> bool {
         let Mode::Explore { place } = &self.mode else { return false };
-        if self.can_lead_on(&place.clone()) {
+        // (a cutscene that is due plays first and comes back here; it may open a way on)
+        if self.vm.due_cutscene(&self.script).is_some() || self.can_lead_on(&place.clone()) {
             return false;
         }
         self.vm.pc = self.cur_pc + 1;
@@ -4099,8 +4089,12 @@ impl Game {
     /// puts it away.
     fn update_explore(&mut self, inp: &Input, dt: f32) {
         // (the workbench or the console may have closed the last way on since the last frame)
-        if self.explore_dead_end("") {
-            return;
+        let key = self.vm.state_key();
+        if self.exploring.checked != Some(key) {
+            self.exploring.checked = Some(key);
+            if self.explore_dead_end("") {
+                return;
+            }
         }
         let Mode::Explore { place } = &self.mode else { return };
         let place = place.clone();
@@ -5947,6 +5941,30 @@ end Fell | .
 *chat
 end Chat | .
 ";
+
+    #[test]
+    fn a_way_on_that_takes_a_lever_pulled_twice_is_still_a_way_on() {
+        let story = "title Lever\ncharacter p | Pip | #c8b4ff | p\nplayer p\nvar pulls | Pulls | 0\n\
+            spot pantry lever | The lever | 0.1 0.1 0.2 0.2\nuse pantry lever |  | say Clunk. | add pulls 1\n\
+            spot pantry gate | The gate | 0.5 0.1 0.2 0.2\nuse pantry gate |  | when pulls >= 3 | say Open. | goto cellar\n\
+            *start\nbg pantry\nn: Look.\nexplore\nend Fell | .\n*cellar\nend Cellar | .\n";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        // (one pull, then another: still a way on, so the place stays open)
+        for _ in 0..2 {
+            g.explore_act("pantry", Target::Spot("lever".into()));
+            settle(&mut g);
+            g.update(&Input::default(), 0.1);
+            assert_eq!(g.kind(), "explore", "{:?}", line(&g));
+        }
+        g.explore_act("pantry", Target::Spot("lever".into()));
+        g.explore_act("pantry", Target::Spot("gate".into()));
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Open."));
+    }
 
     #[test]
     fn an_explore_where_nothing_can_lead_on_goes_straight_on_then_or_later() {
