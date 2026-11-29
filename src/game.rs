@@ -16,6 +16,10 @@ const FADE_HALF: f32 = 0.3;
 const NARRATION: u32 = rgb(214, 222, 255);
 /// How many lines the history keeps.
 const BACKLOG: usize = 200;
+/// How many of them a save keeps, so that the history outlives a load.
+const SAVED_HISTORY: usize = 50;
+/// How many lines back Backspace (the quick menu's Back) can go.
+const ROLLBACK: usize = 50;
 /// The speaker id a choice taken is kept under in the history.
 const CHOSE: &str = ">";
 /// Save slots: file stem and the name shown. The game writes "auto" by itself.
@@ -85,8 +89,17 @@ pub struct Input {
     pub back_held: bool,
     /// Tab pressed: in a place being explored, the next hotspot.
     pub tab: bool,
-    /// The right mouse button pressed: in a place being explored, puts away the item in hand.
+    /// Shift+Tab: in a place being explored, the hotspot before.
+    pub tab_back: bool,
+    /// The right mouse button pressed: hides the text box until the next one (see
+    /// `Game::update`); in a place being explored, puts away the item in hand.
     pub right_click: bool,
+    /// Open (or close) the page of controls (F1, or ?).
+    pub help: bool,
+    /// Back one line (Backspace, or the quick menu's Back): the story as it was then.
+    pub back_line: bool,
+    /// Delete (or X): on the save and load screen, delete the save in the slot picked.
+    pub delete: bool,
     pub click: bool,
     pub mouse: (i32, i32),
     pub mouse_moved: bool,
@@ -110,11 +123,15 @@ pub struct Settings {
     pub fullscreen: bool,
     /// Skipping goes through lines not read yet as well.
     pub skip_all: bool,
+    /// How solid the text box is, 0 (not there) to 10.
+    pub box_alpha: u32,
+    /// The page of controls has been shown (it is shown by itself at the first New Game).
+    pub seen_help: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { speed: 1, auto: false, auto_delay: 1.5, music: 10, voice: 10, muted: false, fullscreen: false, skip_all: false }
+        Settings { speed: 1, auto: false, auto_delay: 1.5, music: 10, voice: 10, muted: false, fullscreen: false, skip_all: false, box_alpha: 9, seen_help: false }
     }
 }
 
@@ -138,6 +155,8 @@ impl Settings {
                 "muted" => s.muted = on,
                 "fullscreen" => s.fullscreen = on,
                 "skip" => s.skip_all = v == "all",
+                "box_alpha" => s.box_alpha = v.parse::<u32>().map_or(s.box_alpha, |n| n.min(10)),
+                "seen_help" => s.seen_help = on,
                 _ => {}
             }
         }
@@ -147,7 +166,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "speed={}\nauto={}\nauto_delay={}\nmusic={}\nvoice={}\nmuted={}\nfullscreen={}\nskip={}\n",
+            "speed={}\nauto={}\nauto_delay={}\nmusic={}\nvoice={}\nmuted={}\nfullscreen={}\nskip={}\nbox_alpha={}\nseen_help={}\n",
             SPEEDS[self.speed.min(SPEEDS.len() - 1)].0.to_lowercase(),
             on(self.auto),
             self.auto_delay,
@@ -155,7 +174,9 @@ impl Settings {
             self.voice,
             on(self.muted),
             on(self.fullscreen),
-            if self.skip_all { "all" } else { "read" }
+            if self.skip_all { "all" } else { "read" },
+            self.box_alpha,
+            on(self.seen_help)
         )
     }
 }
@@ -292,23 +313,26 @@ fn played(secs: f64) -> String {
 }
 
 /// What the console's help says (each line fits the console panel).
-const CONSOLE_HELP: [&str; 5] = [
-    "help | set <property> <n> | add <property> <n>",
-    "give <who> <thing> <n> | time <HH:MM> | goto <scene>",
+const CONSOLE_HELP: [&str; 7] = [
+    "help | set <id> <n> | add <id> <n> | give <who> <thing> <n>",
+    "time <HH:MM> | goto <scene> | travel <place> | cutscene <scene>",
+    "quest <id> start|done|fail | meet <quest> <objective>",
+    "craft <recipe> | finish (or done) <who> <goal> | fail <who> <goal>",
     "goals (the journal, hidden goals too) | reveal (all in the ledger)",
-    "finish <who> <goal> | fail <who> <goal>",
+    "set and add take a property, event, quest, visited.<place> ...",
     "... or one of the story's cheat codes.",
 ];
 /// How many of the console's replies stay on screen above the line being typed.
-const CONSOLE_KEPT: usize = 6;
+const CONSOLE_KEPT: usize = 8;
 /// How many lines of the journal fit on its page.
 const JOURNAL_ROWS: usize = 20;
 
 /// The rows of the settings screen.
-const SETTING_ROWS: [&str; 9] = ["Text speed", "Auto-advance", "Auto delay", "Music volume", "Voice volume", "Sound", "Fullscreen", "Skip", "Back"];
+const SETTING_ROWS: [&str; 10] = ["Text speed", "Auto-advance", "Auto delay", "Music volume", "Voice volume", "Sound", "Fullscreen", "Skip", "Text box", "Back"];
 
 /// A starting state for a test run (the editor's "play from here with..."):
-/// property values, events, the time of day, and who has what.
+/// property values, events, the time of day, who has what, how the
+/// player's quests stand, where they have been, and the place they are in.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Preset {
     pub vars: Vec<(String, i32)>,
@@ -317,6 +341,11 @@ pub struct Preset {
     pub holdings: Vec<(String, String, i32)>,
     /// Goals already ended: (who, goal, 1 succeeded or -1 failed).
     pub goals: Vec<(String, String, i32)>,
+    /// The rest of what `--set` can name (quests and their objectives, places
+    /// visited, things made, cutscenes seen, hotspots used), in the order given.
+    pub others: Vec<(Settable, i32)>,
+    /// The place the run is in from the start (`--place`).
+    pub place: Option<String>,
 }
 
 /// What sort of thing an entry of the decision log records: a choice, or
@@ -458,8 +487,8 @@ struct DecisionRow {
 /// A screen over the game that has the keys while it is open.
 enum Menu {
     Settings { sel: usize },
-    /// The save or load screen, with a line about what each slot holds.
-    Slots { sel: usize, saving: bool, info: Vec<Option<String>> },
+    /// The save or load screen, with what each slot holds.
+    Slots { sel: usize, saving: bool, info: Vec<Option<SlotInfo>> },
     /// This run's numbers beside every run's, and the endings found.
     Stats,
     /// What the player knows of their own quests (tab 0) and of the characters'
@@ -472,6 +501,79 @@ enum Menu {
     /// The decisions made this run, scrolled this many lines down; opened from
     /// the journal (on this tab), it goes back there when it closes.
     Decisions { scroll: usize, journal: Option<usize> },
+    /// The keys and buttons there are, for this story (F1).
+    Help,
+}
+
+/// What a save slot holds, as its row on the save and load screen says it:
+/// where it is (the chapter, else the scene), the day and time and how long
+/// ago, and the start of the last line said.
+#[derive(Clone, Debug, PartialEq)]
+struct SlotInfo {
+    head: String,
+    line: String,
+}
+
+/// What a "yes" to the question being asked goes on to do.
+#[derive(Clone, Debug, PartialEq)]
+enum ConfirmAction {
+    /// Back to the title, leaving what was played since the last save.
+    ToTitle,
+    /// Save into this slot over the save that is there.
+    Overwrite(&'static str),
+    /// Delete the save in this slot.
+    Delete(&'static str),
+    /// Load this save, leaving what was played since the last one.
+    Load(PathBuf),
+}
+
+/// "Are you sure?": the question, a line under it, what yes does, and
+/// whether Yes (rather than No) is the button lit for Enter.
+#[derive(Clone, Debug)]
+struct Confirm {
+    text: String,
+    detail: String,
+    yes: ConfirmAction,
+    on_yes: bool,
+}
+
+impl Confirm {
+    fn new(text: impl Into<String>, detail: impl Into<String>, yes: ConfirmAction) -> Confirm {
+        Confirm { text: text.into(), detail: detail.into(), yes, on_yes: true }
+    }
+}
+
+/// Where the question is drawn: (x, y, w, h) of its panel.
+const CONFIRM_BOX: (i32, i32, i32, i32) = (W / 2 - 420, H / 2 - 95, 840, 190);
+/// Its Yes and No buttons.
+const CONFIRM_YES: (i32, i32, i32, i32) = (W / 2 - 190, H / 2 + 22, 170, 44);
+const CONFIRM_NO: (i32, i32, i32, i32) = (W / 2 + 20, H / 2 + 22, 170, 44);
+
+/// Which of the question's buttons the mouse is over: Some(true) for Yes.
+fn confirm_hit(x: i32, y: i32) -> Option<bool> {
+    if in_box((x, y), CONFIRM_YES) {
+        Some(true)
+    } else if in_box((x, y), CONFIRM_NO) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The question over everything else: its words, and Yes and No, the one Enter takes lit.
+fn render_confirm(c: &mut Canvas, cf: &Confirm) {
+    c.fade(120);
+    let (x, y, w, h) = CONFIRM_BOX;
+    c.panel(x, y, w, h);
+    c.text_c(W / 2, y + 22, &fit_text(&cf.text, 32), GOLD, 3);
+    c.text_c(W / 2, y + 64, &fit_text(&cf.detail, 50), WHITE, 2);
+    for (yes, (bx, by, bw, bh)) in [(true, CONFIRM_YES), (false, CONFIRM_NO)] {
+        let lit = cf.on_yes == yes;
+        c.rect_blend(bx, by, bw, bh, rgba(70, 92, 200, if lit { 200 } else { 70 }));
+        c.frame(bx, by, bw, bh, if lit { GOLD } else { rgb(104, 122, 204) });
+        c.text_c(bx + bw / 2, by + 14, if yes { "Yes" } else { "No" }, if lit { GOLD } else { WHITE }, 2);
+    }
+    c.text_c(W / 2, y + h - 26, "Y / N   Left / Right   Enter / click", rgb(150, 160, 220), 2);
 }
 
 /// What a save file holds, read but not yet put in place.
@@ -496,6 +598,8 @@ struct Loaded {
     chapter: String,
     /// The line standing as the question for the next choice, and who said it.
     question: (String, String),
+    /// The last of the history, oldest first: (speaker id, text).
+    backlog: Vec<(String, String)>,
 }
 
 struct Slot {
@@ -579,15 +683,26 @@ pub struct Game {
     fingerprint: u64,
     /// Something has happened since the last save (or auto-save).
     pub dirty: bool,
-    /// "Return to title?" is being asked.
-    confirm: bool,
+    /// "Are you sure?" is being asked (going back to the title, saving over a
+    /// save, deleting one, loading one): it has the keys until it is answered.
+    confirm: Option<Confirm>,
     menu: Option<Menu>,
     /// What was said and chosen, oldest first: (speaker id, text).
     backlog: VecDeque<(String, String)>,
+    /// The story as it stood at each of the last lines and choices shown, newest
+    /// last, as a save; how long the history was then, and the command shown:
+    /// what Backspace goes back to.
+    rollback: VecDeque<(String, usize, usize)>,
+    /// Going back a line is putting an earlier point in place (nothing is saved meanwhile).
+    restoring: bool,
+    /// Where the mouse was last, for what a screen lights under it.
+    mouse: (i32, i32),
     /// The history is open, at this entry counted back from the newest.
     history: Option<usize>,
     /// The text box and HUD are hidden for a look at the picture.
     hide_ui: bool,
+    /// Hidden by a right click, until the next one (or a click, or Enter).
+    hidden: bool,
     /// Lines read before (by speaker and words), so skipping can stop at new ones.
     read: HashSet<u64>,
     read_changed: bool,
@@ -922,6 +1037,143 @@ fn menu_hit(inp: &Input, rows: usize) -> Option<usize> {
     ys.iter().position(|y| inp.mouse.1 >= y - 8 && inp.mouse.1 < y + 26 && (inp.mouse.0 - W / 2).abs() < 400)
 }
 
+/// A panel like `Canvas::panel`, as solid as the settings' "Text box" says (0..10; 9 is the panel's own).
+fn text_box(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, solid: u32) {
+    let alpha = (solid.min(10) * 226 / 9).min(255);
+    for yy in 0..h {
+        let col = lerp(rgb(30, 42, 104), rgb(8, 10, 36), yy as f32 / h.max(1) as f32);
+        c.rect_blend(x, y + yy, w, 1, with_alpha(col, alpha));
+    }
+    // (the frame fades with it, but stays a little to show where the box is)
+    let frame = |col: u32| with_alpha(col, alpha.max(60));
+    for i in 0..2 {
+        c.rect_blend(x + i, y + i, w - 2 * i, 1, frame(rgb(232, 236, 255)));
+        c.rect_blend(x + i, y + h - 1 - i, w - 2 * i, 1, frame(rgb(232, 236, 255)));
+        c.rect_blend(x + i, y + i, 1, h - 2 * i, frame(rgb(232, 236, 255)));
+        c.rect_blend(x + w - 1 - i, y + i, 1, h - 2 * i, frame(rgb(232, 236, 255)));
+    }
+}
+
+/// A button of the quick menu along the bottom of the text box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Quick {
+    Back,
+    History,
+    Skip,
+    Auto,
+    Save,
+    Load,
+    Settings,
+    Journal,
+    Map,
+    Craft,
+    Help,
+}
+
+/// The quick menu's row: its top and height.
+const QUICK_Y: i32 = 605;
+const QUICK_H: i32 = 19;
+
+/// What a story must have for a row of `CONTROLS` to be listed (see `Game::needs_met`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Needs {
+    Always,
+    /// The story has a map (M opens it), or has none (M is the sound).
+    Map,
+    NoMap,
+    Recipes,
+    /// Attributes, items or information (I shows who has what).
+    Things,
+    /// Quests of the player's own, or characters with goals.
+    Journal,
+    Cutscenes,
+    /// A place to explore.
+    Explore,
+}
+
+/// One row of the page of controls (F1): the keys in the 2D window, those in a
+/// 3D place where they differ ("" keys: only there), what they do, and what
+/// the story must have for the row to be listed.
+pub struct Control {
+    pub keys: &'static str,
+    pub keys_3d: Option<&'static str>,
+    pub action: &'static str,
+    pub when: Needs,
+}
+
+const fn control(keys: &'static str, keys_3d: Option<&'static str>, action: &'static str, when: Needs) -> Control {
+    Control { keys, keys_3d, action, when }
+}
+
+/// Every key and button the player has, for the page of controls (and the README).
+pub const CONTROLS: &[Control] = &[
+    control("Enter, Space, Z, click", None, "go on; take the choice lit", Needs::Always),
+    control("Up / Down / mouse", None, "light a choice or a row", Needs::Always),
+    control("Ctrl (held)", None, "skip lines read before", Needs::Always),
+    control("K", None, "skip on and off", Needs::Always),
+    control("A / F2", Some("F2 (A over a painting)"), "auto-advance on and off", Needs::Always),
+    control("Backspace", None, "back one line, as it was then", Needs::Always),
+    control("H / wheel up / Page Up", None, "history (PgUp/PgDn, Home/End)", Needs::Always),
+    control("Tab held / right click", None, "hide the text box", Needs::Always),
+    control("F5 / F9", None, "quick save / quick load", Needs::Always),
+    control("Shift+F5 / Shift+F9", None, "save / load screen (Del: delete)", Needs::Always),
+    control("O", None, "settings", Needs::Always),
+    control("J", None, "journal: quests and goals", Needs::Journal),
+    control("L", None, "your decisions so far", Needs::Always),
+    control("I", None, "who has what", Needs::Things),
+    control("C", None, "crafting", Needs::Recipes),
+    control("M", None, "the map", Needs::Map),
+    control("M", None, "sound on and off", Needs::NoMap),
+    control("T", None, "stats", Needs::Always),
+    control("` / F8", None, "console: cheats and commands", Needs::Always),
+    control("Esc (held)", None, "skip the rest of a cutscene", Needs::Cutscenes),
+    control("Tab, Shift+Tab, arrows", None, "exploring: next, last, nearest", Needs::Explore),
+    control("I / right click / Esc", None, "exploring: take an item, put away", Needs::Explore),
+    control("", Some("WASD, QE, right drag"), "walk, turn, look round (Shift: run)", Needs::Always),
+    control("Esc", None, "back; the title (asked first)", Needs::Always),
+    control("F1 / ?", None, "these controls", Needs::Always),
+    control("F11 / F12", None, "fullscreen / screenshot", Needs::Always),
+];
+
+/// Where a setting's value is drawn (its middle), between its < and >.
+const SETTING_VALUE_X: i32 = W / 2 + 400 - 200;
+
+/// The < (dir -1) or > (dir 1) beside a setting's value.
+fn setting_arrow(row: usize, dir: i32) -> (i32, i32, i32, i32) {
+    let y = menu_layout(SETTING_ROWS.len()).2[row];
+    (if dir < 0 { W / 2 + 400 - 366 } else { W / 2 + 400 - 66 }, y - 5, 32, 28)
+}
+
+/// Which setting's < or > the mouse is over: the row, and -1 or 1.
+fn setting_arrow_hit(mouse: (i32, i32)) -> Option<(usize, i32)> {
+    (0..SETTING_ROWS.len() - 1).flat_map(|row| [(row, -1), (row, 1)]).find(|(row, dir)| in_box(mouse, setting_arrow(*row, *dir)))
+}
+
+/// How tall each slot's row of the save and load screen is (two lines).
+const SLOT_ROW: i32 = 58;
+
+/// The save and load screen: (top of panel, height, (y, height) of each slot's row, then Back's).
+fn slots_layout() -> (i32, i32, Vec<(i32, i32)>) {
+    let n = SAVE_SLOTS.len() as i32;
+    let h = 96 + n * SLOT_ROW + 34;
+    let top = (H - h) / 2;
+    let mut rows: Vec<(i32, i32)> = (0..n).map(|i| (top + 64 + i * SLOT_ROW, SLOT_ROW)).collect();
+    rows.push((top + 66 + n * SLOT_ROW, 34));
+    (top, h, rows)
+}
+
+/// Which row of the save and load screen the mouse is over (the last is Back).
+fn slot_hit(mouse: (i32, i32)) -> Option<usize> {
+    let (_, _, rows) = slots_layout();
+    rows.iter().position(|(y, h)| mouse.1 >= y - 2 && mouse.1 < y + h - 6 && (mouse.0 - W / 2).abs() < 400)
+}
+
+/// The [x] at the right end of a slot's row, which deletes its save.
+fn slot_delete_box(i: usize) -> (i32, i32, i32, i32) {
+    let y = slots_layout().2[i].0;
+    (W / 2 + 400 - 60, y + 4, 40, 34)
+}
+
 /// How long ago something was, said briefly.
 fn ago(secs: u64) -> String {
     match secs {
@@ -984,11 +1236,15 @@ impl Game {
             legacy_save: None,
             newest: None,
             dirty: false,
-            confirm: false,
+            confirm: None,
             menu: None,
             backlog: VecDeque::new(),
+            rollback: VecDeque::new(),
+            restoring: false,
+            mouse: (0, 0),
             history: None,
             hide_ui: false,
+            hidden: false,
             read: HashSet::new(),
             read_changed: false,
             say_read: false,
@@ -1049,7 +1305,9 @@ impl Game {
 
     /// Start every fresh run from this state. Returns what could not be used
     /// (names the story does not have), which is otherwise left out.
-    pub fn set_preset(&mut self, sets: &[(String, i32)], time: Option<&str>, has: &[(String, String, i32)]) -> Vec<String> {
+    /// `place`: the place the run is in to begin with, a place on the story's
+    /// map or one its scenes go to.
+    pub fn set_preset(&mut self, sets: &[(String, i32)], time: Option<&str>, has: &[(String, String, i32)], place: Option<&str>) -> Vec<String> {
         let mut p = Preset::default();
         let mut unused = Vec::new();
         for (id, n) in sets {
@@ -1060,8 +1318,16 @@ impl Game {
                 Ok(Settable::Goal { who, id }) => p.goals.push((who, id, n.signum())),
                 // `q.key` is how conditions name what someone has
                 Ok(Settable::Has { who, thing }) => p.holdings.push((who, thing, *n)),
-                Ok(_) => unused.push(format!("--set {}: a starting state cannot set this yet", id)),
+                // a quest (0, 1 under way, 2 done, -1 failed), an objective met, a place visited, ...
+                Ok(other) => p.others.push((other, *n)),
                 Err(e) => unused.push(format!("--set {}: {}", id, e)),
+            }
+        }
+        if let Some(place) = place {
+            if self.known_places().contains(place) {
+                p.place = Some(place.to_string());
+            } else {
+                unused.push(format!("--place {}: the story has no place called '{}' on its map or in its scenes", place, place));
             }
         }
         if let Some(t) = time {
@@ -1087,6 +1353,13 @@ impl Game {
     /// Put the preset state onto a fresh run.
     fn apply_preset(&mut self) {
         let Some(p) = &self.preset else { return };
+        // quests and their objectives, places visited, things made, cutscenes seen, hotspots used
+        // (first: the news of quests set going is not told, the run simply begins with them as
+        // they are; and a property given its own value keeps it, whatever a quest's end did to it)
+        for (what, n) in &p.others {
+            self.vm.apply_set(&self.script, what, *n);
+        }
+        let _ = self.vm.take_goal_news();
         for (id, n) in &p.vars {
             self.vm.apply_set(&self.script, &Settable::Var(id.clone()), *n);
         }
@@ -1103,6 +1376,24 @@ impl Game {
         for (who, goal, status) in &p.goals {
             self.vm.apply_set(&self.script, &Settable::Goal { who: who.clone(), id: goal.clone() }, *status);
         }
+        if let Some(place) = &p.place {
+            // there from the start, with whoever is due there (a scene that names a place still goes there)
+            self.vm.place = place.clone();
+            self.bg = place.clone();
+        }
+    }
+
+    /// Every place the story has: on its map, and where its scenes go and explore.
+    fn known_places(&self) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = self.script.map.iter().flat_map(|m| m.places.iter().map(|p| p.place.clone())).collect();
+        for cmd in &self.script.cmds {
+            if let Cmd::Bg(name) | Cmd::Explore(name) = cmd {
+                if !name.is_empty() {
+                    out.insert(name.clone());
+                }
+            }
+        }
+        out
     }
 
     /// A short message at the top of the screen (the presenter's "screenshot saved").
@@ -1113,7 +1404,7 @@ impl Game {
     /// Something over the game has the keys: a menu, the history, a question.
     #[cfg_attr(not(feature = "world3d"), allow(dead_code))]
     pub fn menu_open(&self) -> bool {
-        self.confirm || self.menu.is_some() || self.history.is_some() || self.console.is_some()
+        self.confirm.is_some() || self.menu.is_some() || self.history.is_some() || self.console.is_some()
     }
 
     fn slot_path(&self, slot: &str) -> Option<PathBuf> {
@@ -1238,6 +1529,7 @@ impl Game {
     pub fn start_at(&mut self, label: &str) {
         self.reset_scene();
         self.backlog.clear();
+        self.rollback.clear();
         self.skip_on = false;
         self.vm = Vm::new(&self.script);
         // a new playthrough: its own numbers, journal and cheats
@@ -1276,8 +1568,9 @@ impl Game {
         self.refresh_saves();
         self.console = None;
         self.backlog.clear();
+        self.rollback.clear();
         self.history = None;
-        self.confirm = false;
+        self.confirm = None;
         self.skip_on = false;
         self.dirty = false;
         self.mode = Mode::Title { sel: 0 };
@@ -1355,6 +1648,62 @@ impl Game {
 
     pub fn var(&self, name: &str) -> i32 {
         self.vm.var(name)
+    }
+
+    /// The scene of what is on screen (or was last), by its label.
+    pub fn scene(&self) -> String {
+        self.script.label_at(self.cur_pc).map_or(String::new(), |(label, _)| label.to_string())
+    }
+
+    /// How many options the choice on screen has (0 when there is none).
+    pub fn options(&self) -> usize {
+        match &self.mode {
+            Mode::Choice { opts, .. } => opts.len(),
+            _ => 0,
+        }
+    }
+
+    /// Where the story is, for a headless run to see whether it is moving:
+    /// the next command and how many lines have been shown.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.vm.pc, self.lines_begun)
+    }
+
+    /// How the run stands, as a headless run prints it at the end: the
+    /// properties the player may see (those with meters first), the player's
+    /// quests, what everyone holds and the time.
+    pub fn summary(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut vars: Vec<&crate::script::VarDef> = self.script.vars.iter().filter(|v| !v.hidden).collect();
+        vars.sort_by_key(|v| v.meter <= 0);
+        if !vars.is_empty() {
+            out.push(format!("vars: {}", vars.iter().map(|v| format!("{} {}", v.id, self.var(&v.id))).collect::<Vec<_>>().join(", ")));
+        }
+        if !self.script.quests.is_empty() {
+            let word = |n: i32| match n {
+                1 => "taken",
+                2 => "done",
+                -1 => "failed",
+                _ => "not taken",
+            };
+            out.push(format!("quests: {}", self.script.quests.iter().map(|q| format!("{} {}", q.id, word(self.vm.quest_status(&q.id)))).collect::<Vec<_>>().join(", ")));
+        }
+        let mut held = Vec::new();
+        for c in &self.script.characters {
+            for t in &self.script.things {
+                let n = self.vm.has(&self.script, &c.id, &t.id);
+                if n != 0 {
+                    held.push(format!("{}.{} {}", c.id, t.id, n));
+                }
+            }
+        }
+        if !held.is_empty() {
+            out.push(format!("holdings: {}", held.join(", ")));
+        }
+        if self.script.clock.is_some() {
+            out.push(format!("clock: day {} {}", self.vm.clock.div_euclid(crate::script::DAY) + 1, crate::script::time_text(self.vm.clock)));
+        }
+        out
     }
 
     /// Choose option `i` of the current choice (clamped).
@@ -1555,11 +1904,13 @@ impl Game {
                     self.skip_noted = false;
                     self.auto_t = 0.0;
                     self.dirty = true;
+                    let said = self.backlog.len();
                     self.remember(&who, text.clone());
                     self.question = (who.clone(), text.clone());
                     let lines = wrap(&text, COLS);
                     let pages = lines.chunks(LINES).map(|c| c.to_vec()).collect();
                     self.mode = Mode::Say { who, pages, page: 0, shown: 0.0 };
+                    self.remember_point(said);
                     return;
                 }
                 Cmd::Choice(opts) => {
@@ -1579,6 +1930,7 @@ impl Game {
                     // skipping never runs past a choice, and a choice is a good place to come back to
                     self.skip_on = false;
                     self.save_to("auto", true);
+                    self.remember_point(self.backlog.len());
                     return;
                 }
                 Cmd::Add(var, n) => {
@@ -1647,6 +1999,8 @@ impl Game {
                 }
                 Cmd::End(title, text) => {
                     self.toasts.clear();
+                    // (so that the ending's scene can be named)
+                    self.cur_pc = i;
                     // this run came to this ending; every run has now found it
                     self.stats.endings = BTreeSet::from([title.clone()]);
                     self.lifetime.endings.insert(title.clone());
@@ -1748,6 +2102,15 @@ impl Game {
         if !self.question.1.is_empty() {
             s += &format!("asked={}|{}\n", self.question.0.replace(['|', '\n'], " "), self.question.1.replace('\n', " "));
         }
+        // the last line said (for the slot's row), and the end of the history, which a load brings back
+        if let Some((who, text)) = self.backlog.iter().rev().find(|(w, _)| w != CHOSE) {
+            let name = self.speaker(who).0;
+            let line = if name.is_empty() { text.clone() } else { format!("{}: {}", name, text) };
+            s += &format!("line={}\n", fit_text(&line.replace('\n', " "), 80));
+        }
+        for (who, text) in self.backlog.iter().skip(self.backlog.len().saturating_sub(SAVED_HISTORY)) {
+            s += &format!("said={}|{}\n", save_field(who), save_field(text));
+        }
         // this run's numbers, cheated or not, go where it goes
         s += &self.stats.to_text("stat.");
         Some(s)
@@ -1756,6 +2119,10 @@ impl Game {
     /// Save into a slot ("auto", "quick", "slot1"...). `quiet` says nothing
     /// unless it fails (auto-saves).
     fn save_to(&mut self, slot: &str, quiet: bool) {
+        // (going back a line saves nothing: the auto save stays where the player had got to)
+        if self.restoring {
+            return;
+        }
         let Some(path) = self.slot_path(slot) else {
             if !quiet {
                 self.note = Some(("Saving is off".into(), 2.5));
@@ -1831,7 +2198,7 @@ impl Game {
         let keys = save_pairs(text);
         let (pc, note) = self.resume_point(&keys)?;
         let stats = Stats::from_pairs(&keys, "stat.");
-        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false, stage: None, decisions: Vec::new(), chapter: String::new(), question: Default::default() };
+        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false, stage: None, decisions: Vec::new(), chapter: String::new(), question: Default::default(), backlog: Vec::new() };
         let vm = &mut l.vm;
         for (k, v) in keys {
             if k.starts_with("stat.") {
@@ -1846,6 +2213,9 @@ impl Game {
                 l.decisions.extend(Decision::from_save_text(v));
             } else if k == "chapter" {
                 l.chapter = v.to_string();
+            } else if k == "said" {
+                let (who, text) = v.split_once('|').unwrap_or(("", v));
+                l.backlog.push((read_field(who), read_field(text)));
             } else if k == "asked" {
                 let (who, text) = v.split_once('|').unwrap_or(("", v));
                 l.question = (who.to_string(), text.to_string());
@@ -1928,11 +2298,35 @@ impl Game {
                 return;
             }
         };
+        // (the lines a load leaves behind cannot be gone back to)
+        self.rollback.clear();
+        let note = l.note.clone();
+        self.put_loaded(l, None);
+        self.count(|s| s.loads += 1);
+        let secs = if note.is_some() { 4.0 } else { 2.5 };
+        self.note = Some((note.unwrap_or_else(|| "Game loaded".into()), secs));
+    }
+
+    /// Put what a save holds in place and go on from there. `keep_backlog`: the
+    /// history as it is, cut back to so many entries (going back a line), rather
+    /// than the save's own.
+    fn put_loaded(&mut self, l: Loaded, keep_backlog: Option<usize>) {
         let mut vm = l.vm;
         vm.pc = l.pc;
         vm.place = l.bg.clone();
         self.reset_scene();
-        self.backlog.clear();
+        match keep_backlog {
+            Some(n) => self.backlog.truncate(n),
+            None => {
+                self.backlog = l.backlog.into_iter().collect();
+                // (the line it resumes at is in the history already: it is not put there twice)
+                if let Some(Cmd::Say { who, text }) = self.script.cmds.get(l.pc) {
+                    if self.backlog.back().map_or(false, |(w, t)| w == who && t == text) {
+                        self.backlog.pop_back();
+                    }
+                }
+            }
+        }
         self.history = None;
         self.menu = None;
         self.skip_on = false;
@@ -1969,10 +2363,47 @@ impl Game {
         self.run();
         self.stats = l.stats;
         self.lifetime = lifetime;
-        self.count(|s| s.loads += 1);
         self.dirty = false;
-        let secs = if l.note.is_some() { 4.0 } else { 2.5 };
-        self.note = Some((l.note.unwrap_or_else(|| "Game loaded".into()), secs));
+    }
+
+    /// The story as it stood when the next line or choice was shown: kept so
+    /// that Backspace can go back to it. `said` is how long the history was then.
+    fn remember_point(&mut self, said: usize) {
+        if self.restoring {
+            return;
+        }
+        if let Some(text) = self.save_text() {
+            if self.rollback.len() >= ROLLBACK {
+                self.rollback.pop_front();
+            }
+            self.rollback.push_back((text, said, self.cur_pc));
+        }
+    }
+
+    /// Backspace, or the quick menu's Back: the line (or choice) before the one
+    /// on screen, with everything as it was then. Nothing is saved, loaded or
+    /// counted, and skipping and auto-advance stop.
+    fn back_line(&mut self) {
+        // (the point on screen now is not gone back to: the one before it is, which showing
+        // it again keeps once more; at an ending, a map or a place explored, the last line is)
+        let on_screen = matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. }) && self.rollback.back().map_or(false, |r| r.2 == self.cur_pc);
+        if self.rollback.len() < 1 + on_screen as usize {
+            self.note = Some(("Nothing to go back to".into(), 1.5));
+            return;
+        }
+        if on_screen {
+            self.rollback.pop_back();
+        }
+        let Some((text, said, _)) = self.rollback.pop_back() else { return };
+        let Ok(l) = self.read_save(&text) else { return };
+        self.restoring = true;
+        self.put_loaded(l, Some(said));
+        self.restoring = false;
+        self.remember_point(said);
+        self.skip_on = false;
+        self.settings.auto = false;
+        self.audio.stop_voice();
+        self.dirty = true;
     }
 
     /// Continue: the newest save there is.
@@ -1990,31 +2421,63 @@ impl Game {
             self.note = Some(("Cannot save here".into(), 2.0));
             return;
         }
-        let now = now_secs();
-        let info = SAVE_SLOTS
-            .iter()
-            .map(|(slot, _)| {
-                let path = self.slot_path(slot)?;
-                let text = std::fs::read_to_string(&path).ok()?;
-                let keys = save_pairs(&text);
-                let get = |name: &str| keys.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
-                let mut parts = vec![get("label").unwrap_or("?").to_string()];
-                if self.script.clock.is_some() {
-                    if let Some(c) = get("clock").and_then(|c| c.parse::<i32>().ok()) {
-                        parts.push(format!("day {} {}", c.div_euclid(crate::script::DAY) + 1, crate::script::time_text(c)));
-                    }
-                }
-                parts.push(ago(now.saturating_sub(Game::saved_at(&path).unwrap_or(now))));
-                Some(parts.join("  "))
-            })
-            .collect();
+        let info = SAVE_SLOTS.iter().map(|(slot, _)| self.slot_info(slot)).collect();
         // saving starts on the first slot the player owns; loading on the newest
         let sel = if saving { 1 } else { SAVE_SLOTS.iter().position(|(slot, _)| self.slot_path(slot) == self.newest).unwrap_or(0) };
         self.menu = Some(Menu::Slots { sel, saving, info });
     }
 
+    /// What the save in a slot holds, for its row: none for an empty slot.
+    fn slot_info(&self, slot: &str) -> Option<SlotInfo> {
+        let path = self.slot_path(slot)?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        let keys = save_pairs(&text);
+        let get = |name: &str| keys.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
+        // (where it is: the chapter it is in, else its scene)
+        let mut parts = vec![get("chapter").filter(|c| !c.trim().is_empty()).or(get("label")).unwrap_or("?").to_string()];
+        if self.script.clock.is_some() {
+            if let Some(c) = get("clock").and_then(|c| c.parse::<i32>().ok()) {
+                parts.push(format!("day {} {}", c.div_euclid(crate::script::DAY) + 1, crate::script::time_text(c)));
+            }
+        }
+        let now = now_secs();
+        parts.push(ago(now.saturating_sub(Game::saved_at(&path).unwrap_or(now))));
+        Some(SlotInfo { head: parts.join(", "), line: get("line").map_or(String::new(), |l| fit_text(l.trim(), 30)) })
+    }
+
+    /// Delete the save in a slot (the question has been asked), and show the screen again.
+    fn delete_save(&mut self, slot: &str) {
+        let Some(path) = self.slot_path(slot) else { return };
+        let (saving, sel) = match &self.menu {
+            Some(Menu::Slots { saving, sel, .. }) => (*saving, *sel),
+            _ => (false, 0),
+        };
+        let name = SAVE_SLOTS.iter().find(|(s, _)| *s == slot).map_or(slot, |(_, n)| n);
+        let said = match std::fs::remove_file(&path) {
+            Ok(()) => (format!("Deleted ({})", name), 2.5),
+            Err(e) => (format!("Could not delete it: {}", e), 3.0),
+        };
+        self.refresh_saves();
+        self.open_slots(saving);
+        if let Some(Menu::Slots { sel: now, .. }) = &mut self.menu {
+            *now = sel;
+        }
+        self.note = Some(said);
+    }
+
+    /// Load a save; while there is play since the last save that it would lose
+    /// (and not at the title or an ending), ask first.
+    fn load_asking(&mut self, path: PathBuf) {
+        if self.dirty && !matches!(self.mode, Mode::Title { .. } | Mode::Ending { .. }) {
+            self.confirm = Some(Confirm::new("Load?", "What you played since the last save will be lost.", ConfirmAction::Load(path)));
+        } else {
+            self.load_from(&path);
+        }
+    }
+
     pub fn update(&mut self, inp: &Input, dt: f32) {
         self.time += dt;
+        self.mouse = inp.mouse;
         for t in self.toasts.iter_mut() {
             t.2 -= dt;
         }
@@ -2034,6 +2497,11 @@ impl Game {
             let secs = dt as f64;
             self.count(|s| s.secs += secs);
         }
+        // (a place being explored never stays hidden: its hotspots are what the player needs to see;
+        // nor a map the story stops at, nor the title)
+        if !self.can_hide() {
+            self.hidden = false;
+        }
 
         // the console has every key while it is open
         if self.console.is_some() {
@@ -2045,12 +2513,8 @@ impl Game {
             self.store_settings();
         }
         // whatever is open over the game has the keys
-        if self.confirm {
-            if inp.yes || inp.advance {
-                self.to_title();
-            } else if inp.no || inp.back {
-                self.confirm = false;
-            }
+        if self.confirm.is_some() {
+            self.update_confirm(inp);
             return;
         }
         if self.menu.is_some() {
@@ -2076,6 +2540,10 @@ impl Game {
                 self.console = Some(String::new());
                 self.audio.stop_voice();
             }
+            return;
+        }
+        if inp.help {
+            self.open_help();
             return;
         }
         if inp.stats {
@@ -2120,9 +2588,13 @@ impl Game {
         }
         if inp.load {
             // the quick save, else whatever is newest
-            match self.slot_path("quick").filter(|p| p.is_file()) {
-                Some(path) => self.load_from(&path),
-                None => self.load_newest(),
+            let path = self.slot_path("quick").filter(|p| p.is_file()).or_else(|| {
+                self.refresh_saves();
+                self.newest.clone()
+            });
+            match path {
+                Some(path) => self.load_asking(path),
+                None => self.note = Some(("No saved game".into(), 2.5)),
             }
             return;
         }
@@ -2134,7 +2606,7 @@ impl Game {
                 self.quit = true;
             } else if self.dirty && !matches!(self.mode, Mode::Ending { .. }) {
                 // (at an ending there is nothing left to lose)
-                self.confirm = true;
+                self.confirm = Some(Confirm::new("Return to the title?", "What you played since the last save will be lost.", ConfirmAction::ToTitle));
             } else {
                 self.to_title();
             }
@@ -2146,18 +2618,29 @@ impl Game {
                 self.audio.stop_voice();
                 return;
             }
+            if inp.back_line && !self.hidden && !inp.hide {
+                self.back_line();
+                return;
+            }
             if inp.skip_toggle {
-                self.skip_on = !self.skip_on;
-                self.note = Some((if self.skip_on { "Skip on" } else { "Skip off" }.into(), 1.5));
+                self.toggle_skip();
             }
             if inp.auto_toggle {
-                self.settings.auto = !self.settings.auto;
-                self.auto_t = 0.0;
-                self.store_settings();
-                self.note = Some((if self.settings.auto { "Auto-advance on" } else { "Auto-advance off" }.into(), 1.5));
+                self.toggle_auto();
             }
         }
-        self.hide_ui = inp.hide && !title;
+        // a right click hides the text box until the next right click (a click or Enter shows it again)
+        if inp.right_click && self.can_hide() {
+            self.hidden = !self.hidden;
+            if !self.hidden {
+                return;
+            }
+        } else if self.hidden && (inp.click || inp.advance) {
+            self.hidden = false;
+            self.hide_ui = inp.hide;
+            return;
+        }
+        self.hide_ui = (inp.hide || self.hidden) && !title;
 
         // skipping goes through lines read before, and stops at the first new one (unless told to skip all)
         let mut skipping = inp.skip || self.skip_on;
@@ -2190,6 +2673,11 @@ impl Game {
             return;
         }
 
+        // a click on the quick menu is that button, not a click to go on
+        if let Some(q) = self.quick_hit(inp.mouse.0, inp.mouse.1).filter(|_| inp.click) {
+            self.quick(q);
+            return;
+        }
         // holding the skip key advances rapidly
         let mut go = inp.advance || inp.click;
         if skipping {
@@ -2232,7 +2720,10 @@ impl Game {
                 }
                 if inp.advance || (inp.click && hit.is_some()) {
                     match *sel {
-                        0 => self.new_game(),
+                        0 => {
+                            self.new_game();
+                            self.first_help();
+                        }
                         1 => self.load_newest(),
                         2 => self.open_slots(false),
                         3 => self.menu = Some(Menu::Stats),
@@ -2337,9 +2828,229 @@ impl Game {
         }
     }
 
+    /// Whether a right click may hide the text box now: while a scene is
+    /// playing (not on the title, a map, a place explored or a screen over the game).
+    fn can_hide(&self) -> bool {
+        !matches!(self.mode, Mode::Title { .. } | Mode::Map { .. } | Mode::Explore { .. }) && !self.menu_open()
+    }
+
+    fn toggle_skip(&mut self) {
+        self.skip_on = !self.skip_on;
+        self.note = Some((if self.skip_on { "Skip on" } else { "Skip off" }.into(), 1.5));
+    }
+
+    fn toggle_auto(&mut self) {
+        self.settings.auto = !self.settings.auto;
+        self.auto_t = 0.0;
+        self.store_settings();
+        self.note = Some((if self.settings.auto { "Auto-advance on" } else { "Auto-advance off" }.into(), 1.5));
+    }
+
+    /// Where the short message goes: under the clock, for a story that keeps one; at
+    /// the foot of a page that fills the screen (over its hint for a moment), clear
+    /// of its title at the top and of what it lists.
+    fn note_y(&self) -> i32 {
+        let page = self.history.is_some() || matches!(self.menu, Some(Menu::Stats | Menu::Journal { .. } | Menu::Decisions { .. } | Menu::Craft { .. } | Menu::Slots { .. } | Menu::Settings { .. } | Menu::Help));
+        if page {
+            H - 46
+        } else if self.script.clock.is_some() && !matches!(self.mode, Mode::Title { .. }) {
+            46
+        } else {
+            12
+        }
+    }
+
+    // ---- the quick menu and the page of controls
+
+    /// The quick menu's buttons as they are laid out now (none where it is not shown):
+    /// what each is, its word, and where it is (x, y, w, h).
+    fn quick_buttons(&self) -> Vec<(Quick, &'static str, (i32, i32, i32, i32))> {
+        // (over a line or a choice; not while the text box is hidden or a screen is over the game)
+        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. }) || self.hide_ui || self.menu_open() {
+            return Vec::new();
+        }
+        let mut list = vec![(Quick::Back, "Back"), (Quick::History, "History"), (Quick::Skip, "Skip"), (Quick::Auto, "Auto"), (Quick::Save, "Save"), (Quick::Load, "Load"), (Quick::Settings, "Settings"), (Quick::Journal, "Journal")];
+        if self.script.map.is_some() {
+            list.push((Quick::Map, "Map"));
+        }
+        if !self.script.recipes.is_empty() {
+            list.push((Quick::Craft, "Craft"));
+        }
+        list.push((Quick::Help, "Help"));
+        let width = |w: &str| w.len() as i32 * 8 + 16;
+        let total = list.iter().map(|(_, w)| width(w)).sum::<i32>() + (list.len() as i32 - 1) * 6;
+        let mut x = W / 2 - total / 2;
+        list.into_iter()
+            .map(|(q, word)| {
+                let w = width(word);
+                x += w + 6;
+                (q, word, (x - w - 6, QUICK_Y, w, QUICK_H))
+            })
+            .collect()
+    }
+
+    /// Which button of the quick menu is at this point of the screen.
+    fn quick_hit(&self, x: i32, y: i32) -> Option<Quick> {
+        self.quick_buttons().into_iter().find(|(_, _, r)| in_box((x, y), *r)).map(|(q, _, _)| q)
+    }
+
+    /// A button of the quick menu pressed.
+    fn quick(&mut self, q: Quick) {
+        match q {
+            Quick::Back => self.back_line(),
+            Quick::History if !self.backlog.is_empty() => {
+                self.history = Some(0);
+                self.audio.stop_voice();
+            }
+            Quick::History => {}
+            Quick::Skip => self.toggle_skip(),
+            Quick::Auto => self.toggle_auto(),
+            Quick::Save => self.open_slots(true),
+            Quick::Load if self.save_dir.is_some() => self.open_slots(false),
+            Quick::Load => self.note = Some(("Saving is off".into(), 2.0)),
+            Quick::Settings => self.menu = Some(Menu::Settings { sel: 0 }),
+            Quick::Journal => self.open_journal(0),
+            Quick::Map => self.open_map(),
+            Quick::Craft => self.open_crafting(),
+            Quick::Help => self.open_help(),
+        }
+    }
+
+    /// The quick menu: small buttons along the foot of the text box, the one under
+    /// the pointer lit, and Skip and Auto lit while they are on.
+    fn render_quick(&self, c: &mut Canvas) {
+        let buttons = self.quick_buttons();
+        if let (Some(first), Some(last)) = (buttons.first(), buttons.last()) {
+            if matches!(self.mode, Mode::Choice { .. }) {
+                // (over a choice there is no text box under it)
+                let (x0, x1) = (first.2 .0 - 8, last.2 .0 + last.2 .2 + 8);
+                c.rect_blend(x0, QUICK_Y - 4, x1 - x0, QUICK_H + 8, rgba(8, 8, 28, 170));
+            }
+        }
+        for (q, word, r) in buttons {
+            let on = (q == Quick::Skip && self.skip_on) || (q == Quick::Auto && self.settings.auto);
+            let over = in_box(self.mouse, r);
+            let (x, y, w, h) = r;
+            c.rect_blend(x, y, w, h, rgba(70, 92, 200, if on { 200 } else if over { 150 } else { 60 }));
+            c.frame(x, y, w, h, if on || over { GOLD } else { rgb(104, 122, 204) });
+            c.text_sh(x + 8, y + 6, word, if on { GOLD } else if over { WHITE } else { rgb(200, 210, 255) }, 1);
+        }
+    }
+
+    fn open_help(&mut self) {
+        self.audio.stop_voice();
+        self.menu = Some(Menu::Help);
+    }
+
+    /// The first New Game a player starts shows the page of controls once.
+    fn first_help(&mut self) {
+        if self.settings_file.is_some() && !self.settings.seen_help {
+            self.settings.seen_help = true;
+            self.store_settings();
+            self.menu = Some(Menu::Help);
+        }
+    }
+
+    /// Whether the story has what a row of the page of controls is about.
+    fn needs_met(&self, n: Needs) -> bool {
+        let s = &self.script;
+        match n {
+            Needs::Always => true,
+            Needs::Map => s.map.is_some(),
+            Needs::NoMap => s.map.is_none(),
+            Needs::Recipes => !s.recipes.is_empty(),
+            Needs::Things => !s.things.is_empty(),
+            Needs::Journal => !s.quests.is_empty() || s.characters.iter().any(|c| !c.goals.is_empty()),
+            Needs::Cutscenes => !s.cutscenes.is_empty(),
+            Needs::Explore => s.cmds.iter().any(|c| matches!(c, Cmd::Explore(_))),
+        }
+    }
+
+    /// The rows of the page of controls for this story: (keys, what they do).
+    /// In a 3D place (`in_world`) the keys are the 3D presenter's.
+    fn controls_shown(&self, in_world: bool) -> Vec<(&'static str, &'static str)> {
+        CONTROLS
+            .iter()
+            .filter(|c| self.needs_met(c.when))
+            .map(|c| (if in_world { c.keys_3d.unwrap_or(c.keys) } else { c.keys }, c.action))
+            .filter(|(keys, _)| !keys.is_empty())
+            .collect()
+    }
+
+    /// The page of controls: every key there is, for this story.
+    fn render_help(&self, c: &mut Canvas) {
+        c.clear(rgb(8, 8, 24));
+        c.text_c(W / 2, 18, "CONTROLS", GOLD, 3);
+        c.rect(W / 2 - 300, 52, 600, 2, rgb(112, 128, 208));
+        // (a 3D presenter draws over its world: then its own keys are the ones to say)
+        let rows = self.controls_shown(self.overlay.is_some());
+        let row = ((H - 64 - 48) / rows.len().max(1) as i32).min(24);
+        for (i, (keys, action)) in rows.iter().enumerate() {
+            let y = 64 + i as i32 * row;
+            if i % 2 == 0 {
+                c.rect_blend(80, y - 3, W - 160, row, rgba(70, 92, 200, 40));
+            }
+            c.text_sh(96, y, keys, GOLD, 2);
+            c.text_sh(488, y, action, WHITE, 2);
+        }
+        c.text_c(W / 2, H - 30, "F1 / Esc / Enter: close", rgb(150, 160, 220), 2);
+    }
+
+    /// The question being asked: Y or a click on Yes says yes, N, Esc or a
+    /// click on No says no, Left and Right move between the two, Enter takes the one lit.
+    fn update_confirm(&mut self, inp: &Input) {
+        let Some(cf) = &mut self.confirm else { return };
+        let hit = confirm_hit(inp.mouse.0, inp.mouse.1);
+        if let (Some(yes), true) = (hit, inp.mouse_moved || inp.click) {
+            cf.on_yes = yes;
+        }
+        if inp.left || inp.right {
+            cf.on_yes = !cf.on_yes;
+        }
+        let answer = if inp.yes {
+            Some(true)
+        } else if inp.no || inp.back {
+            Some(false)
+        } else if inp.click {
+            hit
+        } else if inp.advance {
+            Some(cf.on_yes)
+        } else {
+            None
+        };
+        match answer {
+            Some(true) => {
+                let action = cf.yes.clone();
+                self.confirm = None;
+                self.confirmed(action);
+            }
+            Some(false) => self.confirm = None,
+            None => {}
+        }
+    }
+
+    /// Do what the question asked about, now that the answer is yes.
+    fn confirmed(&mut self, action: ConfirmAction) {
+        match action {
+            ConfirmAction::ToTitle => self.to_title(),
+            ConfirmAction::Overwrite(slot) => {
+                self.menu = None;
+                self.save_to(slot, false);
+            }
+            ConfirmAction::Delete(slot) => self.delete_save(slot),
+            ConfirmAction::Load(path) => self.load_from(&path),
+        }
+    }
+
     /// The settings screen, or the save and load screen.
     fn update_menu(&mut self, inp: &Input) {
         let rows = match &self.menu {
+            Some(Menu::Help) => {
+                if inp.back || inp.help || inp.advance || inp.click {
+                    self.menu = None;
+                }
+                return;
+            }
             Some(Menu::Settings { .. }) => SETTING_ROWS.len(),
             Some(Menu::Slots { .. }) => SAVE_SLOTS.len() + 1,
             // pages to read: closed by their own key, Esc, Enter or a click
@@ -2376,7 +3087,10 @@ impl Game {
             }
             None => return,
         };
-        let hit = menu_hit(inp, rows);
+        let slots = matches!(self.menu, Some(Menu::Slots { .. }));
+        let hit = if slots { slot_hit(inp.mouse) } else { menu_hit(inp, rows) };
+        // (a click on a slot's [x] deletes it, rather than choosing it)
+        let on_x = hit.filter(|i| slots && *i < SAVE_SLOTS.len() && inp.click && in_box(inp.mouse, slot_delete_box(*i)));
         let (sel, saving) = match &mut self.menu {
             Some(Menu::Settings { sel }) => (sel, None),
             Some(Menu::Slots { sel, saving, .. }) => (sel, Some(*saving)),
@@ -2392,12 +3106,18 @@ impl Game {
             *sel = i;
         }
         let sel = *sel;
-        let chosen = inp.advance || (inp.click && hit.is_some());
+        let chosen = inp.advance || (inp.click && hit.is_some() && on_x.is_none());
         match saving {
             None => {
+                let arrow = setting_arrow_hit(inp.mouse).filter(|_| inp.click);
                 if inp.back || inp.settings || (chosen && sel == SETTING_ROWS.len() - 1) {
                     self.menu = None;
                     self.store_settings();
+                } else if let Some((row, dir)) = arrow {
+                    self.change_setting(row, dir);
+                } else if let (Some(row), true) = (hit, inp.scroll != 0) {
+                    // (the wheel over a row steps it: up for more)
+                    self.change_setting(row, inp.scroll.signum());
                 } else if inp.left {
                     self.change_setting(sel, -1);
                 } else if inp.right || chosen {
@@ -2405,18 +3125,33 @@ impl Game {
                 }
             }
             Some(saving) => {
+                let filled = |g: &Game, i: usize| match &g.menu {
+                    Some(Menu::Slots { info, .. }) => info.get(i).cloned().flatten(),
+                    _ => None,
+                };
                 if inp.back || (chosen && sel == SAVE_SLOTS.len()) {
                     self.menu = None;
+                } else if (inp.delete && sel < SAVE_SLOTS.len()) || on_x.is_some() {
+                    // Delete, X or the row's [x]: asked first (the Auto slot's save too)
+                    let at = on_x.unwrap_or(sel);
+                    if let Some(info) = filled(self, at) {
+                        let (slot, name) = SAVE_SLOTS[at];
+                        self.confirm = Some(Confirm::new(format!("Delete the save in {}?", name), format!("({})", info.head), ConfirmAction::Delete(slot)));
+                    }
                 } else if chosen {
-                    let slot = SAVE_SLOTS[sel].0;
+                    let (slot, name) = SAVE_SLOTS[sel];
                     match (saving, self.slot_path(slot)) {
                         // the auto slot is the game's own
                         (true, _) if slot == "auto" => self.note = Some(("The game keeps the Auto slot itself".into(), 2.0)),
-                        (true, _) => {
-                            self.menu = None;
-                            self.save_to(slot, false);
-                        }
-                        (false, Some(path)) if path.is_file() => self.load_from(&path),
+                        // a save there already is not written over without asking
+                        (true, _) => match filled(self, sel) {
+                            Some(info) => self.confirm = Some(Confirm::new(format!("Overwrite {}?", name), format!("({})", info.head), ConfirmAction::Overwrite(slot))),
+                            None => {
+                                self.menu = None;
+                                self.save_to(slot, false);
+                            }
+                        },
+                        (false, Some(path)) if path.is_file() => self.load_asking(path),
                         _ => self.note = Some(("That slot is empty".into(), 2.0)),
                     }
                 }
@@ -2424,12 +3159,13 @@ impl Game {
         }
     }
 
-    /// One step of a setting, up or down.
+    /// One step of a setting, up or down. (A choice of a few, like the text
+    /// speed, goes round from the last to the first; a number stops at its ends.)
     fn change_setting(&mut self, row: usize, dir: i32) {
         let s = &mut self.settings;
         let step = |v: u32, d: i32| (v as i32 + d).clamp(0, 10) as u32;
         match row {
-            0 => s.speed = (s.speed as i32 + dir).clamp(0, SPEEDS.len() as i32 - 1) as usize,
+            0 => s.speed = (s.speed as i32 + dir).rem_euclid(SPEEDS.len() as i32) as usize,
             1 => s.auto = !s.auto,
             2 => s.auto_delay = (s.auto_delay + dir as f32 * 0.5).clamp(0.5, 5.0),
             3 => s.music = step(s.music, dir),
@@ -2437,6 +3173,7 @@ impl Game {
             5 => s.muted = !s.muted,
             6 => s.fullscreen = !s.fullscreen,
             7 => s.skip_all = !s.skip_all,
+            8 => s.box_alpha = step(s.box_alpha, dir),
             _ => return,
         }
         // heard (or seen) at once; written when the screen closes
@@ -2455,6 +3192,7 @@ impl Game {
             5 => if s.muted { "Muted" } else { "On" }.to_string(),
             6 => on(s.fullscreen),
             7 => if s.skip_all { "All text" } else { "Read text only" }.to_string(),
+            8 => format!("{}%", s.box_alpha * 10),
             _ => String::new(),
         }
     }
@@ -2463,8 +3201,18 @@ impl Game {
     fn update_history(&mut self, inp: &Input) {
         let Some(back) = self.history else { return };
         let n = self.backlog.len();
+        // (Page Up also scrolls, and Page Down also steps down: they are seen first)
+        let page = 5;
         if inp.back || inp.history || inp.no {
             self.history = None;
+        } else if inp.home {
+            self.history = Some(n.saturating_sub(1));
+        } else if inp.end {
+            self.history = Some(0);
+        } else if inp.page_up {
+            self.history = Some((back + page).min(n.saturating_sub(1)));
+        } else if inp.page_down {
+            self.history = Some(back.saturating_sub(page));
         } else if inp.up || inp.scroll > 0 {
             self.history = Some((back + 1).min(n.saturating_sub(1)));
         } else if inp.down || inp.scroll < 0 {
@@ -2578,13 +3326,40 @@ impl Game {
                 self.open_journal(1);
                 Ok("The journal shows every goal, hidden ones too, for this run".into())
             }
-            "finish" | "fail" => match words.len() {
+            "finish" | "done" | "fail" => match words.len() {
                 3 if self.script.goal(arg(1), arg(2)).is_none() => Err(format!("{} has no goal called '{}'", arg(1), arg(2))),
-                3 if self.vm.finish_goal(&self.script, arg(1), arg(2), cmd == "finish") => {
-                    Ok(format!("{}'s goal '{}' {}", arg(1), arg(2), if cmd == "finish" { "succeeded" } else { "failed" }))
+                3 if self.vm.finish_goal(&self.script, arg(1), arg(2), cmd != "fail") => {
+                    Ok(format!("{}'s goal '{}' {}", arg(1), arg(2), if cmd != "fail" { "succeeded" } else { "failed" }))
                 }
                 3 => Err(format!("{}'s goal '{}' has already ended", arg(1), arg(2))),
                 _ => usage(&format!("{} <who> <goal>", cmd)),
+            },
+            "quest" => match (words.len(), arg(2)) {
+                (3, act @ ("start" | "done" | "fail")) => self.console_quest(arg(1), act),
+                _ => usage("quest <id> start|done|fail"),
+            },
+            "meet" => match words.len() {
+                3 => match self.script.settable(&format!("quest.{}.{}", arg(1), arg(2))) {
+                    Ok(what @ Settable::Objective { .. }) if !self.vm.objective_met(arg(1), arg(2)) => {
+                        self.vm.apply_set(&self.script, &what, 1);
+                        Ok(format!("Objective '{}' of '{}' met", arg(2), arg(1)))
+                    }
+                    Ok(Settable::Objective { .. }) => Err(format!("Objective '{}' of '{}' was met already", arg(2), arg(1))),
+                    _ => Err(format!("The quest '{}' has no objective called '{}'", arg(1), arg(2))),
+                },
+                _ => usage("meet <quest> <objective>"),
+            },
+            "travel" => match words.len() {
+                2 => self.console_travel(arg(1), &mut logged),
+                _ => usage("travel <place>"),
+            },
+            "craft" => match words.len() {
+                2 => self.console_craft(arg(1)),
+                _ => usage("craft <recipe>"),
+            },
+            "cutscene" => match words.len() {
+                2 => self.console_cutscene(arg(1), &mut logged),
+                _ => usage("cutscene <scene>"),
             },
             "reveal" if words.len() == 1 => {
                 self.reveal = true;
@@ -2604,24 +3379,116 @@ impl Game {
         }
     }
 
-    /// The console's set and add: a property, or an event (`event.alarm 1`).
+    /// The console's set and add: anything a starting state can set (see
+    /// `Script::settable`): a property, an event (`event.alarm 1`), a quest
+    /// (`quest.find 2`), an objective, a place visited, a hotspot used, what
+    /// someone has (`q.key 1`) ... `add` adds to what it is now.
     fn console_change(&mut self, id: &str, n: i32, add: bool) -> Result<String, String> {
-        if self.script.var_def(id).is_some() {
-            let now = if add { self.vm.var(id).saturating_add(n) } else { n };
-            self.vm.vars.insert(id.to_string(), now);
-            return Ok(format!("{} is now {}", id, now));
-        }
-        let event = id.strip_prefix("event.").unwrap_or(id);
-        if self.script.event_names().contains(event) {
+        let what = self.script.settable(id).map_err(|e| format!("{}{}", e[..1].to_uppercase(), &e[1..]))?;
+        if let Settable::Event(event) = &what {
             let on = if add { n > 0 || self.vm.events.contains(event) } else { n != 0 };
-            if on {
-                self.vm.events.insert(event.to_string());
-            } else {
-                self.vm.events.remove(event);
-            }
+            self.vm.apply_set(&self.script, &what, on as i32);
             return Ok(format!("Event {} is {}", event, if on { "on" } else { "off" }));
         }
-        Err(format!("The story has no property or event called '{}'", id))
+        let before = match &what {
+            Settable::Has { who, thing } => self.vm.has(&self.script, who, thing),
+            _ => self.vm.value(&self.script, id),
+        };
+        self.vm.apply_set(&self.script, &what, if add { before.saturating_add(n) } else { n });
+        let now = match &what {
+            Settable::Has { who, thing } => {
+                let now = self.vm.has(&self.script, who, thing);
+                if now != before {
+                    self.tell_changes(&[(who.clone(), thing.clone(), now - before)]);
+                }
+                now
+            }
+            Settable::Goal { who, id: goal } => self.vm.goal_status(&self.script, who, goal),
+            _ => self.vm.value(&self.script, id),
+        };
+        Ok(format!("{} is now {}", id, now))
+    }
+
+    /// The console's `quest <id> start|done|fail`.
+    fn console_quest(&mut self, id: &str, act: &str) -> Result<String, String> {
+        let what = match self.script.settable(&format!("quest.{}", id)) {
+            Ok(q @ Settable::Quest(_)) => q,
+            _ => return Err(format!("The story has no quest called '{}'", id)),
+        };
+        let (n, wanted, said) = match act {
+            "start" => (1, 1, "taken up"),
+            "done" => (2, 2, "completed"),
+            _ => (-1, -1, "failed"),
+        };
+        let was = self.vm.quest_status(id);
+        if (act == "start" && was != 0) || (act != "start" && matches!(was, 2 | -1)) {
+            return Err(format!("The quest '{}' is {} already", id, if was == 1 { "under way" } else if was == 2 { "completed" } else { "over" }));
+        }
+        self.vm.apply_set(&self.script, &what, n);
+        match self.vm.quest_status(id) == wanted {
+            true => Ok(format!("The quest '{}' is {}", id, said)),
+            false => Err(format!("The quest '{}' could not be {}", id, said)),
+        }
+    }
+
+    /// The console's `travel <place>`: as if the place were picked on the map (it must be open).
+    fn console_travel(&mut self, place: &str, logged: &mut Option<Decision>) -> Result<String, String> {
+        if self.script.map.as_ref().map_or(true, |m| !m.places.iter().any(|p| p.place == place)) {
+            return Err(format!("The map has no place called '{}'", place));
+        }
+        self.vm.travel(&self.script, place)?;
+        // the console closes and the story goes on from there, as a goto does
+        self.console = None;
+        self.menu = None;
+        self.fade = None;
+        self.staging.veil = Ease::at(0.0);
+        if let Some(d) = logged.take() {
+            self.decide(d);
+        }
+        self.question = Default::default();
+        self.count(|s| {
+            s.places.insert(place.to_string());
+        });
+        self.collect_goal_news();
+        self.run_on();
+        Ok(format!("Gone to {}", place))
+    }
+
+    /// The console's `craft <recipe>`: the player makes it, if they have what it takes.
+    fn console_craft(&mut self, id: &str) -> Result<String, String> {
+        let Some(r) = self.script.recipe(id) else { return Err(format!("The story has no recipe called '{}'", id)) };
+        let label = if r.label.is_empty() { r.id.clone() } else { r.label.clone() };
+        let Some(player) = self.player().map(str::to_string) else { return Err("The story has no player to make it".into()) };
+        self.vm.craft(&self.script, &player, id)?;
+        let changes = std::mem::take(&mut self.vm.changes);
+        self.tell_changes(&changes);
+        Ok(format!("Made: {}", label))
+    }
+
+    /// The console's `cutscene <scene>`: it plays now, and the story comes back to where it was.
+    fn console_cutscene(&mut self, label: &str, logged: &mut Option<Decision>) -> Result<String, String> {
+        if !self.script.cutscenes.iter().any(|(c, _)| c == label) {
+            return Err(format!("The story has no cutscene called '{}'", label));
+        }
+        if !matches!(self.mode, Mode::Say { .. } | Mode::Choice { .. } | Mode::Explore { .. }) || self.fade.is_some() {
+            return Err("A cutscene can be played only at a line, a choice or a place to explore".into());
+        }
+        self.console = None;
+        self.menu = None;
+        if let Some(d) = logged.take() {
+            self.decide(d);
+        }
+        // (a choice or a place on screen is come back to and shown again)
+        if !matches!(self.mode, Mode::Say { .. }) {
+            self.vm.pc = self.cur_pc;
+        }
+        self.exploring = Exploring::default();
+        self.vm.call_scene(&self.script, label);
+        self.count(|s| {
+            s.cutscenes.insert(label.to_string());
+        });
+        self.run();
+        Ok(format!("Playing the cutscene '{}'", label))
     }
 
     /// The console's give: something for a character (taken away, for a negative number).
@@ -2869,20 +3736,9 @@ impl Game {
                         c.text_sh(W / 2 - 150, title_item_y(i), ">", GOLD, 3);
                     }
                 }
-                c.rect_blend(0, 544, W, H - 544, rgba(8, 8, 28, 150));
-                c.text_c(W / 2, 552, "Enter / Space / Click: advance    Arrows: choose", rgb(200, 210, 255), 2);
-                c.text_c(W / 2, 576, "Ctrl: skip  K: skip on/off  A: auto  H: history  Tab: hide", rgb(200, 210, 255), 2);
-                c.text_c(W / 2, 600, "F5/F9: quick save/load (+Shift: slots)  O: settings  Esc: title", rgb(200, 210, 255), 2);
-                // (crafting and the map only where the story has them)
-                let mut keys = String::from("I: who has what  J: journal  ");
-                if !self.script.recipes.is_empty() {
-                    keys += "C: craft  ";
-                }
-                if self.script.map.is_some() {
-                    keys += "M: map  ";
-                }
-                keys += "T: stats  `: console";
-                c.text_c(W / 2, 624, &keys, rgb(200, 210, 255), 2);
+                // (every key there is, for this story, is on the page of controls)
+                c.rect_blend(0, 576, W, 40, rgba(8, 8, 28, 150));
+                c.text_c(W / 2, 588, "F1: controls", rgb(200, 210, 255), 2);
             }
             Mode::Map { sel } => {
                 let sel = *sel;
@@ -2918,24 +3774,20 @@ impl Game {
             Some(Menu::Journal { scroll, tab }) => self.render_journal(c, *scroll, *tab),
             Some(Menu::Craft { sel, said }) => self.render_crafting(c, *sel, said),
             Some(Menu::Decisions { scroll, .. }) => self.render_decisions(c, *scroll),
+            Some(Menu::Help) => self.render_help(c),
             Some(Menu::Map { .. }) | None => {}
         }
         if let Some(line) = &self.console {
             self.render_console(c, line);
         }
-        if self.confirm {
-            c.fade(120);
-            let (w, h) = (840, 150);
-            let (x, y) = (W / 2 - w / 2, H / 2 - h / 2);
-            c.panel(x, y, w, h);
-            c.text_c(W / 2, y + 24, "Return to the title?", GOLD, 3);
-            c.text_c(W / 2, y + 66, "What you played since the last save will be lost.", WHITE, 2);
-            c.text_c(W / 2, y + 108, "Y / Enter: yes      N / Esc: no", rgb(200, 210, 255), 2);
+        if let Some(cf) = &self.confirm {
+            render_confirm(c, cf);
         }
         if let Some((msg, _)) = &self.note {
             let w = msg.chars().count() as i32 * 16 + 36;
-            c.panel(W / 2 - w / 2, 12, w, 40);
-            c.text_sh(W / 2 - w / 2 + 18, 24, msg, WHITE, 2);
+            let y = self.note_y();
+            c.panel(W / 2 - w / 2, y, w, 40);
+            c.text_sh(W / 2 - w / 2 + 18, y + 12, msg, WHITE, 2);
         }
     }
 
@@ -2961,27 +3813,61 @@ impl Game {
         c.text_c(W / 2, top + h - 26, hint, rgb(150, 160, 220), 2);
     }
 
+    /// The settings: each row's value between a < and a > to click.
     fn render_settings(&self, c: &mut Canvas, sel: usize) {
-        let rows: Vec<(String, String, bool)> = SETTING_ROWS.iter().enumerate().map(|(i, label)| (label.to_string(), self.setting_value(i), true)).collect();
-        self.render_menu(c, "SETTINGS", &rows, sel, "Arrows: change   Esc: done");
+        let rows: Vec<(String, String, bool)> = SETTING_ROWS.iter().map(|label| (label.to_string(), String::new(), true)).collect();
+        self.render_menu(c, "SETTINGS", &rows, sel, "Left/Right or click < >: change   Esc: done");
+        let (_, _, ys) = menu_layout(SETTING_ROWS.len());
+        for (row, y) in ys.iter().enumerate().take(SETTING_ROWS.len() - 1) {
+            let on = row == sel;
+            let value = self.setting_value(row);
+            c.text_c(SETTING_VALUE_X, *y, &value, if on { GOLD } else { rgb(200, 210, 255) }, 2);
+            for (dir, label) in [(-1, "<"), (1, ">")] {
+                let (bx, by, bw, bh) = setting_arrow(row, dir);
+                let over = in_box(self.mouse, (bx, by, bw, bh));
+                c.frame(bx, by, bw, bh, if over { GOLD } else { rgb(104, 122, 204) });
+                c.text_c(bx + bw / 2, by + 7, label, if over || on { GOLD } else { WHITE }, 2);
+            }
+        }
     }
 
-    fn render_slots(&self, c: &mut Canvas, sel: usize, saving: bool, info: &[Option<String>]) {
-        let mut rows: Vec<(String, String, bool)> = SAVE_SLOTS
-            .iter()
-            .zip(info)
-            .map(|((slot, name), what)| {
-                let usable = if saving { *slot != "auto" } else { what.is_some() };
-                // (the value column is narrow: a long scene name is cut short)
-                let mut what = what.clone().unwrap_or_else(|| "empty".into());
-                if what.chars().count() > 36 {
-                    what = what.chars().take(35).collect::<String>() + "~";
-                }
-                (name.to_string(), what, usable)
-            })
-            .collect();
-        rows.push(("Back".into(), String::new(), true));
-        self.render_menu(c, if saving { "SAVE" } else { "LOAD" }, &rows, sel, "Enter: choose   Esc: back");
+    /// The save or load screen: per slot its name, where its save is (the chapter or
+    /// scene, the day and time, how long ago) and the start of its last line, with an
+    /// [x] to delete it; then Back.
+    fn render_slots(&self, c: &mut Canvas, sel: usize, saving: bool, info: &[Option<SlotInfo>]) {
+        c.fade(150);
+        let (top, h, rows) = slots_layout();
+        let (x, w) = (W / 2 - 400, 800);
+        c.panel(x, top, w, h);
+        c.text_c(W / 2, top + 22, if saving { "SAVE" } else { "LOAD" }, GOLD, 3);
+        let soft = rgb(200, 210, 255);
+        for (i, (y, rh)) in rows.iter().enumerate() {
+            let on = i == sel;
+            if on {
+                c.rect_blend(x + 8, y - 2, w - 16, rh - 4, rgba(70, 92, 200, 150));
+            }
+            let Some(((slot, name), what)) = SAVE_SLOTS.get(i).zip(info.get(i)) else {
+                c.text_sh(x + 32, y + 6, "Back", if on { GOLD } else { WHITE }, 2);
+                continue;
+            };
+            let usable = if saving { *slot != "auto" } else { what.is_some() };
+            let col = if !usable { rgb(110, 116, 160) } else if on { GOLD } else { WHITE };
+            c.text_sh(x + 32, y + 6, name, col, 2);
+            let Some(what) = what else {
+                c.text_sh(x + w - 80 - 5 * 16, y + 6, "empty", rgb(110, 116, 160), 2);
+                continue;
+            };
+            let head = fit_text(&what.head, 34);
+            c.text_sh(x + w - 80 - head.chars().count() as i32 * 16, y + 6, &head, if on { GOLD } else { soft }, 2);
+            if !what.line.is_empty() {
+                c.text_sh(x + 152, y + 30, &format!("\"{}\"", what.line), rgb(150, 160, 220), 2);
+            }
+            let (bx, by, bw, bh) = slot_delete_box(i);
+            let over = in_box(self.mouse, (bx, by, bw, bh));
+            c.frame(bx, by, bw, bh, if over { GOLD } else { rgb(104, 122, 204) });
+            c.text_c(bx + bw / 2, by + 9, "x", if over { GOLD } else { soft }, 2);
+        }
+        c.text_c(W / 2, top + h - 26, "Enter: choose   Del / X: delete   Esc: back", rgb(150, 160, 220), 2);
     }
 
     /// The history of what was said, newest at the bottom, the chosen entry lit.
@@ -2990,7 +3876,7 @@ impl Game {
         c.clear(rgb(8, 8, 24));
         c.text_c(W / 2, 18, "HISTORY", GOLD, 3);
         c.rect(W / 2 - 300, 52, 600, 2, rgb(112, 128, 208));
-        c.text_c(W / 2, H - 30, "Up / Down / wheel: scroll   Enter: hear again   Esc: close", rgb(150, 160, 220), 2);
+        c.text_c(W / 2, H - 30, "Up / Down / wheel / PgUp / PgDn: scroll   Enter: hear   Esc: close", rgb(150, 160, 220), 2);
         let (top, bottom) = (68, H - 48);
         // each entry, newest first: (who, name, colour, wrapped lines, height)
         let entries: Vec<(&str, String, u32, Vec<String>, i32)> = self
@@ -3083,10 +3969,11 @@ impl Game {
         match &self.mode {
             Mode::Say { who, pages, page, shown } => {
                 let (name, col) = self.speaker(who);
-                c.panel(24, 456, W - 48, 174);
+                let solid = self.settings.box_alpha;
+                text_box(c, 24, 456, W - 48, 174, solid);
                 if !name.is_empty() {
                     let w = name.len() as i32 * 16 + 36;
-                    c.panel(44, 424, w, 40);
+                    text_box(c, 44, 424, w, 40, solid);
                     c.text_sh(62, 436, &name, col, 2);
                 }
                 let text_col = if who == NARRATOR { col } else { WHITE };
@@ -3105,6 +3992,7 @@ impl Game {
                 if done && (self.time * 3.0) as i32 % 2 == 0 {
                     c.tri(W - 76, 602, W - 52, 602, W - 64, 614, GOLD);
                 }
+                self.render_quick(c);
                 self.render_hud(c);
             }
             Mode::Choice { opts, sel } => {
@@ -3121,6 +4009,7 @@ impl Game {
                         c.text_sh(144, y + 10 + j as i32 * 24, line, if on { GOLD } else { rgb(214, 222, 255) }, 2);
                     }
                 }
+                self.render_quick(c);
                 self.render_hud(c);
             }
             Mode::Ending { title, lines, t } => {
@@ -3242,14 +4131,6 @@ impl Game {
         }
         for (i, (msg, col, _)) in self.toasts.iter().rev().take(8).enumerate() {
             c.text_sh(20, 16 + i as i32 * 26, msg, *col, 2);
-        }
-        // skipping or auto-advancing, said small above the text box
-        let tags: Vec<&str> = [(self.skip_on, "SKIP"), (self.settings.auto, "AUTO")].into_iter().filter(|(on, _)| *on).map(|(_, t)| t).collect();
-        if !tags.is_empty() && matches!(self.mode, Mode::Say { .. }) {
-            let label = tags.join(" ");
-            let w = label.len() as i32 * 16 + 20;
-            c.rect_blend(W - 24 - w, 424, w, 28, rgba(8, 8, 28, 170));
-            c.text_sh(W - 14 - w, 430, &label, GOLD, 2);
         }
     }
 }
@@ -3378,6 +4259,27 @@ fn map_hit(spots: &[crate::script::MapSpot], mouse: (i32, i32)) -> Option<usize>
         })
         .min_by_key(|(_, p)| dist(p))
         .map(|(i, _)| i)
+}
+
+/// The thing to light after an arrow press while a place is explored: as on
+/// the map (see `map_step`), the nearest one that way, by the middles of
+/// their boxes; with none that way, the one lit stays.
+fn explore_step(targets: &[(Target, [i32; 4], String)], sel: usize, dx: f32, dy: f32) -> usize {
+    let mid = |r: &[i32; 4]| ((r[0] + r[2] / 2) as f32, (r[1] + r[3] / 2) as f32);
+    let Some((_, from, _)) = targets.get(sel) else { return 0 };
+    let (fx, fy) = mid(from);
+    targets
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != sel)
+        .filter_map(|(i, (_, r, _))| {
+            let (x, y) = mid(r);
+            let (vx, vy) = (x - fx, y - fy);
+            let (along, across) = (vx * dx + vy * dy, (vx * dy - vy * dx).abs());
+            (along > 0.0).then_some((i, along + across * 2.0))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(sel, |(i, _)| i)
 }
 
 /// A small padlock, for a place that cannot be gone to yet.
@@ -4453,8 +5355,7 @@ impl Game {
         }
         let label = "HOLD ESC: SKIP";
         let w = label.len() as i32 * 16;
-        // (above the SKIP / AUTO tags when they are shown)
-        let y = if self.skip_on || self.settings.auto { 392 } else { 428 };
+        let y = 428;
         let x = W - 24 - w;
         let (cx, cy) = (x - 22, y + 7);
         c.rect_blend(x - 42, y - 8, w + 56, 30, rgba(8, 8, 28, 160));
@@ -4652,10 +5553,22 @@ impl Game {
                 self.exploring.page = next / strip_page_size(items.len());
             }
         }
-        if inp.tab && !targets.is_empty() {
+        if (inp.tab || inp.tab_back) && !targets.is_empty() {
             let at = self.exploring.focus.as_ref().and_then(|f| targets.iter().position(|(t, _, _)| t == f));
-            self.exploring.focus = Some(targets[at.map_or(0, |i| (i + 1) % targets.len())].0.clone());
+            let n = targets.len();
+            // (Shift+Tab: the one before; from nothing lit, the last)
+            let next = if inp.tab_back { at.map_or(n - 1, |i| (i + n - 1) % n) } else { at.map_or(0, |i| (i + 1) % n) };
+            self.exploring.focus = Some(targets[next].0.clone());
             self.exploring.by_mouse = false;
+        }
+        // the arrows light the nearest thing that way
+        for (on, dx, dy) in [(inp.left, -1.0, 0.0), (inp.right, 1.0, 0.0), (inp.up, 0.0, -1.0), (inp.down, 0.0, 1.0)] {
+            if on && !targets.is_empty() {
+                let at = self.exploring.focus.as_ref().and_then(|f| targets.iter().position(|(t, _, _)| t == f));
+                let next = at.map_or(0, |i| explore_step(&targets, i, dx, dy));
+                self.exploring.focus = Some(targets[next].0.clone());
+                self.exploring.by_mouse = false;
+            }
         }
         if inp.click {
             self.exploring.said = None;
@@ -4945,6 +5858,14 @@ end Stopped | Halted.
         settle(g);
     }
 
+    /// F9, saying yes if it asks first (there is play since the last save).
+    fn quick_load(g: &mut Game) {
+        press(g, Input { load: true, ..Input::default() });
+        if g.confirm.as_ref().map_or(false, |c| matches!(c.yes, ConfirmAction::Load(_))) {
+            press(g, Input { yes: true, ..Input::default() });
+        }
+    }
+
     /// The words on screen, if a line is being said.
     fn line(g: &Game) -> Option<String> {
         match &g.mode {
@@ -4963,7 +5884,7 @@ end Stopped | Halted.
 
     #[test]
     fn settings_survive_a_round_trip_and_bad_values_keep_defaults() {
-        let s = Settings { speed: 3, auto: true, auto_delay: 2.5, music: 4, voice: 7, muted: true, fullscreen: true, skip_all: true };
+        let s = Settings { speed: 3, auto: true, auto_delay: 2.5, music: 4, voice: 7, muted: true, fullscreen: true, skip_all: true, box_alpha: 4, seen_help: true };
         assert_eq!(Settings::from_text(&s.to_text()), s);
         assert_eq!(Settings::from_text("speed=warp\nmusic=99\nauto_delay=nan\nnonsense\n"), Settings { music: 10, ..Settings::default() });
         assert!(Settings::default().cps() == 48.0 && s.cps().is_infinite());
@@ -4993,7 +5914,7 @@ end Stopped | Halted.
         let mut g = game(STORY);
         let sets = vec![("heat".to_string(), 3), ("event.alarm".to_string(), 1), ("q.key".to_string(), 2), ("nope".to_string(), 1)];
         let has = vec![("q".to_string(), "key".to_string(), 5), ("z".to_string(), "key".to_string(), 1), ("q".to_string(), "hat".to_string(), 1)];
-        let unused = g.set_preset(&sets, Some("21:15"), &has);
+        let unused = g.set_preset(&sets, Some("21:15"), &has, None);
         assert_eq!(unused.len(), 3, "{:?}", unused);
         g.start_at("next");
         settle(&mut g);
@@ -5007,7 +5928,7 @@ end Stopped | Halted.
         assert_eq!(g.ending_title(), Some("Stopped"));
         // a story without a clock says so rather than pretending
         let mut plain = game(&STORY.replace("clock 07:00 | 1\n", ""));
-        assert_eq!(plain.set_preset(&[], Some("08:00"), &[]).len(), 1);
+        assert_eq!(plain.set_preset(&[], Some("08:00"), &[], None).len(), 1);
     }
 
     #[test]
@@ -5030,7 +5951,7 @@ end Stopped | Halted.
         g.pick(0);
         settle(&mut g);
         assert_eq!(line(&g).as_deref(), Some("You went on."));
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!(line(&g).as_deref(), Some("A second line."));
         // the slot screen loads the auto save (at the choice)
@@ -5090,7 +6011,7 @@ end Done | .
         let before = g.vm.goal_state(&g.script, "q", "fetch");
         advance(&mut g);
         assert_ne!(g.vm.goal_state(&g.script, "q", "fetch"), before);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!(line(&g).as_deref(), Some("Four."));
         assert_eq!(g.vm.goal_state(&g.script, "q", "fetch"), before);
@@ -5098,7 +6019,7 @@ end Done | .
         assert!(g.goal_log.iter().any(|l| l == "07:00 q fetch taken"), "{:?}", g.goal_log);
         // a test run can start with a goal already ended
         let mut g = game(story);
-        assert!(g.set_preset(&[("goal.q.fetch".to_string(), 1), ("goal.q.nope".to_string(), 1)], None, &[]).len() == 1);
+        assert!(g.set_preset(&[("goal.q.fetch".to_string(), 1), ("goal.q.nope".to_string(), 1)], None, &[], None).len() == 1);
         g.new_game();
         settle(&mut g);
         assert_eq!((g.vm.goal_status(&g.script, "q", "fetch"), g.vm.has(&g.script, "q", "key")), (1, 0));
@@ -5126,7 +6047,7 @@ end Done | .
         advance(&mut g);
         assert_eq!(line(&g).as_deref(), Some("Looking for something? Have a look round."));
         assert_eq!(g.vm.value(&g.script, "visited.pantry"), 1);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!((g.vm.quest_status("find"), g.vm.quest_due.get("find").copied(), g.vm.value(&g.script, "visited.pantry")), (1, Some(1080), 0));
         for _ in 0..20 {
@@ -5211,7 +6132,7 @@ end Done | .
         assert_eq!((g.vm.clock - clock, g.vm.value(&g.script, "visited.study"), g.vm.place.as_str()), (5, 1, "study"));
         assert!(g.stats.places.contains("study"));
         assert!(g.backlog.iter().any(|(w, t)| w == CHOSE && t == "went to: The study"));
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!((g.kind(), g.vm.value(&g.script, "visited.study")), ("map", 0));
         let _ = std::fs::remove_dir_all(dir);
@@ -5234,7 +6155,7 @@ end Done | .
         assert!(g.menu.is_none());
         press(&mut g, Input { map: true, ..Input::default() });
         press(&mut g, Input { back: true, ..Input::default() });
-        assert!(g.menu.is_none() && !g.confirm);
+        assert!(g.menu.is_none() && g.confirm.is_none());
         assert_eq!(line(&g).as_deref(), Some("The map of the house is yours now: M opens it."));
         // roaming leaves the scene for the place picked
         press(&mut g, Input { map: true, ..Input::default() });
@@ -5266,7 +6187,7 @@ end Done | .
     #[test]
     fn things_are_made_on_the_crafting_screen_from_what_the_player_holds() {
         let mut g = game(include_str!("../assets/example_adventure.txt"));
-        g.set_preset(&[("event.heard".to_string(), 1)], None, &[]);
+        g.set_preset(&[("event.heard".to_string(), 1)], None, &[], None);
         g.start_at("study_visit");
         settle(&mut g);
         assert_eq!(g.vm.place, "study");
@@ -5400,7 +6321,7 @@ letterbox off
         advance(&mut g);
         advance(&mut g);
         assert_eq!(line(&g).as_deref(), Some("Three."), "back where the story was, not on past the cutscene");
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!(line(&g).as_deref(), Some("A bell."));
         advance(&mut g);
@@ -5443,7 +6364,7 @@ n: Hot.
         press(&mut g, Input { save: true, ..Input::default() });
         let saved = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
         assert!(saved.contains("quiet=hot"), "{}", saved);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert!(matches!(g.mode, Mode::Choice { .. }));
         g.pick(0);
@@ -5470,7 +6391,7 @@ n: Hot.
         let edited = STORY.replace("q: Hello there.\n", "q: Hello there.\nq: A new line.\n").replace("*next\n", "*next\nq: Something new first.\n");
         let mut g = game(&edited);
         g.set_save_dir(dir.clone(), None);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         assert!(g.note.as_ref().map_or(false, |n| n.0.contains("Story changed")), "{:?}", g.note);
         settle(&mut g);
         assert_eq!(line(&g).as_deref(), Some("And on."));
@@ -5500,7 +6421,7 @@ n: Hot.
         let edited = story.replace("n: one\n", "n: zero\nn: one\n").replace("n: two", "n: two, reworded");
         let mut g = game(&edited);
         g.set_save_dir(dir.clone(), None);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!(g.var("heat"), 1, "the change is not made twice");
         assert!(matches!(line(&g).as_deref(), Some("two, reworded") | Some("three")), "{:?}", line(&g));
@@ -5562,11 +6483,11 @@ n: Hot.
         begun(&mut g);
         assert!(g.dirty);
         press(&mut g, Input { back: true, ..Input::default() });
-        assert!(g.confirm && g.kind() == "say");
+        assert!(g.confirm.is_some() && g.kind() == "say");
         // everything else waits for the answer
         press(&mut g, Input { save: true, ..Input::default() });
         press(&mut g, Input { no: true, ..Input::default() });
-        assert!(!g.confirm && g.kind() == "say" && g.dirty);
+        assert!(g.confirm.is_none() && g.kind() == "say" && g.dirty);
         press(&mut g, Input { back: true, ..Input::default() });
         press(&mut g, Input { yes: true, ..Input::default() });
         assert_eq!(g.kind(), "title");
@@ -5712,13 +6633,13 @@ end Other | Away.
         // a clean new run, then the cheated save is loaded: it resumes at the choice, which auto-saves
         begun(&mut g);
         assert!(!g.stats.cheated);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert!(g.stats.cheated);
         assert!(std::fs::read_to_string(dir.join("auto.sav")).unwrap().contains("stat.cheated=1"), "the auto-save made on loading holds the loaded run's numbers");
         // loading it again and again and cheating each time is still one cheated run
         for _ in 0..3 {
-            press(&mut g, Input { load: true, ..Input::default() });
+            quick_load(&mut g);
             settle(&mut g);
             press(&mut g, Input { console: true, ..Input::default() });
             type_in(&mut g, "rosebud");
@@ -5819,7 +6740,7 @@ end Other | Away.
         g.new_game();
         settle(&mut g);
         assert!(!g.stats.cheated && !g.reveal);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert!(g.stats.cheated && g.reveal && g.stats.cheats == 8);
         // goto goes on from another scene, keeping everything as it stands; goals opens the journal
@@ -5870,7 +6791,7 @@ end Other | Away.
         g.pick(1);
         settle(&mut g);
         assert_eq!((g.ending_title(), g.lifetime.runs, g.lifetime.endings.len()), (Some("Stopped"), 2, 2));
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!((g.stats.lines, g.stats.saves, g.stats.loads, g.lifetime.loads), (2, 1, 1, 1));
         drop(g);
@@ -5938,7 +6859,7 @@ end Other | Away.
         g.new_game();
         settle(&mut g);
         g.rumours.clear();
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!(text(&g).len(), 3);
         // the console's goals shows the hidden one too, with what was heard of it
@@ -6107,7 +7028,7 @@ letterbox off
         assert_eq!(g.exploring.held, None);
         click_at(&mut g, item_at(0));
         press(&mut g, Input { back: true, back_held: true, ..Input::default() });
-        assert!(g.exploring.held.is_none() && !g.confirm);
+        assert!(g.exploring.held.is_none() && g.confirm.is_none());
         // I goes through the items in hand, and back to none
         let items = g.inventory().len();
         press(&mut g, Input { ledger: true, ..Input::default() });
@@ -6139,7 +7060,7 @@ letterbox off
         let dir = temp("explore-save");
         g.set_save_dir(dir.clone(), None);
         press(&mut g, Input { save: true, ..Input::default() });
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert!(g.exploring(), "{}", g.kind());
         assert_eq!(g.vm.has(&g.script, "p", "sash"), 1);
@@ -6229,7 +7150,7 @@ n: C.
         assert_eq!(line(&g).as_deref(), Some("A."));
         // a press of Esc alone does nothing in a cutscene (it does not ask about the title)
         press(&mut g, Input { back: true, back_held: true, ..Input::default() });
-        assert!(!g.confirm);
+        assert!(g.confirm.is_none());
         g.update(&Input { back_held: true, ..Input::default() }, 0.5);
         assert!(g.vm.in_cutscene() && g.staging.hold > 0.4);
         g.update(&Input { back_held: true, ..Input::default() }, 0.6);
@@ -6346,6 +7267,11 @@ end Done | .
         g.settings.auto = true;
         press(&mut g, Input { skip_toggle: true, ..Input::default() });
         shoot(&mut g, "tags");
+        // (the quick menu, the pointer over one of its buttons)
+        let over = quick_at(&g, Quick::History);
+        press(&mut g, Input { mouse: over, mouse_moved: true, ..Input::default() });
+        shoot(&mut g, "quickmenu");
+        press(&mut g, Input { mouse: (0, 0), mouse_moved: true, ..Input::default() });
         g.skip_on = false;
         g.settings.auto = false;
         press(&mut g, Input { history: true, ..Input::default() });
@@ -6359,11 +7285,17 @@ end Done | .
         press(&mut g, Input { load_menu: true, ..Input::default() });
         shoot(&mut g, "load");
         press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { save_menu: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert!(g.confirm.is_some());
+        shoot(&mut g, "overwrite");
+        press(&mut g, Input { no: true, ..Input::default() });
+        press(&mut g, Input { back: true, ..Input::default() });
         press(&mut g, Input { hide: true, ..Input::default() });
         shoot(&mut g, "hidden");
         advance(&mut g);
         press(&mut g, Input { back: true, ..Input::default() });
-        assert!(g.confirm);
+        assert!(g.confirm.is_some());
         shoot(&mut g, "confirm");
         // the console, the journal (every goal), the ledger with all revealed, and the stats
         let mut g = game(CHEATS);
@@ -6412,6 +7344,10 @@ end Done | .
         press(&mut g, Input { back: true, ..Input::default() });
         press(&mut g, Input { stats: true, ..Input::default() });
         shoot(&mut g, "stats_adventure");
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { help: true, ..Input::default() });
+        shoot(&mut g, "help");
+        press(&mut g, Input { back: true, ..Input::default() });
         // a map with no painting of its own is drawn on parchment
         let mut g = game(&include_str!("../assets/example_adventure.txt").replace("map Below Stairs | image vista |", "map Below Stairs |"));
         g.new_game();
@@ -6465,6 +7401,446 @@ end Done | .
         press(&mut g, Input { decisions: true, ..Input::default() });
         shoot(&mut g, "decisions_journal");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The middle of a box on screen (x, y, w, h).
+    fn mid((x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32) {
+        (x + w / 2, y + h / 2)
+    }
+
+    fn click(g: &mut Game, at: (i32, i32)) {
+        press(g, Input { click: true, mouse: at, mouse_moved: true, ..Input::default() });
+    }
+
+    #[test]
+    fn the_question_is_answered_by_its_buttons_as_well_as_its_keys() {
+        let mut g = game(STORY);
+        begun(&mut g);
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(g.confirm.as_ref().map_or(false, |c| c.yes == ConfirmAction::ToTitle && c.on_yes));
+        // the pointer lights a button, and Left or Right moves to the other
+        press(&mut g, Input { mouse: mid(CONFIRM_NO), mouse_moved: true, ..Input::default() });
+        assert!(!g.confirm.as_ref().unwrap().on_yes);
+        press(&mut g, Input { left: true, ..Input::default() });
+        assert!(g.confirm.as_ref().unwrap().on_yes);
+        // a click beside the buttons answers nothing; on No it closes the question
+        click(&mut g, (W / 2, CONFIRM_BOX.1 + 12));
+        assert!(g.confirm.is_some());
+        click(&mut g, mid(CONFIRM_NO));
+        assert!(g.confirm.is_none() && g.kind() == "say" && line(&g).as_deref() == Some("Hello there."));
+        // Enter takes the one lit, and a click on Yes goes to the title
+        press(&mut g, Input { back: true, ..Input::default() });
+        press(&mut g, Input { right: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert!(g.confirm.is_none() && g.kind() == "say");
+        press(&mut g, Input { back: true, ..Input::default() });
+        click(&mut g, mid(CONFIRM_YES));
+        assert_eq!(g.kind(), "title");
+    }
+
+    #[test]
+    fn saving_over_a_save_loading_over_play_and_deleting_all_ask_first() {
+        let dir = temp("asking");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        // an empty slot is saved into at once
+        press(&mut g, Input { save_menu: true, ..Input::default() });
+        press(&mut g, Input { down: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert!(g.menu.is_none() && dir.join("slot1.sav").is_file());
+        advance(&mut g);
+        // a slot with a save in it asks first: no leaves it as it was, yes writes over it
+        press(&mut g, Input { save_menu: true, ..Input::default() });
+        press(&mut g, Input { down: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert!(matches!(g.confirm.as_ref().map(|c| &c.yes), Some(ConfirmAction::Overwrite("slot1"))), "{:?}", g.confirm);
+        assert!(g.confirm.as_ref().unwrap().detail.starts_with("(One, day 1 07:"), "{:?}", g.confirm);
+        press(&mut g, Input { no: true, ..Input::default() });
+        assert!(std::fs::read_to_string(dir.join("slot1.sav")).unwrap().contains("line=Quince: Hello there."));
+        press(&mut g, Input { advance: true, ..Input::default() });
+        press(&mut g, Input { yes: true, ..Input::default() });
+        assert!(g.menu.is_none() && std::fs::read_to_string(dir.join("slot1.sav")).unwrap().contains("line=A second line."));
+        // the row says the chapter, the time and the start of the last line
+        press(&mut g, Input { load_menu: true, ..Input::default() });
+        let Some(Menu::Slots { info, .. }) = &g.menu else { panic!("no load screen") };
+        assert_eq!(info[2].as_ref().map(|i| (i.head.split(", ").next().unwrap().to_string(), i.line.clone())), Some(("One".to_string(), "A second line.".to_string())));
+        press(&mut g, Input { back: true, ..Input::default() });
+        // F9 with play since the last save asks first
+        press(&mut g, Input { save: true, ..Input::default() });
+        advance(&mut g);
+        advance(&mut g);
+        g.pick(0);
+        settle(&mut g);
+        assert!(g.dirty);
+        press(&mut g, Input { load: true, ..Input::default() });
+        assert!(matches!(g.confirm.as_ref().map(|c| &c.yes), Some(ConfirmAction::Load(_))));
+        press(&mut g, Input { no: true, ..Input::default() });
+        assert_eq!(line(&g).as_deref(), Some("You went on."));
+        press(&mut g, Input { load: true, ..Input::default() });
+        press(&mut g, Input { yes: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("A second line."));
+        // just loaded, there is nothing to lose: F9 loads at once
+        press(&mut g, Input { load: true, ..Input::default() });
+        assert!(g.confirm.is_none());
+        // Delete on a slot asks, then the save is gone and the screen shows it empty
+        press(&mut g, Input { load_menu: true, ..Input::default() });
+        while !matches!(g.menu, Some(Menu::Slots { sel: 2, .. })) {
+            press(&mut g, Input { down: true, ..Input::default() });
+        }
+        press(&mut g, Input { delete: true, ..Input::default() });
+        assert!(matches!(g.confirm.as_ref().map(|c| &c.yes), Some(ConfirmAction::Delete("slot1"))));
+        press(&mut g, Input { yes: true, ..Input::default() });
+        assert!(!dir.join("slot1.sav").exists());
+        assert!(matches!(&g.menu, Some(Menu::Slots { info, sel: 2, .. }) if info[2].is_none()));
+        // ... and so does a click on a row's [x], the Auto slot's too
+        click(&mut g, mid(slot_delete_box(0)));
+        assert!(matches!(g.confirm.as_ref().map(|c| &c.yes), Some(ConfirmAction::Delete("auto"))));
+        press(&mut g, Input { yes: true, ..Input::default() });
+        assert!(!dir.join("auto.sav").exists() && dir.join("quick.sav").exists());
+        // (an empty slot has nothing to delete)
+        press(&mut g, Input { delete: true, ..Input::default() });
+        assert!(g.confirm.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const ROLL: &str = "title Roll
+var heat | Heat | 0
+
+*start
+n: One.
+n: Two.
+choice
+- Hot => hot
+- Cold => cold
+
+*hot
+add heat 2
+n: Hot now.
+end Hot | .
+
+*cold
+n: Cold.
+end Cold | .
+";
+
+    #[test]
+    fn the_history_outlives_a_load_and_backspace_goes_back_a_line() {
+        let dir = temp("rollback");
+        let mut g = game(ROLL);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        press(&mut g, Input { save: true, ..Input::default() });
+        g.to_title();
+        assert!(g.backlog.is_empty());
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        let kept = |g: &Game| g.backlog.iter().map(|(w, t)| format!("{}:{}", w, t)).collect::<Vec<_>>();
+        assert_eq!((line(&g).as_deref(), kept(&g)), (Some("Two."), vec!["n:One.".to_string(), "n:Two.".to_string()]));
+        // a save from before saves kept the history loads with none
+        let old: String = std::fs::read_to_string(dir.join("quick.sav")).unwrap().lines().filter(|l| !l.starts_with("said=")).map(|l| format!("{}\n", l)).collect();
+        std::fs::write(dir.join("quick.sav"), old).unwrap();
+        quick_load(&mut g);
+        assert_eq!(kept(&g), vec!["n:Two.".to_string()]);
+        // back a line from a choice made: the choice again, with everything as it was before it
+        let mut g = game(ROLL);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "choice");
+        g.pick(0);
+        settle(&mut g);
+        assert_eq!((line(&g).as_deref(), g.var("heat"), g.decisions.len()), (Some("Hot now."), 2, 1));
+        g.skip_on = true;
+        press(&mut g, Input { back_line: true, ..Input::default() });
+        assert_eq!((g.kind(), g.var("heat"), g.decisions.len(), g.skip_on), ("choice", 0, 0, false));
+        assert_eq!(kept(&g), vec!["n:One.".to_string(), "n:Two.".to_string()]);
+        g.pick(1);
+        settle(&mut g);
+        assert_eq!((line(&g).as_deref(), g.var("heat")), (Some("Cold."), 0));
+        // from the ending, back is its last line
+        advance(&mut g);
+        assert_eq!(g.ending_title(), Some("Cold"));
+        press(&mut g, Input { back_line: true, ..Input::default() });
+        assert_eq!(line(&g).as_deref(), Some("Cold."));
+        // and on back, line by line, to the first, and no further
+        for want in ["choice", "say", "say", "say"] {
+            press(&mut g, Input { back_line: true, ..Input::default() });
+            assert_eq!(g.kind(), want);
+        }
+        assert_eq!(line(&g).as_deref(), Some("One."));
+        assert_eq!(g.note.as_ref().map(|n| n.0.as_str()), Some("Nothing to go back to"));
+        assert_eq!((kept(&g), g.stats.loads), (vec!["n:One.".to_string()], 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_history_pages_with_page_up_and_down_home_and_end() {
+        let mut g = game(STORY);
+        begun(&mut g);
+        for i in 0..20 {
+            g.remember("q", format!("line {}", i));
+        }
+        press(&mut g, Input { history: true, ..Input::default() });
+        press(&mut g, Input { page_up: true, scroll: 1, ..Input::default() });
+        assert_eq!(g.history, Some(5));
+        press(&mut g, Input { home: true, ..Input::default() });
+        assert_eq!(g.history, Some(g.backlog.len() - 1));
+        press(&mut g, Input { page_down: true, down: true, ..Input::default() });
+        assert_eq!(g.history, Some(g.backlog.len() - 6));
+        press(&mut g, Input { end: true, ..Input::default() });
+        assert_eq!(g.history, Some(0));
+        // (the message over a page like this goes to its foot, clear of its title)
+        assert_eq!(g.note_y(), H - 46);
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert_eq!(g.note_y(), 46, "under the clock");
+    }
+
+    /// Where a button of the quick menu is now.
+    fn quick_at(g: &Game, q: Quick) -> (i32, i32) {
+        let (_, _, r) = g.quick_buttons().into_iter().find(|b| b.0 == q).unwrap_or_else(|| panic!("no {:?} button", q));
+        mid(r)
+    }
+
+    /// A click on a button of the quick menu.
+    fn tap(g: &mut Game, q: Quick) {
+        let at = quick_at(g, q);
+        click(g, at);
+    }
+
+    #[test]
+    fn the_quick_menu_does_what_its_buttons_say_and_never_moves_the_story_on() {
+        let dir = temp("quick");
+        let mut g = adventure();
+        g.set_save_dir(dir.clone(), None);
+        let at = line(&g);
+        let open = |g: &mut Game, q: Quick| {
+            tap(g, q);
+            let shown = g.menu.as_ref().map(|m| match m {
+                Menu::Slots { saving: true, .. } => "save",
+                Menu::Slots { .. } => "load",
+                Menu::Settings { .. } => "settings",
+                Menu::Journal { .. } => "journal",
+                Menu::Map { .. } => "map",
+                Menu::Craft { .. } => "craft",
+                Menu::Help => "help",
+                _ => "other",
+            });
+            press(g, Input { back: true, ..Input::default() });
+            shown
+        };
+        for (q, want) in [(Quick::Save, "save"), (Quick::Load, "load"), (Quick::Settings, "settings"), (Quick::Journal, "journal"), (Quick::Map, "map"), (Quick::Craft, "craft"), (Quick::Help, "help")] {
+            assert_eq!(open(&mut g, q), Some(want));
+            assert_eq!(line(&g), at, "{:?} moved the story on", q);
+        }
+        tap(&mut g, Quick::History);
+        assert_eq!(g.history, Some(0));
+        press(&mut g, Input { back: true, ..Input::default() });
+        // (skipping stops at a line not read before, unless it is to skip everything)
+        g.settings.skip_all = true;
+        tap(&mut g, Quick::Skip);
+        tap(&mut g, Quick::Auto);
+        assert!(g.skip_on && g.settings.auto);
+        tap(&mut g, Quick::Skip);
+        tap(&mut g, Quick::Auto);
+        assert!(!g.skip_on && !g.settings.auto);
+        assert_eq!(line(&g), at);
+        // Back is a line back
+        tap(&mut g, Quick::Back);
+        assert_eq!(line(&g).as_deref(), Some("Cook may have seen it. Will you look?"));
+        // a click anywhere else goes on, as ever (once the line, shown again, has been written out)
+        settle(&mut g);
+        click(&mut g, (W / 2, 300));
+        settle(&mut g);
+        assert_eq!(line(&g), at);
+        // a story without a map or recipes has no buttons for them; and none while the text is hidden
+        let mut g = game(STORY);
+        begun(&mut g);
+        assert!(g.quick_buttons().iter().all(|b| !matches!(b.0, Quick::Map | Quick::Craft)) && g.quick_buttons().len() == 9);
+        press(&mut g, Input { hide: true, ..Input::default() });
+        assert!(g.quick_buttons().is_empty());
+        // over a choice too
+        press(&mut g, Input::default());
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "choice");
+        tap(&mut g, Quick::Back);
+        assert_eq!(line(&g).as_deref(), Some("A second line."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn f1_shows_the_controls_this_story_has_from_anywhere() {
+        let mut g = game(STORY);
+        press(&mut g, Input { help: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Help)));
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(g.menu.is_none() && g.kind() == "title" && !g.quit);
+        begun(&mut g);
+        press(&mut g, Input { help: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Help)));
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(g.menu.is_none() && g.confirm.is_none() && line(&g).as_deref() == Some("Hello there."));
+        // a story without a map: M is the sound, not the map; no crafting, no places to explore
+        let rows = g.controls_shown(false);
+        assert!(rows.contains(&("M", "sound on and off")) && !rows.iter().any(|(_, a)| *a == "the map" || *a == "crafting" || a.starts_with("exploring")), "{:?}", rows);
+        assert!(!rows.iter().any(|(k, _)| k.starts_with("WASD")), "no walking over paintings");
+        // exploring a place
+        let mut g = in_pantry();
+        press(&mut g, Input { help: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Help)));
+        press(&mut g, Input { help: true, ..Input::default() });
+        assert!(g.menu.is_none() && g.exploring());
+        // a story with everything; in a 3D place, the 3D presenter's keys
+        let g = adventure();
+        let rows = g.controls_shown(false);
+        assert!(rows.contains(&("M", "the map")) && rows.contains(&("C", "crafting")) && !rows.iter().any(|(_, a)| *a == "sound on and off"));
+        let rows = g.controls_shown(true);
+        assert!(rows.iter().any(|(k, _)| k.starts_with("WASD")) && rows.contains(&("F2 (A over a painting)", "auto-advance on and off")));
+        // the first New Game shows it by itself, once
+        let dir = temp("first-help");
+        let mut g = game(STORY);
+        g.set_settings_file(dir.join("settings.txt"));
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Help)) && g.settings.seen_help);
+        assert!(std::fs::read_to_string(dir.join("settings.txt")).unwrap().contains("seen_help=on"));
+        g.to_title();
+        g.menu = None;
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert!(g.menu.is_none() && g.kind() != "title");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn settings_change_by_their_arrows_or_the_wheel_and_a_choice_goes_round() {
+        let mut g = game(STORY);
+        press(&mut g, Input { settings: true, ..Input::default() });
+        assert_eq!(g.settings.music, 10);
+        click(&mut g, mid(setting_arrow(3, -1)));
+        assert_eq!(g.settings.music, 9);
+        click(&mut g, mid(setting_arrow(3, 1)));
+        click(&mut g, mid(setting_arrow(3, 1)));
+        assert_eq!(g.settings.music, 10, "a number stops at its end");
+        // the wheel over a row steps that row
+        let voice = menu_layout(SETTING_ROWS.len()).2[4];
+        press(&mut g, Input { scroll: -1, mouse: (W / 2, voice + 8), ..Input::default() });
+        assert_eq!(g.settings.voice, 9);
+        // the text speed goes round from the last to the first
+        for _ in 0..3 {
+            click(&mut g, mid(setting_arrow(0, 1)));
+        }
+        assert_eq!(g.settings.speed, 0);
+        click(&mut g, mid(setting_arrow(0, -1)));
+        assert_eq!(g.settings.speed, SPEEDS.len() - 1);
+        // the text box, from solid to clear
+        click(&mut g, mid(setting_arrow(8, -1)));
+        assert_eq!((g.settings.box_alpha, g.setting_value(8).as_str()), (8, "80%"));
+        assert!(matches!(g.menu, Some(Menu::Settings { sel: 8 })), "the clicks change values; they do not close the screen");
+        assert_eq!(Settings::from_text(&g.settings.to_text()), g.settings);
+    }
+
+    #[test]
+    fn a_right_click_hides_the_text_box_until_the_next_but_not_while_exploring() {
+        let mut g = game(STORY);
+        begun(&mut g);
+        press(&mut g, Input { right_click: true, ..Input::default() });
+        assert!(g.hidden && g.hide_ui);
+        // (it holds: the story does not move on until it is shown again)
+        g.update(&Input::default(), 5.0);
+        assert!(g.hide_ui);
+        press(&mut g, Input { right_click: true, ..Input::default() });
+        assert!(!g.hidden);
+        assert_eq!(line(&g).as_deref(), Some("Hello there."));
+        // a click shows it again too, without going on
+        press(&mut g, Input { right_click: true, ..Input::default() });
+        press(&mut g, Input { click: true, ..Input::default() });
+        assert!(!g.hidden && line(&g).as_deref() == Some("Hello there."));
+        // exploring, a right click puts the item away and hides nothing
+        let mut g = in_pantry();
+        press(&mut g, Input { right_click: true, ..Input::default() });
+        assert!(!g.hidden && !g.hide_ui);
+        // Shift+Tab lights the thing before, the arrows the nearest that way
+        let targets: Vec<Target> = g.explore_targets("pantry").into_iter().map(|t| t.0).collect();
+        press(&mut g, Input { tab: true, ..Input::default() });
+        press(&mut g, Input { tab: true, ..Input::default() });
+        assert_eq!(g.exploring.focus.as_ref(), Some(&targets[1]));
+        press(&mut g, Input { tab_back: true, ..Input::default() });
+        assert_eq!(g.exploring.focus.as_ref(), Some(&targets[0]));
+        press(&mut g, Input { tab_back: true, ..Input::default() });
+        assert_eq!(g.exploring.focus.as_ref(), targets.last());
+        // (from the shelf on the left, right is the cook in the middle, nearer than the box or the door)
+        g.exploring.focus = Some(Target::Spot("shelf".into()));
+        press(&mut g, Input { right: true, ..Input::default() });
+        assert_eq!(g.exploring.focus, Some(Target::Talker("c".into())));
+        press(&mut g, Input { up: true, ..Input::default() });
+        assert_eq!(g.exploring.focus, Some(Target::Spot("box".into())), "up from her, the box high on the right");
+        g.exploring.focus = Some(Target::Talker("c".into()));
+        press(&mut g, Input { left: true, ..Input::default() });
+        assert_eq!(g.exploring.focus, Some(Target::Spot("shelf".into())));
+    }
+
+    #[test]
+    fn a_starting_state_sets_quests_hotspots_and_the_place_and_the_console_takes_them_too() {
+        // --set quest.find=2: the quest done from the start, as the journal says
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        assert_eq!(g.set_preset(&[("quest.find".to_string(), 2), ("quest.nosuch".to_string(), 1)], None, &[], None).len(), 1);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!((g.vm.quest_status("find"), g.var("trust")), (2, 2), "its outcome follows from it");
+        let lines: Vec<String> = g.quest_lines().into_iter().map(|l| l.1).collect();
+        let done = lines.iter().position(|l| l == "COMPLETED").expect("a completed group");
+        assert_eq!(lines[done + 1], "Find the brass key", "{:?}", lines);
+        // --set spot.pantry.shelf=1: the shelf has been taken from already
+        let mut g = game(ROOMS);
+        assert!(g.set_preset(&[("spot.pantry.shelf".to_string(), 1)], None, &[], None).is_empty());
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        assert!(!g.explore_targets("pantry").iter().any(|t| t.0 == Target::Spot("shelf".into())));
+        // --place: there from the start (until a scene goes somewhere)
+        let mut g = game(STORY);
+        assert_eq!(g.set_preset(&[], None, &[], Some("attic")).len(), 1);
+        assert!(g.set_preset(&[], None, &[], Some("pantry")).is_empty());
+        g.start_at("next");
+        settle(&mut g);
+        assert_eq!((g.bg.as_str(), g.vm.place.as_str()), ("pantry", "pantry"));
+        // the console's quest, meet, travel, craft and cutscene; set takes what --set takes
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(g.run_console("quest find start"), ["The quest 'find' is taken up"]);
+        assert_eq!(g.vm.quest_status("find"), 1);
+        assert_eq!(g.run_console("quest find start"), ["The quest 'find' is under way already"]);
+        assert_eq!(g.run_console("quest nosuch done"), ["The story has no quest called 'nosuch'"]);
+        assert_eq!(g.run_console("meet find search"), ["Objective 'search' of 'find' met"]);
+        assert!(g.vm.objective_met("find", "search"));
+        assert_eq!(g.run_console("set visited.study 1"), ["visited.study is now 1"]);
+        assert_eq!(g.run_console("set quest.nope 1"), ["The story has no property, event, goal, quest, objective, place, recipe, cutscene or hotspot called 'quest.nope'"]);
+        let said = g.run_console("craft pie");
+        assert!(said.len() == 1 && !said[0].starts_with("Made"), "the player has no flour: {:?}", said);
+        assert_eq!(g.run_console("craft nosuch"), ["The story has no recipe called 'nosuch'"]);
+        assert_eq!(g.run_console("quest find done"), ["The quest 'find' is completed"]);
+        assert_eq!(g.vm.quest_status("find"), 2);
+        assert!(g.decisions.iter().any(|d| d.kind == DecisionKind::Cheat && d.text == "quest find done") && g.stats.cheated);
+        assert_eq!(g.run_console("cutscene bell"), ["Playing the cutscene 'bell'"]);
+        assert!(g.vm.in_cutscene());
+        assert_eq!(g.run_console("cutscene start"), ["The story has no cutscene called 'start'"]);
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(g.run_console("travel study"), ["Gone to study"]);
+        settle(&mut g);
+        assert_eq!((g.vm.place.as_str(), g.var("visited.study")), ("study", 1));
+        assert_eq!(g.run_console("travel moon"), ["The map has no place called 'moon'"]);
+        // (in the study, with what a disguise takes, once it is known)
+        g.run_console("set event.heard 1");
+        assert_eq!(g.run_console("craft disguise"), ["Made: A disguise"]);
+        assert_eq!(g.vm.has(&g.script, "p", "disguise"), 1);
     }
 
     const DEAD_END: &str = "title Dead end
@@ -6722,7 +8098,7 @@ n: Yes.
         assert!(g.vm.in_cutscene());
         g.dirty = true;
         press(&mut g, Input { back: true, back_held: true, ..Input::default() });
-        assert!(!g.confirm && g.kind() == "choice");
+        assert!(g.confirm.is_none() && g.kind() == "choice");
     }
 
     #[test]
@@ -6738,7 +8114,7 @@ n: Yes.
         press(&mut g, Input { save: true, ..Input::default() });
         g.new_game();
         settle(&mut g);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         assert_eq!(line(&g).as_deref(), Some("A."));
         assert!(g.vm.in_cutscene());
         assert_eq!((g.staging.bars.now(), g.staging.camera.each_ref().map(|e| e.now())), (1.0, [0.3, 0.4, 2.0]));
@@ -6753,7 +8129,7 @@ n: Yes.
         press(&mut g, Input { save: true, ..Input::default() });
         g.new_game();
         settle(&mut g);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!((line(&g).as_deref(), g.staging.veil.now(), g.staging.veil_col), (Some("Dark."), 1.0, WHITE));
         let _ = std::fs::remove_dir_all(dir);
@@ -6889,11 +8265,11 @@ end Out | .
         // a save holds the log; loading it puts it back as it was, never twice over
         press(&mut g, Input { save: true, ..Input::default() });
         advance(&mut g);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!(line(&g).as_deref(), Some("You went on."));
         assert_eq!(g.decisions, vec![d.clone()]);
-        press(&mut g, Input { load: true, ..Input::default() });
+        quick_load(&mut g);
         settle(&mut g);
         assert_eq!(g.decisions.len(), 1);
         // so the ending shows the whole run
@@ -6965,7 +8341,7 @@ end Out | .
         assert!(log.contains(&(DecisionKind::QuestTaken, "Find the brass key".to_string())), "{:?}", log);
         // something made at the workbench
         let mut g = game(include_str!("../assets/example_adventure.txt"));
-        g.set_preset(&[("event.heard".to_string(), 1)], None, &[]);
+        g.set_preset(&[("event.heard".to_string(), 1)], None, &[], None);
         g.start_at("study_visit");
         settle(&mut g);
         press(&mut g, Input { craft: true, ..Input::default() });

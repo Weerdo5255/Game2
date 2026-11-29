@@ -11,11 +11,11 @@
 //!   W A S D         walk            Shift            hurry
 //!   Left / Right    turn (or Q/E)   right mouse drag look around
 //!   Up / Down       pick a choice   Enter / Space / click: advance
-//!   Tab (held)      hide the text to look around
-//!   F12             screenshot          F11  fullscreen
+//!   Tab (held)      hide the text to look around (a right click without a drag: until the next)
+//!   F12             screenshot          F11  fullscreen     F1  every key (game::CONTROLS)
 //!   (and the story's own keys, as in the 2D window: H history, K skip,
-//!   O settings, Shift+F5/F9 save and load screens; A toggles auto-advance
-//!   only over a painting, since it walks in a 3D place)
+//!   O settings, Shift+F5/F9 save and load screens, Backspace back a line;
+//!   F2 toggles auto-advance, and A too over a painting, since it walks in a 3D place)
 //!
 //! With `--edit-world` the story waits and the place itself can be edited
 //! from inside it (the `edit` system below; the arithmetic is in `places::edit`):
@@ -177,6 +177,11 @@ struct Runner {
     shot_note: Option<(String, u32)>,
     /// Editing the place rather than playing (`--edit-world`).
     edit: Option<Editing>,
+    /// How far the mouse has moved since the right button went down (None: it is up).
+    /// Let go after hardly moving, it is a right click; dragged, it was looking around.
+    right_drag: Option<f32>,
+    /// How long Backspace has been held, to rub out letter after letter in the console.
+    erase_held: f32,
 }
 
 /// The state of editing a place from inside it.
@@ -264,6 +269,8 @@ pub fn run(game: Game, opts: Options) {
         vr: opts.vr,
         shot_note: None,
         edit: opts.edit.map(|e| Editing { wanted: e.place, save_to: e.save_to, editor: None, built: u64::MAX, pointing: None, reach: 0.0, hand: None, grip_was: [false; 2], menu: Press::default(), leaving: false }),
+        right_drag: None,
+        erase_held: 0.0,
     };
     let window = WindowPlugin {
         primary_window: Some(Window { title: opts.title, resolution: WindowResolution::new(opts.size.0 as f32, opts.size.1 as f32), ..default() }),
@@ -426,6 +433,27 @@ fn frame(
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     // while a menu, the history or the map is open, the arrows are its own and nobody walks
     let menu = (run.game.menu_open() || run.game.kind() == "map") && !editing;
+    // a right click is a press and a let go with the mouse all but still (a drag looks around)
+    if buttons.just_pressed(MouseButton::Right) {
+        run.right_drag = Some(0.0);
+    } else if let Some(moved) = &mut run.right_drag {
+        *moved += motion.delta.length();
+    }
+    let right_click = buttons.just_released(MouseButton::Right) && run.right_drag.take().map_or(false, |moved| moved < 4.0);
+    // Backspace held rubs out letter after letter, as a key held does in a text box
+    let erase = if keys.just_pressed(KeyCode::Backspace) {
+        run.erase_held = 0.0;
+        true
+    } else if keys.pressed(KeyCode::Backspace) {
+        run.erase_held += dt;
+        let again = run.erase_held >= 0.5;
+        if again {
+            run.erase_held -= 0.05;
+        }
+        again
+    } else {
+        false
+    };
     let mut inp = Input {
         advance: pressed(&[KeyCode::Space, KeyCode::Enter, KeyCode::KeyZ]) || headset.advance,
         // W and S walk in a 3D place; over a painting they pick, as ever
@@ -435,7 +463,7 @@ fn frame(
         right: menu && pressed(&[KeyCode::ArrowRight]),
         skip: keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight),
         skip_toggle: pressed(&[KeyCode::KeyK]),
-        auto_toggle: !in_world && pressed(&[KeyCode::KeyA]),
+        auto_toggle: (!in_world && pressed(&[KeyCode::KeyA])) || pressed(&[KeyCode::F2]),
         save: pressed(&[KeyCode::F5]) && !shift,
         load: pressed(&[KeyCode::F9]) && !shift,
         save_menu: pressed(&[KeyCode::F5]) && shift,
@@ -452,7 +480,7 @@ fn frame(
         // (the letters typed this frame, as the keyboard layout makes them; only the console reads them)
         text: typing.read().filter(|k| k.state.is_pressed()).filter_map(|k| k.text.as_ref()).flat_map(|t| t.chars()).filter(|c| !c.is_control()).collect(),
         submit: pressed(&[KeyCode::Enter, KeyCode::NumpadEnter]),
-        erase: pressed(&[KeyCode::Backspace]),
+        erase,
         stats: pressed(&[KeyCode::KeyT]),
         journal: pressed(&[KeyCode::KeyJ]),
         decisions: pressed(&[KeyCode::KeyL]),
@@ -467,8 +495,14 @@ fn frame(
         no: pressed(&[KeyCode::KeyN]),
         back: pressed(&[KeyCode::Escape]),
         back_held: keys.pressed(KeyCode::Escape),
-        tab: pressed(&[KeyCode::Tab]),
-        right_click: buttons.just_pressed(MouseButton::Right),
+        tab: pressed(&[KeyCode::Tab]) && !shift,
+        tab_back: pressed(&[KeyCode::Tab]) && shift,
+        right_click,
+        // F1, or ? (Shift and the / key)
+        help: pressed(&[KeyCode::F1]) || (shift && pressed(&[KeyCode::Slash])),
+        // (the console, while it is open, takes Backspace as rubbing out instead)
+        back_line: pressed(&[KeyCode::Backspace]),
+        delete: pressed(&[KeyCode::Delete, KeyCode::KeyX]),
         click: buttons.just_pressed(MouseButton::Left),
         mouse,
         mouse_moved: mouse != run.last_mouse,

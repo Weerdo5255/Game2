@@ -38,13 +38,19 @@ requirement: `cargo run --release --no-default-features`.
 The game renders at 1152x648. The window is resizable; `--window 800x450`
 sets its starting size.
 
+`--help` lists every flag, by group. A flag the game does not know (it
+suggests the nearest one), a flag missing its value, or a bad value for
+`--window`, `--port`, `--job-timeout`, `--world-shot-lines` or `--autoplay`
+stops it with exit code 2.
+
 `--start LABEL` begins at a scene, and these flags (each may be repeated)
 begin it in a chosen state, which is how the editor's "play from here
 with..." launches it:
 
 | Flag | Starting state |
 |---|---|
-| `--set ID=N` | a property's value; for an event, `--set event.NAME=1` (or the bare event name) turns it on and `=0` off; `--set WHO.THING=N` is the same as `--has` |
+| `--set ID=N` | a property's value; for an event, `--set event.NAME=1` (or the bare event name) turns it on and `=0` off; `--set WHO.THING=N` is the same as `--has`; `--set goal.WHO.ID=1` (or -1) a goal ended; `--set quest.ID=N` a quest (1 under way, 2 completed, -1 failed, 0 not taken; what follows from its end happens), `quest.ID.OBJ=1` an objective met, `visited.PLACE=N`, `crafted.RECIPE=N`, `seen.CUTSCENE=N`, `spot.PLACE.ID=1` a hotspot already taken from |
+| `--place NAME` | the place the run is in from the start (one on the story's map, or one a scene goes to), until a scene goes elsewhere |
 | `--time HH:MM` | the time of day on the first day (for a story that keeps a clock) |
 | `--has WHO:THING=N` | how much of an attribute, item or piece of information a character has |
 
@@ -59,9 +65,11 @@ reported on stderr and left out; the game still starts.
 | Up / Down (or W / S), mouse | pick a choice |
 | Ctrl (hold) | skip text already read |
 | K | skip on / off, without holding a key |
-| A | auto-advance on / off |
-| H, Page Up, mouse wheel up | history of what was said and chosen |
-| Tab (hold), right click (on / off) | hide the text box to look at the picture |
+| A or F2 | auto-advance on / off |
+| Backspace | back one line (or choice), with everything as it was then |
+| F1 or ? | every key there is, for this story |
+| H, Page Up, mouse wheel up | history of what was said and chosen (kept in saves: a load brings it back) |
+| Tab (hold), right click (on / off) | hide the text box to look at the picture (a click shows it again) |
 | F12 | screenshot, to `screenshots/screenshot_NNNN.png` |
 | O | settings |
 | F11 | fullscreen on / off |
@@ -73,14 +81,22 @@ reported on stderr and left out; the game still starts.
 | T | stats for this play-through and for every one (also **Stats** on the title screen) |
 | ` (grave) or F8 | the cheat console |
 | F5 / F9 | quick save / quick load |
-| Shift+F5 / Shift+F9 | save screen / load screen (Auto, Quick and three slots) |
+| Shift+F5 / Shift+F9 | save screen / load screen (Auto, Quick and three slots); Delete, X or a row's [x] deletes a save |
 | Esc | back to title (asking first if something would be lost); quit from title |
 | Esc (hold, in a cutscene) | skip the rest of the cutscene |
 
-In a place being explored, the mouse and Tab / Enter / I / Esc / right click
-work as [Exploring a place](#exploring-a-place) says.
+Saving over a save, deleting one, and loading (F9 too) while there is play
+since the last save all ask first, with Yes and No buttons. Over a line or a
+choice a row of small buttons along the foot of the text box does the same
+as the keys: Back, History, Skip, Auto, Save, Load, Settings, Journal (Map
+and Craft in a story that has them) and Help.
 
-In the history, Up / Down or the wheel move through it, Enter plays the
+In a place being explored, the mouse and Tab / Enter / I / Esc / right click
+work as [Exploring a place](#exploring-a-place) says; Shift+Tab lights the
+thing before, and the arrow keys the nearest one that way.
+
+In the history, Up / Down or the wheel move through it (Page Up / Page
+Down five at a time, Home / End to the oldest and newest), Enter plays the
 line's recording again, and Esc, H, or Down past the newest line close it.
 The journal and the stats close with their own key, Esc or Enter (Up / Down
 scroll a long journal; Left / Right, or a click on a tab, turn between its
@@ -120,8 +136,13 @@ and a save from before the log loads with an empty one. A save of a story
 edited since shows its entries as they were, even those naming scenes or
 people the story no longer has.
 
-Played without a window (`--autoplay`) the game prints the log after the
-`ending:` line, one entry per line:
+Played without a window (`--autoplay`) the game prints `picked: SCENE I of
+N` at each choice and, at the end, `ending: TITLE | SCENE` followed by
+`vars:` (the properties the player may see, those with meters first),
+`quests:`, `holdings:` and `clock:` lines; it exits 0. A run that comes to
+no ending prints `no ending reached: returned to title|step limit|stalled
+after N lines, last scene X` and exits 1. With `--warnings` the story's
+warnings go to stderr too. Then it prints the log, one entry per line:
 
 ```
 decision: travel [start 08:16] Went to: The pantry
@@ -177,8 +198,9 @@ happened since the last save or auto-save.
 **Settings** on the title screen (or O at any time) sets the text speed
 (slow, normal, fast, instant), auto-advance and how long it waits on a
 finished page (it also waits for a line's recording to end), music and voice
-volume, sound on or muted, fullscreen, and whether skipping goes through
-text not yet read. Fullscreen fills the screen the game can find (on Linux
+volume, sound on or muted, fullscreen, whether skipping goes through
+text not yet read, and how solid the text box is. Left / Right, a click on a
+value's < or >, or the wheel over a row change it. Fullscreen fills the screen the game can find (on Linux
 it reads the size of the screen in use); elsewhere, or if it guesses wrong,
 give the size with `--screen 2560x1440` or `BELOW_STAIRS_SCREEN=2560x1440`.
 They are kept in `~/.config/below-stairs/settings.txt`
@@ -296,7 +318,13 @@ The story itself is not changed by any of these. Recordings in FLAC (what
 ComfyUI's audio workflows write) are converted to WAV on the way, since
 Godot does not play FLAC. A `README.txt` in the project says which way it
 was exported and lists anything worth knowing (a model file that is
-missing, say). The same from the command line:
+missing, say), and, under "Not in this Godot build", what the story has
+that the Godot game does not play yet (travel, explore, return and quest
+blocks, cutscenes and their camera, shake, letterbox, wait, fade and walk
+blocks, goals, quests, recipes, the map, hotspots, talks, cheat codes, and
+conditions on `quest.`, `goal.`, `visited.`, `crafted.`, `seen.` or `spot.`),
+each with how many and in which scenes; the export prints the same as
+notes. The same from the command line:
 
 ```bash
 cargo run --release -- --export-godot out/my-game --godot-mode 2d    # or 3d, or story
@@ -841,12 +869,17 @@ hands). These commands are always there:
 | Command | Does |
 |---|---|
 | `help` | lists them |
-| `set heat 3`, `add heat -1` | change a property (or an event: `set event.alarm 1`) |
+| `set heat 3`, `add heat -1` | change a property (or an event: `set event.alarm 1`; or anything `--set` takes, such as `set quest.find 2` or `set visited.pantry 1`) |
+| `quest find start`, `quest find done`, `quest find fail` | take up, complete or fail a quest, with what follows from it |
+| `meet find search` | an objective of a quest is met |
+| `travel study` | go to a place on the map (it must be open), as if picked there |
+| `craft pie` | the player makes it, if they have what it takes |
+| `cutscene bell` | that cutscene plays now, and the story comes back to where it was |
 | `give q key 2` | Quince gets two keys (a negative number takes them away) |
 | `time 18:30` | the clock moves on to then (tomorrow's, if it has passed), with everyone's goals worked on as it does |
 | `goto found` | the story goes on from that scene, everything else as it stands |
 | `goals` | opens the journal with every goal in it, hidden ones and those not yet taken up too, for this run |
-| `finish q find_key`, `fail q find_key` | a goal ends now, with what follows from it |
+| `finish q find_key` (or `done`), `fail q find_key` | a goal ends now, with what follows from it |
 | `reveal` | the ledger (I) shows hidden things and properties too (marked `*`), for this run |
 
 Anything else is answered "Not a command or a code". A code or command
@@ -1751,7 +1784,7 @@ cargo build && node tools/game_start_state_e2e.js
 ```
 
 `BSAS_SHOTS=DIR cargo test every_screen` writes the history, settings,
-save/load, "return to title?", console, journal (both pages), revealed
+save/load, "return to title?", "overwrite?", quick menu, controls (F1), console, journal (both pages), revealed
 ledger, stats, crafting and map (at a travel block, locked, roaming and on
 parchment), ending and decisions (at the top and scrolled) screens as
 pictures, to look at.

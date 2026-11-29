@@ -23,7 +23,7 @@ check() {
   "$godot" --headless --path "$project" --import > "$tmp/import.log" 2>&1 || true
   if grep -qiE "SCRIPT ERROR|Parse Error|Failed to load script" "$tmp/import.log"; then echo "FAIL: Godot reports script errors importing $story"; grep -iE -A3 "SCRIPT ERROR|Parse Error|Failed to load" "$tmp/import.log" | head -20; fail=1; return; fi
   for picks in "$@"; do
-    want="$(cd "$root" && "$exe" --story "$story" --autoplay "$picks" --silent 2>/dev/null | grep -E '^(schedule|exchanges|ending):' | sed -E 's/^(ending: .*) \(peace .*$/\1/')"
+    want="$(cd "$root" && "$exe" --story "$story" --autoplay "$picks" --silent 2>/dev/null | grep -E '^(schedule|exchanges|ending):' | sed -E 's/^(ending: .*) \| [^|]*$/\1/')"
     got="$("$godot" --headless --path "$project" --script res://tests/run_story.gd -- "$picks" 2> "$tmp/run.log" | grep -E '^(schedule|exchanges|ending):')" || true
     if [ "$want" = "$got" ] && [ -n "$got" ]; then echo "ok: $(basename "$story") [$picks]: $(echo "$got" | tail -1)";
     else echo "FAIL: $(basename "$story") [$picks]"; echo "  the Rust game: $want"; echo "  Godot:         $got"; grep -iE "ERROR" "$tmp/run.log" | head -5; fail=1; fi

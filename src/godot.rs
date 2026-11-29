@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::places::{self, PlaceData};
-use crate::script::Doc;
+use crate::script::{Doc, Item};
 use crate::{art, audio};
 
 /// The project's own files: the game as GDScript and scenes.
@@ -348,6 +348,88 @@ fn put(path: &Path, bytes: &[u8], force: bool, always: bool, report: &mut Report
     Ok(())
 }
 
+/// What the story has that the Godot game does not play yet: (what it is,
+/// how many, and the scenes it is in, for the blocks and conditions in scenes).
+/// The Godot game plays every scene and choice, the schedules and who has
+/// what; the rest of the adventure (quests, the map, exploring, goals,
+/// crafting, cutscenes and their staging) is the Rust game's alone so far.
+pub fn unsupported(doc: &Doc) -> Vec<(String, usize, Vec<String>)> {
+    let mut out: Vec<(String, usize, Vec<String>)> = Vec::new();
+    let mut add = |what: &str, scene: Option<&str>| {
+        let i = out.iter().position(|(w, _, _)| w == what).unwrap_or_else(|| {
+            out.push((what.to_string(), 0, Vec::new()));
+            out.len() - 1
+        });
+        out[i].1 += 1;
+        if let Some(scene) = scene.filter(|s| !out[i].2.iter().any(|x| x == s)) {
+            out[i].2.push(scene.to_string());
+        }
+    };
+    // conditions on what the Godot game does not keep read as 0 there
+    let adventure = |var: &str| ["quest.", "goal.", "visited.", "crafted.", "seen.", "spot."].iter().any(|p| var.starts_with(p));
+    for sc in &doc.scenes {
+        let at = Some(sc.label.as_str());
+        if sc.cutscene.is_some() {
+            add("cutscenes", at);
+        }
+        if sc.cutscene.as_ref().map_or(false, |c| adventure(&c.when.var)) {
+            add("conditions on quests, goals, places, things made, cutscenes or hotspots", at);
+        }
+        for item in &sc.items {
+            let block = match item {
+                Item::Travel {} => Some("travel"),
+                Item::Explore { .. } => Some("explore"),
+                Item::Return {} => Some("return"),
+                Item::Quest { .. } => Some("quest"),
+                Item::Camera { .. } => Some("camera"),
+                Item::Shake { .. } => Some("shake"),
+                Item::Letterbox { .. } => Some("letterbox"),
+                Item::Wait { .. } => Some("wait"),
+                Item::Fade { .. } => Some("fade"),
+                Item::Walk { .. } => Some("walk"),
+                _ => None,
+            };
+            if let Some(block) = block {
+                add(block, at);
+            }
+            let conds: Vec<&str> = match item {
+                Item::If { var, .. } => vec![var.as_str()],
+                Item::Choice { options } => options.iter().filter_map(|o| o.cond.as_ref().map(|c| c.var.as_str())).collect(),
+                _ => Vec::new(),
+            };
+            for _ in conds.into_iter().filter(|v| adventure(v)) {
+                add("conditions on quests, goals, places, things made, cutscenes or hotspots", at);
+            }
+        }
+    }
+    // and what the story defines for them
+    let defined = [
+        ("characters' goals", doc.characters.iter().map(|c| c.goals.len()).sum::<usize>()),
+        ("quests", doc.quests.len()),
+        ("recipes", doc.recipes.len()),
+        ("the map's places", doc.map.as_ref().map_or(0, |m| m.places.len())),
+        ("hotspots", doc.spots.len()),
+        ("people to talk to", doc.talks.len()),
+        ("cheat codes", doc.cheats.len()),
+    ];
+    for (what, n) in defined.into_iter().filter(|(_, n)| *n > 0) {
+        out.push((what.to_string(), n, Vec::new()));
+    }
+    out
+}
+
+/// How the export notes something `unsupported` found, e.g.
+/// "explore (2, in yard, cellar): the Godot game skips these".
+fn unsupported_note((what, n, scenes): &(String, usize, Vec<String>)) -> String {
+    let mut place = scenes.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    if scenes.len() > 6 {
+        place += &format!(" and {} more", scenes.len() - 6);
+    }
+    let counted = if place.is_empty() { n.to_string() } else { format!("{}, in {}", n, place) };
+    let does = if what.starts_with("conditions") { "the Godot game reads what they test as 0" } else { "the Godot game skips these" };
+    format!("{} ({}): {}", what, counted, does)
+}
+
 /// Write (or refresh) a Godot project for a story.
 pub fn export(dir: &Path, doc: &Doc, story: Option<&Path>, art_dir: Option<&Path>, force: bool, mode: Mode) -> Result<Report, String> {
     let mut report = Report::default();
@@ -478,15 +560,25 @@ pub fn export(dir: &Path, doc: &Doc, story: Option<&Path>, art_dir: Option<&Path
             report.notes.push(format!("{}'s model '{}' is not in the story's world/models folder: they will appear as a cut-out", c.id, c.model));
         }
     }
+    // what the Godot game does not play, said in the notes and in the README's own heading
+    let missing: Vec<String> = unsupported(doc).iter().map(unsupported_note).collect();
+    report.notes.extend(missing.iter().cloned());
     // a note on what this is and how to open it, with anything worth knowing about this export
     let mut readme = format!(
         "{title}\n\nA Godot 4 project, exported from the story editor.\n\nShows: {how}.\n\nOpen it with Godot 4.3 or later: start Godot, choose Import, and pick project.godot\nin this folder (or: godot --path . --editor). Press F5 to play.\n\nThe story is story/story.json, with every scene and choice. Pictures are in art/,\n3D places are scenes in places/, sound in audio/, model files in models/.\nEdit the pictures and places here in Godot; edit the story in the story editor\nand export again. Writing the project into this folder (the editor's Manage\nview, or --export-godot) keeps pictures and places changed here unless you\nask for them to be written again. A download from the story menu is a fresh\ncopy with every file new: unzipping it over this folder replaces your changes.\n",
         title = if doc.title.is_empty() { "Untitled story" } else { &doc.title },
         how = mode.describe()
     );
-    if !report.notes.is_empty() {
+    if !missing.is_empty() {
+        readme.push_str("\nNot in this Godot build (the story has them; the Godot game does not play them yet):\n");
+        for n in &missing {
+            readme.push_str(&format!("- {}\n", n));
+        }
+    }
+    let others: Vec<&String> = report.notes.iter().filter(|n| !missing.contains(n)).collect();
+    if !others.is_empty() {
         readme.push_str("\nNotes from this export:\n");
-        for n in &report.notes {
+        for n in others {
             readme.push_str(&format!("- {}\n", n));
         }
     }
@@ -771,6 +863,28 @@ mod tests {
         // ... unless told to
         export(&dir, &doc, None, None, true, Mode::Story).unwrap();
         assert!(std::fs::read_to_string(dir.join("places/study.tscn")).unwrap().starts_with("[gd_scene"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_export_says_what_the_godot_game_does_not_play() {
+        let (doc, _) = Doc::parse(include_str!("../assets/example_adventure.txt"));
+        let notes: Vec<String> = unsupported(&doc).iter().map(unsupported_note).collect();
+        for what in ["explore (", "travel (", "quest (", "camera (", "fade (", "letterbox (", "cutscenes (", "quests (", "recipes (", "the map's places (", "hotspots (", "characters' goals ("] {
+            assert!(notes.iter().any(|n| n.starts_with(what) && n.ends_with("the Godot game skips these")), "no note for {}: {:?}", what, notes);
+        }
+        assert!(notes.iter().any(|n| n.starts_with("conditions on quests") && n.ends_with("as 0")), "{:?}", notes);
+        assert!(notes.iter().any(|n| n.starts_with("explore (2, in ")), "{:?}", notes);
+        // the built-in story has none of it
+        let (plain, _) = Doc::parse(crate::BUILT_IN_STORY);
+        assert!(unsupported(&plain).is_empty(), "{:?}", unsupported(&plain));
+        // and the export says it, in its notes and its README
+        let dir = std::env::temp_dir().join(format!("below-stairs-godot-gaps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let report = export(&dir, &doc, None, None, false, Mode::Flat).unwrap();
+        assert!(report.notes.iter().any(|n| n.starts_with("explore (")), "{:?}", report.notes);
+        let readme = std::fs::read_to_string(dir.join("README.txt")).unwrap();
+        assert!(readme.contains("Not in this Godot build") && readme.contains("- travel ("), "{}", readme);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

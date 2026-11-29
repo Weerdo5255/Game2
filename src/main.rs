@@ -2,29 +2,10 @@
 //!
 //!   cargo run --release                    play
 //!   cargo run --release -- --editor        open the visual story editor
-//!       (--port N, --no-browser, --stories DIR, --comfy-dir DIR)
-//!   cargo run --release -- --story FILE    use another story file
-//!   cargo run --release -- --start LABEL   begin at a scene
-//!   cargo run --release -- --silent        no music or voices
-//!   cargo run --release -- --start LABEL --set ID=N --time HH:MM --has WHO:THING=N
-//!       begin in a chosen state (each repeatable; the editor's "play from here with...")
-//!   cargo run --release -- --save-dir DIR  keep saves in DIR (default: "saves" beside the story)
-//!   cargo run --release -- --export-godot godot   write the game as a Godot 4 project (--force to overwrite scenes and pictures;
-//!                                                 --godot-mode 2d or 3d for a game that is all paintings, or all 3D)
-//!   cargo run --release --features world3d   places marked 3D become a world to walk through
-//!   cargo run --release --features world3d -- --edit-world [PLACE]
-//!       edit a place from inside it (with --vr: in a headset), saved as the story's world/PLACE.json
-//!   cargo run --release -- --2d            show paintings even where the story asks for 3D
-//!   cargo run --release --features vr -- --vr   the same world in a VR headset (OpenXR)
-//!   cargo run --release -- --format-story  tidy the story file's layout
-//!   cargo run --release -- --procedural    ignore assets/enhanced
-//!   cargo run --release -- --art-dir DIR   load enhanced art from DIR
-//!   cargo run --release -- --window 800x450  initial window size (resizable)
-//!   cargo run --release -- --export-guides DIR
-//!       write every painting as a PNG guide for the ComfyUI suite
+//!   cargo run --release -- --help          every flag, grouped (the list is `FLAGS` below)
 //!   cargo run -- --autoplay 0,1,2 --shots shots/
 //!       headless playthrough, picking the listed option at each choice
-//!       and saving screenshots
+//!       and saving screenshots (what it prints: see `headless`)
 
 mod ai;
 mod art;
@@ -48,6 +29,141 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const BUILT_IN_STORY: &str = include_str!("../assets/story.txt");
+
+/// Every flag the game reads: (name, whether it takes a value, its group in
+/// `--help`, and what it does: for a flag that takes a value, the value's
+/// name first, then ": "). A flag not listed here is refused.
+const FLAGS: &[(&str, bool, &str, &str)] = &[
+    ("--story", true, "play", "FILE: the story to play (default assets/story.txt, else the one built in)"),
+    ("--save-dir", true, "play", "DIR: keep saves in DIR (default: saves beside the story)"),
+    ("--silent", false, "play", "no music or voices"),
+    ("--window", true, "play", "WxH: the window's size to begin with, e.g. 800x450 (it can be resized)"),
+    ("--screen", true, "play", "WxH: the screen's size, for fullscreen where it cannot be read"),
+    ("--procedural", false, "play", "paint every picture, ignoring enhanced art"),
+    ("--art-dir", true, "play", "DIR: load enhanced art from DIR"),
+    ("--help", false, "play", "this list (also -h)"),
+    ("--start", true, "starting state", "LABEL: begin at this scene"),
+    ("--set", true, "starting state", "ID=N: begin with a property, event, goal, quest, place visited or hotspot used at N (repeatable)"),
+    ("--time", true, "starting state", "HH:MM: begin at this time of day"),
+    ("--has", true, "starting state", "WHO:THING=N: begin with someone holding N of a thing (repeatable)"),
+    ("--place", true, "starting state", "NAME: begin in this place (one on the map, or one a scene goes to)"),
+    ("--autoplay", true, "headless & testing", "LIST: play with no window, taking these options (0,1,2...) at the choices, then 0"),
+    ("--shots", true, "headless & testing", "DIR: with --autoplay, save screenshots into DIR"),
+    ("--warnings", false, "headless & testing", "say the story's warnings as well as its errors (on stderr)"),
+    ("--format-story", false, "headless & testing", "rewrite the story file in the editor's layout"),
+    ("--editor", false, "editor", "open the story editor in the browser"),
+    ("--port", true, "editor", "N: the editor's port (default 7878)"),
+    ("--no-browser", false, "editor", "do not open a browser"),
+    ("--stories", true, "editor", "DIR: the editor's library of stories (default stories)"),
+    ("--comfy-dir", true, "editor", "DIR: the ComfyUI workflows (default comfyui)"),
+    ("--job-timeout", true, "editor", "SECS: how long ComfyUI may take over one picture (default 1800)"),
+    ("--export-godot", true, "export", "DIR: write the game as a Godot 4 project"),
+    ("--godot-mode", true, "export", "MODE: 2d (all paintings), 3d (all 3D) or story (as the story says)"),
+    ("--force", false, "export", "write the Godot project's scenes and pictures again"),
+    ("--2d", false, "3D & VR", "show paintings even where the story asks for 3D"),
+    ("--vr", false, "3D & VR", "the 3D world in a VR headset (a build with --features vr)"),
+    ("--edit-world", false, "3D & VR", "[PLACE]: edit a place from inside it (a build with --features world3d)"),
+    ("--render-painting", true, "art tools", "FILE: a painting file (paintings/NAME.json) as a picture"),
+    ("--out", true, "art tools", "FILE: where --render-painting writes it (default painting.png)"),
+    ("--style", true, "art tools", "NAME: the art style --render-painting paints it in"),
+    ("--export-guides", true, "art tools", "DIR: write every painting as a PNG guide for the ComfyUI suite"),
+    ("--playtest", false, "internal", "a run the editor starts: its saves are kept apart"),
+    ("--ledger", false, "internal", "the \"who has what\" panel open from the start (for pictures)"),
+    ("--world-shot", true, "internal", "FILE: a picture of the 3D world, then quit"),
+    ("--world-shot-lines", true, "internal", "N: ... once this many lines have been shown (default 1)"),
+];
+
+/// The order `--help` gives the groups in.
+const GROUPS: [&str; 8] = ["play", "starting state", "headless & testing", "editor", "export", "3D & VR", "art tools", "internal"];
+
+/// How many letters must change to turn one word into the other.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (prev + (ca != *cb) as usize).min(row[j] + 1).min(row[j + 1] + 1);
+            prev = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
+/// The names nearest a misspelt one, nearest first (none that are far off).
+fn nearest<'a>(word: &str, names: impl Iterator<Item = &'a str>, most: usize) -> Vec<&'a str> {
+    let mut near: Vec<(usize, &str)> = names.map(|n| (edit_distance(word, n), n)).filter(|(d, n)| *d <= (n.len() / 3).max(2)).collect();
+    near.sort();
+    near.into_iter().take(most).map(|(_, n)| n).collect()
+}
+
+/// Check the command line against FLAGS: a flag not there, a value missing
+/// (or a flag where the value should be). The first problem found, if any.
+fn check_flags(args: &[String]) -> Result<(), String> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        i += 1;
+        if a == "-h" || !a.starts_with('-') || a.parse::<f64>().is_ok() {
+            continue;
+        }
+        let Some((name, takes, _, help)) = FLAGS.iter().find(|f| f.0 == a) else {
+            let near = nearest(a, FLAGS.iter().map(|f| f.0), 1);
+            return Err(match near.first() {
+                Some(n) => format!("unknown flag {} (did you mean {}?)", a, n),
+                None => format!("unknown flag {} (--help lists them)", a),
+            });
+        };
+        if *takes {
+            match args.get(i) {
+                Some(v) if !v.starts_with("--") => i += 1,
+                _ => return Err(format!("{} needs a value: {} {}", name, name, help.split_once(':').map_or("", |(v, _)| v))),
+            }
+        } else if *name == "--edit-world" && args.get(i).map_or(false, |v| !v.starts_with('-')) {
+            // (its place may be left out)
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+/// The `--help` text: every flag, by group.
+fn help_text() -> String {
+    let mut out = String::from("Below Stairs, Above Stars: a visual novel, and its story editor.\n\nusage: below-stairs [FLAGS]\n");
+    for group in GROUPS {
+        out += &format!("\n{}:\n", group);
+        for (name, takes, _, help) in FLAGS.iter().filter(|f| f.2 == group) {
+            // (a value's name, or an optional one in brackets, goes beside the flag)
+            let (value, what) = match help.split_once(": ") {
+                Some((v, w)) if *takes || v.starts_with('[') => (format!(" {}", v), w),
+                _ => (String::new(), *help),
+            };
+            out += &format!("  {:<28}{}\n", format!("{}{}", name, value), what);
+        }
+    }
+    out
+}
+
+/// A value read from the command line, or the program stops with a usage error (exit 2).
+fn or_usage<T>(value: Option<T>, what: &str) -> T {
+    value.unwrap_or_else(|| {
+        eprintln!("{}", what);
+        std::process::exit(2)
+    })
+}
+
+/// `--window WxH`: a size at least 160x90.
+fn parse_size(text: &str) -> Option<(usize, usize)> {
+    let (w, h) = text.trim().split_once('x')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?)).filter(|&(w, h): &(usize, usize)| w >= 160 && h >= 90)
+}
+
+/// `--autoplay 0,1,2`: the option to take at each choice (an empty list: always the first).
+fn parse_picks(text: &str) -> Option<Vec<usize>> {
+    text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| s.parse().ok()).collect()
+}
 
 /// The story to play: the file named, else assets/story.txt (in the working
 /// directory, then beside the executable), else the copy built in.
@@ -74,6 +190,14 @@ fn load_story(explicit: Option<PathBuf>) -> (String, String) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(e) = check_flags(&args) {
+        eprintln!("{}", e);
+        std::process::exit(2);
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{}", help_text());
+        return;
+    }
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     // every value of a flag that may be given more than once
     let args_all = |name: &str| args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect::<Vec<String>>();
@@ -109,10 +233,10 @@ fn main() {
             story: path,
             stories: arg("--stories").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("stories")),
             comfy: arg("--comfy-dir").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("comfyui")),
-            port: arg("--port").and_then(|p| p.parse().ok()).unwrap_or(7878),
+            port: arg("--port").map_or(7878, |p| or_usage(p.parse().ok(), &format!("--port {}: not a port number", p))),
             procedural: flag("--procedural"),
             browser: !flag("--no-browser"),
-            job_timeout: arg("--job-timeout").and_then(|p| p.parse().ok()).unwrap_or(1800),
+            job_timeout: arg("--job-timeout").map_or(1800, |p| or_usage(p.parse().ok(), &format!("--job-timeout {}: not a number of seconds", p))),
         };
         if let Err(e) = editor::serve(options) {
             eprintln!("{}", e);
@@ -161,17 +285,23 @@ fn main() {
     let story_path = arg("--story").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("assets/story.txt"));
     let bgs = painting::backgrounds_for(Some(&story_path));
     let bg_names: Vec<&str> = bgs.iter().map(String::as_str).collect();
-    errors.extend(
-        doc.problems(art::EXPRS, &bg_names, art::SPRITES)
-            .into_iter()
-            .filter(|p| p.level == "error")
-            .map(|p| if p.scene.is_empty() { p.msg } else { format!("scene '{}': {}", p.scene, p.msg) }),
-    );
+    let problems = doc.problems(art::EXPRS, &bg_names, art::SPRITES);
+    let said = |p: &script::Problem| if p.scene.is_empty() { p.msg.clone() } else { format!("scene '{}': {}", p.scene, p.msg) };
+    errors.extend(problems.iter().filter(|p| p.level == "error").map(said));
     if !errors.is_empty() {
         eprintln!("problems in {}:\n  {}", source, errors.join("\n  "));
-        eprintln!("open the editor to fix them:  --editor");
+        eprintln!("open the editor to fix them:  below-stairs --editor --story {}", story_path.display());
         std::process::exit(1);
     }
+    if flag("--warnings") {
+        for p in problems.iter().filter(|p| p.level == "warning") {
+            eprintln!("warning: {}", said(p));
+        }
+    }
+    // (values that are wrong are said now, before anything starts, rather than quietly replaced)
+    let size = arg("--window").map_or((W as usize, H as usize), |s| or_usage(parse_size(&s), &format!("--window {}: expected WxH, at least 160x90 (e.g. 800x450)", s)));
+    let picks = arg("--autoplay").map(|list| or_usage(parse_picks(&list), &format!("--autoplay {}: expected the options to take, as numbers: 0,1,2", list)));
+    let shot_lines = arg("--world-shot-lines").map_or(1, |n| or_usage(n.parse::<usize>().ok(), &format!("--world-shot-lines {}: not a number", n)));
     if let Some(dir) = arg("--export-godot") {
         // the game as a Godot project: its engine for showing the story, its editor for the pictures and places
         let story_file = arg("--story").map(PathBuf::from).or_else(|| Some(PathBuf::from("assets/story.txt")).filter(|p| p.is_file()));
@@ -201,12 +331,18 @@ fn main() {
     let start = arg("--start");
     if let Some(label) = &start {
         if !script.labels.contains_key(label) {
-            eprintln!("no scene called '{}'", label);
-            std::process::exit(1);
+            let near = nearest(label, script.labels.keys().map(String::as_str), 3);
+            match near.is_empty() {
+                true => eprintln!("--start {}: the story has no scene called '{}'", label, label),
+                false => eprintln!("--start {}: the story has no scene called '{}' (did you mean {}?)", label, label, near.join(", ")),
+            }
+            std::process::exit(2);
         }
     }
 
     // a story's own 3D places and models live in "world" beside it
+    #[cfg(not(feature = "world3d"))]
+    let _ = shot_lines;
     #[cfg_attr(not(feature = "world3d"), allow(unused_variables))]
     let world_dir = Some(places::world_dir(&arg("--story").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("assets/story.txt")))).filter(|d| d.is_dir()).map(|d| std::fs::canonicalize(&d).unwrap_or(d));
     if let Some(dir) = &art_dir {
@@ -223,7 +359,7 @@ fn main() {
     // a chosen starting state; what the story does not have is said and left out
     let (sets, has) = (parse_sets(&args_all("--set")), parse_has(&args_all("--has")));
     let mut unused: Vec<String> = sets.1.into_iter().chain(has.1).collect();
-    unused.extend(game.set_preset(&sets.0, args_all("--time").last().map(String::as_str), &has.0));
+    unused.extend(game.set_preset(&sets.0, args_all("--time").last().map(String::as_str), &has.0, args_all("--place").last().map(String::as_str)));
     for problem in unused {
         eprintln!("ignored: {}", problem);
     }
@@ -242,15 +378,11 @@ fn main() {
 
     // (for pictures: the "who has what" panel open from the start)
     game.show_ledger(flag("--ledger"));
-    if let Some(list) = arg("--autoplay") {
-        let picks = list.split(',').filter_map(|s| s.trim().parse().ok()).collect();
-        headless(game, picks, arg("--shots"), start.as_deref().unwrap_or("start"));
-        return;
+    if let Some(picks) = picks {
+        // (the game is put away, its files written, before the exit code is given)
+        let code = headless(game, picks, arg("--shots"), start.as_deref().unwrap_or("start"));
+        std::process::exit(code);
     }
-    let size = arg("--window")
-        .and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
-        .filter(|&(w, h): &(usize, usize)| w >= 160 && h >= 90)
-        .unwrap_or((W as usize, H as usize));
     if let Some(label) = &start {
         game.start_at(label);
     }
@@ -278,7 +410,7 @@ fn main() {
     if (game.has_world() || (flag("--vr") && cfg!(feature = "vr")) || edit_world.is_some()) && !flag("--2d") {
         #[cfg(feature = "world3d")]
         {
-            let shot = arg("--world-shot").map(|file| (file, arg("--world-shot-lines").and_then(|n| n.parse().ok()).unwrap_or(1)));
+            let shot = arg("--world-shot").map(|file| (file, shot_lines));
             if shot.is_some() && start.is_none() {
                 game.new_game();
             }
@@ -450,8 +582,8 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
     let mut canvas = Canvas::new(W, H);
     let mut last = Instant::now();
     let (mut was_down, mut last_mouse) = (false, (0, 0));
-    // right click hides the text box until the next right click (Tab hides it while held)
-    let (mut was_right, mut hidden) = (false, false);
+    // (a right click hides the text box until the next one: the game keeps that; Tab hides it while held)
+    let mut was_right = false;
 
     while window.is_open() && !game.quit {
         let dt = last.elapsed().as_secs_f32().min(0.1);
@@ -461,16 +593,6 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
         let down = window.get_mouse_down(MouseButton::Left);
         let right = window.get_mouse_down(MouseButton::Right);
         let right_click = right && !was_right;
-        // (only while a scene is playing: a click on the title or a menu does not hide the next scene)
-        // (exploring a place, a right click puts away the item in hand instead)
-        if right && !was_right && !matches!(game.kind(), "title" | "map") && !game.menu_open() && !game.exploring() {
-            hidden = !hidden;
-        }
-        // (nor does a place being explored stay hidden: its hotspots are what the player needs to see;
-        // nor a map the story stops at, which a right click there could not show again)
-        if matches!(game.kind(), "title" | "map") || game.exploring() {
-            hidden = false;
-        }
         was_right = right;
         // map window coordinates to the letterboxed frame
         let (ww, wh) = window.get_size();
@@ -489,7 +611,8 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             right: pressed(&[Key::Right]),
             skip: window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl),
             skip_toggle: pressed(&[Key::K]),
-            auto_toggle: pressed(&[Key::A]),
+            // (F2 too, as in a 3D place, where A walks)
+            auto_toggle: pressed(&[Key::A, Key::F2]),
             save: pressed(&[Key::F5]) && !shift,
             load: pressed(&[Key::F9]) && !shift,
             save_menu: pressed(&[Key::F5]) && shift,
@@ -502,7 +625,7 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             // Page Up opens the history and goes back through it, as the wheel does
             scroll: if wheel > 0.0 || pressed(&[Key::PageUp]) { 1 } else if wheel < 0.0 { -1 } else { 0 },
             // (exploring a place, Tab picks the next hotspot instead)
-            hide: (window.is_key_down(Key::Tab) && !game.exploring()) || hidden,
+            hide: window.is_key_down(Key::Tab) && !game.exploring(),
             console: pressed(&[Key::Backquote, Key::F8]),
             // (whatever was typed since the last frame; only the console reads it)
             text: std::mem::take(&mut *typed.borrow_mut()),
@@ -522,8 +645,14 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             no: pressed(&[Key::N]),
             back: pressed(&[Key::Escape]),
             back_held: window.is_key_down(Key::Escape),
-            tab: pressed(&[Key::Tab]),
+            tab: pressed(&[Key::Tab]) && !shift,
+            tab_back: pressed(&[Key::Tab]) && shift,
             right_click,
+            // F1, or ? (Shift and the / key)
+            help: pressed(&[Key::F1]) || (shift && pressed(&[Key::Slash])),
+            // (the console, while it is open, takes Backspace as rubbing out instead)
+            back_line: pressed(&[Key::Backspace]),
+            delete: pressed(&[Key::Delete, Key::X]),
             click: down && !was_down,
             mouse,
             mouse_moved: mouse != last_mouse,
@@ -560,8 +689,20 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
     Ok(())
 }
 
-/// Play the story with no window, optionally writing screenshots.
-fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &str) {
+/// How many steps a headless run takes before it gives up on coming to an ending.
+const STEP_LIMIT: usize = 100_000;
+/// How many steps in a row may go by with nothing moving before a run counts as stalled.
+const STALL_STEPS: usize = 1_000;
+
+/// Play the story with no window, optionally writing screenshots. It prints
+/// `picked: <scene> <i> of <n>` at each choice; and at the ending
+/// `ending: <title> | <scene>`, then `vars:`, `quests:`, `holdings:` and
+/// `clock:` lines (see `Game::summary`), with `schedule:`, `exchanges:`,
+/// `goals:` and `sound:` before it and a `decision:` line per decision after.
+/// With no ending (back at the title, too many steps, nothing moving):
+/// `no ending reached: <why> after N lines, last scene X`. The exit code: 0 for
+/// an ending, 1 for none.
+fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &str) -> i32 {
     let mut canvas = Canvas::new(W, H);
     let (mut next_pick, mut says, mut n) = (0, 0, 0);
     let shoot_to = |canvas: &Canvas, path: String| {
@@ -571,13 +712,21 @@ fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &st
         }
     };
     if let Some(dir) = &shots {
-        std::fs::create_dir_all(dir).expect("create screenshot directory");
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("--shots {}: cannot make the folder: {}", dir, e);
+            return 1;
+        }
         game.update(&Input::default(), 1.0);
         game.render(&mut canvas);
         shoot_to(&canvas, format!("{}/000_title.png", dir));
     }
     game.start_at(start);
-    for _ in 0..100_000 {
+    let no_ending = |game: &Game, why: &str| {
+        println!("no ending reached: {} after {} lines, last scene {}", why, game.lines_begun, game.scene());
+        1
+    };
+    let (mut last, mut still) = (None, 0);
+    for _ in 0..STEP_LIMIT {
         // let fades and the typewriter finish
         game.update(&Input::default(), 5.0);
         game.update(&Input::default(), 5.0);
@@ -596,7 +745,10 @@ fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &st
         }
         match kind {
             "choice" => {
-                game.pick(picks.get(next_pick).copied().unwrap_or(0));
+                let options = game.options();
+                let i = picks.get(next_pick).copied().unwrap_or(0).min(options.saturating_sub(1));
+                println!("picked: {} {} of {}", game.scene(), i, options);
+                game.pick(i);
                 next_pick += 1;
             }
             "ending" => {
@@ -614,26 +766,33 @@ fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &st
                     let music: Vec<&str> = game.audio.log.iter().filter(|l| l.starts_with("music ")).map(|l| &l[6..]).collect();
                     println!("sound: {} voiced line(s); music: {}", voiced, if music.is_empty() { "none".to_string() } else { music.join(", ") });
                 }
-                println!(
-                    "ending: {} (peace {}, heat {}, favor {}, trust {})",
-                    game.ending_title().unwrap_or("?"),
-                    game.var("peace"),
-                    game.var("heat"),
-                    game.var("favor"),
-                    game.var("trust")
-                );
+                println!("ending: {} | {}", game.ending_title().unwrap_or("?"), game.scene());
+                for line in game.summary() {
+                    println!("{}", line);
+                }
                 // every decision the run made, in order, as the page at the end lists them
                 for line in game.decision_lines() {
                     println!("decision: {}", line);
                 }
-                return;
+                return 0;
             }
-            "title" => return,
+            "title" => return no_ending(&game, "returned to title"),
             // (a place to explore: the first thing there that leads on)
             "explore" => game.auto_explore(),
             _ => game.update(&Input { advance: true, ..Input::default() }, 0.0),
         }
+        // (nothing moving: the same thing on screen, at the same point, with no new line)
+        let now = (kind, game.progress());
+        if last == Some(now) {
+            still += 1;
+            if still >= STALL_STEPS {
+                return no_ending(&game, "stalled");
+            }
+        } else {
+            (last, still) = (Some(now), 0);
+        }
     }
+    no_ending(&game, "step limit")
 }
 
 #[cfg(test)]
@@ -649,6 +808,33 @@ mod tests {
         let (has, bad) = parse_has(&strs(&["m:key=2", "q.key=1", ":key=1"]));
         assert_eq!(has, vec![("m".to_string(), "key".to_string(), 2)]);
         assert_eq!(bad.len(), 2);
+    }
+
+    #[test]
+    fn every_flag_read_is_listed_and_others_are_refused() {
+        // (every "--name" written in this file, outside its tests, is a flag the game reads)
+        let source = include_str!("main.rs");
+        let code = &source[..source.find("#[cfg(test)]").unwrap()];
+        for part in code.split("\"--").skip(1) {
+            let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+            if name.is_empty() {
+                continue;
+            }
+            assert!(FLAGS.iter().any(|f| f.0 == format!("--{}", name)), "--{} is read but not in FLAGS", name);
+        }
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(check_flags(&strs(&["--autplay", "0"])), Err("unknown flag --autplay (did you mean --autoplay?)".to_string()));
+        assert!(check_flags(&strs(&["--story"])).unwrap_err().contains("needs a value"));
+        assert!(check_flags(&strs(&["--story", "--silent"])).unwrap_err().contains("needs a value"));
+        assert_eq!(check_flags(&strs(&["--story", "s.txt", "--set", "heat=-2", "--edit-world", "yard", "--autoplay", "", "-h"])), Ok(()));
+        assert!(check_flags(&strs(&["--frobnicate"])).unwrap_err().ends_with("(--help lists them)"));
+        // the values that used to fall back quietly
+        assert_eq!((parse_size("800x450"), parse_size("80x45"), parse_size("big")), (Some((800, 450)), None, None));
+        assert_eq!((parse_picks("0, 2,1"), parse_picks(""), parse_picks("0,x")), (Some(vec![0, 2, 1]), Some(vec![]), None));
+        // every group is in the help, and every flag
+        let help = help_text();
+        assert!(FLAGS.iter().all(|f| help.contains(f.0) && GROUPS.contains(&f.2)), "{}", help);
+        assert_eq!(nearest("strat", ["start", "stop", "hall"].into_iter(), 3), ["start"]);
     }
 
     #[test]
