@@ -2,6 +2,9 @@
 //
 //   cargo build && node tools/editor_e2e.js [screenshot-dir]
 //
+// The last steps add 1500 scenes and time selecting and changing with the
+// Map open, and check that nudging a hotspot is one undo step.
+//
 // Needs Node with Playwright and Chromium. It runs the editor on a
 // temporary copy of assets/story.txt, so the real story is never touched.
 const { chromium } = require('playwright');
@@ -207,6 +210,29 @@ let browser = null;
   await startAt.fill('3');
   await p.click('.tabs button[data-tab="cast"]');
   assert(await p.locator('.tabs button[data-tab="cast"].on').count() === 1 && (await p.evaluate(() => varById('peace').initial)) === 3, 'a click that commits a field still lands');
+
+  // 19. a large story stays quick: 1500 more scenes on the main graph
+  await p.evaluate(() => { enterChapter(''); change(() => { for (let i = 0; i < 1500; i++) doc.scenes.push({ label: 'big' + i, chapter: '', pos: [(i % 40) * 340, 3000 + Math.floor(i / 40) * 260], cutscene: null,
+    items: [{ t: 'say', who: 'n', text: 'Line ' + i }, i % 3 ? { t: 'goto', target: 'big' + (i + 1) % 1500 } : { t: 'choice', options: [{ text: 'One', target: 'big' + (i + 1) % 1500, cond: null }, { text: 'Two', target: 'big' + (i + 7) % 1500, cond: null }] }] }); }); });
+  await p.waitForTimeout(500);
+  assert(await p.locator('#nodes .node').count() > 1500, 'the graph shows the 1500 new scenes');
+  const selectMs = await p.evaluate(() => { const a = sceneIndex('big10'), b = sceneIndex('big11'); select(a); const t = performance.now(); for (let k = 0; k < 5; k++) select(k % 2 ? a : b); return (performance.now() - t) / 5; });
+  assert(selectMs < 150 && await p.locator('#nodes .node.sel').count() === 1 && await p.locator('#edges path.hot').count() > 0, `selecting a scene takes ${selectMs.toFixed(1)} ms (under 150), lighting only it and its arrows`);
+  await p.click('#mapBtn');
+  const changeMs = await p.evaluate(() => { const t = performance.now(); for (let k = 0; k < 3; k++) change(() => { doc.scenes[sceneIndex('big5')].items[0].text = 'Edited ' + k; }); return (performance.now() - t) / 3; });
+  assert(changeMs < 600 && await p.evaluate(() => graphStale), `a change with the Map open takes ${changeMs.toFixed(1)} ms (under 600), the graph left until the Map closes`);
+  // holding an arrow on a hotspot: one undo step for the whole run
+  await p.click('#spotsBtn');
+  await p.evaluate(() => change(() => { doc.spots.push({ place: spotEd.place, id: 'nudged', label: 'Nudged', x: 0.4, y: 0.4, w: 0.1, h: 0.1, show: null, look: '', take: null, go: '', uses: [] }); spotEd.sel = doc.spots.length - 1; }));
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  const held0 = await p.evaluate(() => [undoStack.length, doc.spots[spotEd.sel].x]);
+  for (let k = 0; k < 20; k++) await p.keyboard.press('ArrowRight');
+  const held1 = await p.evaluate(() => [undoStack.length, doc.spots[spotEd.sel].x]);
+  assert(held1[0] === held0[0] + 1 && held1[1] > held0[1] + 0.09, `20 nudges are one undo step (${held0[0]} → ${held1[0]} entries; x ${held0[1]} → ${held1[1]})`);
+  await p.keyboard.press('Control+z');
+  assert(await p.evaluate(() => Math.abs(doc.spots[spotEd.sel].x - 0.4) < 1e-9), 'and one undo puts the hotspot back where it was');
+  await p.keyboard.press('Escape'); await p.keyboard.press('Escape');
+  assert(await p.evaluate(() => onGraph() && !graphStale) && await p.locator('#nodes .node').count() > 1500, 'leaving the view brings the graph up to date');
 
   const real = errs.filter(e => !e.includes('403') && !e.includes('400') && !e.includes('409'));   // each provoked on purpose   // step 16 provokes one on purpose
   console.log('page errors:', JSON.stringify(real));

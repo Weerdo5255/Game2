@@ -77,6 +77,7 @@ label { color: var(--dim); }
 #edges path.choice { stroke: var(--gold); } #edges path.if { stroke: var(--blue); }
 #edges path.goto { stroke: #8a90b8; } #edges path.fall { stroke: #8a90b8; stroke-dasharray: 6 5; }
 #edges path.hot { stroke-width: 3.5; opacity: 1; }
+#edges path.head { stroke-dasharray: none; stroke-width: 2.5; stroke-linejoin: miter; }
 #edges path.rubber { stroke: #fff; stroke-dasharray: 4 4; }
 .node { position: absolute; width: 260px; background: var(--panel); border: 2px solid var(--line); border-radius: 10px; cursor: default; box-shadow: 0 4px 14px #0006; }
 .node.sel { border-color: var(--sel); box-shadow: 0 0 0 3px #f0c85833, 0 4px 14px #0006; }
@@ -180,7 +181,7 @@ label { color: var(--dim); }
 #status.locked { color: #ffb070; }
 #find .hit.cur { outline: 1px solid var(--gold); }
 #find .bad { color: var(--bad); font-size: 12px; }
-.blk.flash, .goal.flash, .cheat.flash { animation: flash 0.9s ease-out; }
+.blk.flash, .goal.flash, .cheat.flash, input.flash, textarea.flash, .card.flash, .vcard.flash, .ihead.flash { animation: flash 0.9s ease-out; }
 /* goals (Cast) and cheat codes (Scenes): a box each, with ordered lists of actions */
 .goal, .cheat { background: #1a1d3a; border: 1px solid var(--line); border-left: 3px solid #d07ab8; border-radius: 6px; padding: 6px; margin-top: 6px; }
 .cheat { border-left-color: var(--gold); }
@@ -233,6 +234,9 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
 #probs.show { display: block; }
 .prow { padding: 5px 6px; border-radius: 5px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
 .prow:hover { background: var(--panel2); }
+.prow.cur { background: var(--panel2); outline: 1px solid var(--blue); }
+#probs .phead { display: flex; justify-content: space-between; align-items: center; padding: 0 6px 6px; color: var(--dim); font-size: 12px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+#probPrev, #probNext { padding: 4px 7px; }
 #toast { position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%); background: #000c; border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; z-index: 30; display: none; max-width: 70vw; }
 #toast.err { border-color: var(--bad); color: var(--bad); }
 #aiDlg { position: absolute; inset: 0; background: #000a; z-index: 45; display: none; place-items: center; }
@@ -247,7 +251,10 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
 #aiDlg .made img.portrait { height: 220px; display: block; margin: 0 auto; }
 #help { position: absolute; inset: 0; background: #000a; z-index: 40; display: none; place-items: center; }
 #help.show { display: grid; }
-#help div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 22px; max-width: 560px; }
+#help .hbox { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 22px; width: min(860px, calc(100vw - 40px)); max-height: calc(100vh - 60px); overflow: auto; box-sizing: border-box; }
+#help h2 { margin: 0 0 4px; } #help h3 { margin: 16px 0 4px; color: var(--gold); font-size: 14px; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+#help .hlead { color: var(--dim); margin: 0 0 4px; } #help ul { margin: 4px 0; padding-left: 20px; }
+#helpKeys { border-collapse: collapse; margin-bottom: 12px; width: 100%; } #helpKeys td { padding: 3px 8px; vertical-align: top; border-bottom: 1px solid var(--line); } #helpKeys td:first-child { white-space: nowrap; width: 1%; }
 /* the player's quests, recipes, the adventure blocks and cutscenes */
 .tag.cut { background: #6a3a8a; }
 #edges path.travel { stroke: #6fd0a8; stroke-dasharray: 2 5; } #edges path.explore { stroke: #e0a060; stroke-dasharray: 2 5; }
@@ -339,7 +346,7 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
   <button id="addSceneBtn">+ Scene</button>
   <button id="layoutBtn" title="Arrange every scene automatically">Tidy layout</button>
   <button id="playBtn" title="Save, then run the game from the start">&#9654; Play</button>
-  <button id="probBtn">No problems</button>
+  <button id="probPrev" class="ghost" title="The problem before (Shift+F8)">&lsaquo;</button><button id="probBtn">No problems</button><button id="probNext" class="ghost" title="The next problem (F8)">&rsaquo;</button>
   <button id="helpBtn" class="ghost">?</button>
 </header>
 <aside id="left">
@@ -368,40 +375,79 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
 <div id="probs"></div>
 <div id="toast"></div>
 <div id="aiDlg"><div id="aiBody"></div></div>
-<div id="help"><div>
+<div id="help"><div class="hbox">
   <h2>How this works</h2>
+  <p class="hlead">The sections follow the bar at the top, left to right. The keys are listed at the end.</p>
+  <h3>Graph</h3>
   <ul>
-    <li>Each box is a <b>scene</b>. Lines leaving it are its <b>choices</b> (gold), <b>conditions</b> (blue) and <b>jumps</b> (grey). A dashed line means the scene simply continues into the next one in the Scenes list.</li>
+    <li>Each box is a <b>scene</b>. Lines leaving it are its <b>choices</b> (gold), <b>conditions</b> (blue) and <b>jumps</b> (grey). A dashed line means the scene simply continues into the next one in the Scenes list; dotted lines lead where the map (green) or exploring (orange) can go.</li>
     <li>A <b>chapter</b> is a group of scenes shown as one panel (double border). The panel lists the ways in, the ways out, and what the chapter <i>passes out</i>: the range of change it can make to each property, and the properties it depends on. Double-click it to open it; the bar at the top left leads back. Put a scene in a chapter from the scene's own panel, or by dragging it from the Scenes list on to the chapter.</li>
-    <li>Select a scene to edit everything in it on the right. Drag blocks by their grip to reorder them, or drop one on another scene in the graph to move it there.</li>
-    <li>Drag the round port at the end of a choice, condition or jump on to another scene to change where it leads.</li>
+    <li>Select a scene to edit everything in it on the right. Drag blocks by their grip to reorder them, or drop one on another scene in the graph to move it there. Drag the round port at the end of a choice, condition or jump on to another scene to change where it leads.</li>
     <li><b>Consequences</b> are the green blocks: they change a property. They show as chips on scenes and beside the choices that lead to them.</li>
-    <li><b>Cast</b> holds each character's name, colour, portrait and look, and the properties that belong to them. <b>Properties</b> lists every property and where it changes.</li>
-    <li>The story menu at the top switches between stories, and makes, copies or removes them. Each story has its own file, cast and art.</li>
+    <li><b>Tidy layout</b> arranges every scene of the level shown (one step to undo). <b>+ Scene</b>, or a double-click on empty space, adds a scene.</li>
+    <li>Under a scene's name, <b>Comes from</b> lists every choice, condition, jump and fall-through that leads into it.</li>
+    <li>A scene can be a <b>cutscene</b> (the tick under its name): it plays by itself when its condition holds, once or every time, then the story goes back to where it was (at its end, or at a Return block).</li>
+    <li>The <b>Staging</b> blocks set a scene's look: Camera (pan and zoom on the painting), Shake, Letterbox, Wait, Fade (to black, to white, back in) and Walk (a character crosses the stage). In a place shown in 3D, Camera, Shake and Walk do nothing.</li>
+    <li>The <b>Adventure</b> blocks: <b>Quest</b> takes up, completes or fails a quest, or meets one of its objectives; <b>Travel</b> opens the map; <b>Explore</b> lets the player click about a place (its hotspots and who can be talked to); <b>Return</b> ends a cutscene, back to where the story was.</li>
+  </ul>
+  <h3>Cast</h3>
+  <ul>
+    <li>Each character's name, colour, portrait and look, and the properties that belong to them. A character can appear in 3D places as a cut-out, a 3D figure made from their look, or a model file.</li>
+    <li>Characters can keep a <b>schedule</b>: times and places, and they are on stage wherever the story is when their day has them there. <b>Interruptions</b> send them elsewhere while an event is on, a property passes a mark, or after a time.</li>
+    <li>Characters can have <b>goals</b> of their own: when they take one up, what counts as success, when they give up and an optional deadline, and steps in order (go somewhere, wait, take or give something, find or make something, change a property, start or end an event, or spread a rumour the player hears). Conditions anywhere can ask how a goal went.</li>
+    <li><b>&#10022; Create with AI</b> asks Claude or a local Ollama model to design a character. Claude needs the editor started with <code>ANTHROPIC_API_KEY</code> (or <code>ANTHROPIC_AUTH_TOKEN</code>) set; Ollama is looked for at <code>OLLAMA_HOST</code> (or on this computer).</li>
+  </ul>
+  <h3>Properties</h3>
+  <ul>
+    <li>Every property, where it changes, its starting value, who it belongs to, and its on-screen meter (the game shows the first four).</li>
+    <li><b>What characters have</b>: attributes, items and information, with a table of who starts with what. Give, Copy / tell, Gain or lose and Trade blocks move them in a scene; conditions can ask what someone has. In the game the I key shows who has what.</li>
+  </ul>
+  <h3>Quests</h3>
+  <ul>
+    <li>The player's <b>quests</b>: what the journal calls them, when they are taken up (by themselves or by a Quest block), their objectives, what else must hold to succeed, when they fail and a deadline, and what follows success or failure.</li>
+    <li><b>Recipes</b>: what can be made from what, with which tools, where and how long it takes. Crafting needs a player character (Scenes &rarr; This story).</li>
+    <li>&#10697; on a quest, objective, recipe, goal or cheat code puts a copy just after it.</li>
+  </ul>
+  <h3>Scenes</h3>
+  <ul>
+    <li><b>This story</b>: the title and subtitle, the <b>player</b> (the character the player plays: what they have is the inventory), the clock, how places are shown (paintings, or a 3D world: for the whole story or place by place), and the <b>cheat codes</b> a player can type into the game's console.</li>
+    <li>The list of scenes, which can be filtered and dragged to reorder them. <b>&#10022; New place with AI</b> paints a new place, optionally with a 3D room, in one of eight art styles.</li>
+  </ul>
+  <h3>Art and Sound</h3>
+  <ul>
     <li><b>Art</b> sends this story's backgrounds and characters through ComfyUI, with a choice of workflows, and shows the results beside the game's own paintings.</li>
     <li><b>Sound</b> gives each speaker a voice (a stock voice, or one cloned from a sample recording) and has their lines read out through ComfyUI; it also generates the music tracks that scenes start with a Music block.</li>
-    <li><b>&#10022; Create with AI</b> (Cast) and <b>&#10022; New place with AI</b> (Scenes) ask Claude or a local Ollama model to design a character or paint a new place, optionally with a 3D room, in one of eight art styles (among them oil painted stroke by stroke with simulated bristle brushes, after aibrush). Claude needs the editor started with <code>ANTHROPIC_API_KEY</code> set.</li>
-    <li>The story menu can also export the story as a <b>Godot game</b> (.zip): every scene and choice, the pictures, the 3D places and the sound, as a project for Godot 4.3 or later. Choose places as the story sets them, all 2D, or all 3D.</li>
-    <li>The story menu's <b>Files</b> group exports the open story as one file (the story alone, or with its pictures and recordings) and imports such a file, or a story text file, as a new story.</li>
-    <li><b>Manage</b> lists every story with its size and word count, keeps earlier versions of the open story (a snapshot is taken automatically as you save, and you can take named ones), locks a story against changes, and brings removed stories back.</li>
-    <li><b>Find</b> (<kbd>Ctrl</kbd>+<kbd>F</kbd>) searches all dialogue, choices, cards and notes, goal labels, rumours and cheat code labels, and can replace across the story in one undoable step.</li>
-    <li>Unsaved work is kept in this browser as you go: if the page is closed or crashes, the editor offers it back.</li>
-    <li>Places can be shown as paintings or as <b>a 3D world to walk through</b>: choose for the whole story under Scenes &rarr; This story, or place by place there or on any Background block. (The game needs to be built with its 3D engine: <code>--features world3d</code>.)</li>
-    <li>Characters can keep a <b>schedule</b>: open one in Cast and give them times and places, and they are on stage wherever the story is when their day has them there. <b>Interruptions</b> send them elsewhere while an event is on, a property passes a mark, or after a time. The story's clock is under Scenes &rarr; This story; Time, Time passes and Event blocks move it and start events; conditions can ask the time, an event, or whether someone is here.</li>
-    <li>Characters can <b>have things</b>: attributes, items and information, set up under Properties &rarr; What characters have, with a table of who starts with what. Give, Copy / tell, Gain or lose and Trade blocks move them between characters in a scene; conditions can ask what someone has. In the game the I key shows who has what.</li>
-    <li>Characters can have <b>goals</b> of their own (Cast, under each character): when they take one up, what counts as success, when they give up and an optional deadline, and steps in order: go somewhere, wait, take or give something, find or make something, change a property, start or end an event, or spread a rumour the player hears. What follows success or failure is set the same way. Conditions anywhere can ask how a goal went (&#127919; in the condition's list). The day table notes where a goal can take someone, and a goal's problems are shown on it.</li>
-    <li><b>Cheat codes</b> (Scenes &rarr; This story) are what a player can type into the game's console: each has a code, what the game says it did, and effects (grant something, change a property, start or end an event, tell the player something, move the clock on).</li>
-    <li><b>World</b> is a 3D editor for the story's places: add and move boxes, cylinders, spheres, lamps and model files, set where you start, where the cast stands and where you may walk. A character can appear in 3D places as a cut-out, a 3D figure made from their look, or a model file (Cast).</li>
-    <li>In <b>World</b>, things snap to a grid as you move or add them (0.5 m and 15&deg; unless you choose another step): <b>G</b> turns snapping on and off, and holding <b>Alt</b> while you drag places freely. <b>&#10022; Make with AI</b> has Claude or Ollama build an object, or a group of them, from plain shapes; it is shown in the view where you are looking (or on the selected part) before you add it, as one step to undo. Parts named alike before a colon (&ldquo;clock: case&rdquo;, &ldquo;clock: face&rdquo;) are one object and can be moved together.</li>
-    <li><b>Map</b> places the story's places on the map the player travels by: drag a pin to move it, drag from its small handle to another pin for a path, and set each place's label, scene, journey time and when it is shown and open beside the map. <b>Hotspots</b> shows a place's painting: drag on it to draw a box the player can click while exploring, drag a box or its handles to move or resize it, and set what it says, what can be taken, where it leads and what using things on it does; who can be talked to is listed there too. <kbd>Delete</kbd> removes what is picked and the arrows nudge it.</li>
-    <li><kbd>Ctrl</kbd>+<kbd>P</kbd> (or <kbd>Ctrl</kbd>+<kbd>K</kbd>) jumps to any scene by part of its name, its chapter or its first line. <kbd>Alt</kbd>+<kbd>&larr;</kbd> / <kbd>Alt</kbd>+<kbd>&rarr;</kbd> (or the arrows in the bar at the top left) go back and forward through the scenes you have visited. Under a scene's name, <b>Comes from</b> lists every choice, condition, jump and fall-through that leads into it.</li>
-    <li>With a block selected (and not typing): <kbd>&uarr;</kbd> / <kbd>&darr;</kbd> select the block above or below, <kbd>Alt</kbd>+<kbd>&uarr;</kbd> / <kbd>Alt</kbd>+<kbd>&darr;</kbd> move it, <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates it and <kbd>Delete</kbd> removes it. With no block selected these act on the scene. In a line, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> starts the next line, spoken by the other person in the exchange.</li>
-    <li><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd> copy the selected block (or the whole scene, with no block selected) and paste it after the selected block, or as a new scene. It works between stories, too: the editor says which speakers, properties and things the other story lacks.</li>
-    <li>Find can match whole words or a regular expression (replacements may use <code>$1</code>), look in the whole story, this chapter or this scene, and step through the matches with <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd>, replacing just the one shown.</li>
-    <li><b>with&hellip;</b>, beside &#9654; Play from here, starts the game at the scene with properties, the clock, events, who has what and which goals have already succeeded or failed, as you set them. The values are remembered for the story.</li>
-    <li>The editor remembers the story you were last in, and for each story the scene, chapter, zoom and tab you left it at.</li>
-    <li><kbd>Ctrl</kbd>+<kbd>S</kbd> saves to the story file. <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> undo and redo. Play saves first, then starts the game.</li>
   </ul>
+  <h3>World</h3>
+  <ul>
+    <li>A 3D editor for the story's places: add and move boxes, cylinders, spheres, lamps and model files, set where you start, where the cast stands and where you may walk. It has its own <b>Undo</b> and <b>Redo</b>, and <b>Save place</b>.</li>
+    <li>Things snap to a grid as you move or add them; <b>&#10022; Make with AI</b> builds an object from plain shapes. Parts named alike before a colon (&ldquo;clock: case&rdquo;, &ldquo;clock: face&rdquo;) are one object and move together.</li>
+    <li>Playing a 3D place needs the game built with its 3D engine: start the editor from <code>cargo run --release --features world3d -- --editor</code>.</li>
+  </ul>
+  <h3>Map and Hotspots</h3>
+  <ul>
+    <li><b>Map</b> places the story's places on the map the player travels by: drag a pin to move it, drag from its small handle to another pin for a path, and set each place's label, scene, journey time and when it is shown and open.</li>
+    <li><b>Hotspots</b> shows a place's painting: drag on it to draw a box the player can click while exploring, drag a box or its handles to move or resize it, and set what it says, what can be taken, where it leads and what using things on it does; who can be talked to is listed there too.</li>
+    <li><b>&#9654; Play here</b> (on a map place, or beside a place's hotspots) starts the game in that place, from the scene that explores it.</li>
+  </ul>
+  <h3>Manage</h3>
+  <ul>
+    <li>Every story with its size and word count; earlier versions of the open story (a snapshot is taken as you save, and you can take named ones); locking a story against changes; bringing removed stories back.</li>
+    <li>The story menu at the top switches between stories, makes, copies or removes them, exports the open story as one file and imports one. It can also export a <b>Godot game</b> (.zip) for Godot 4.3 or later: every scene and choice, the pictures, the 3D places and the sound. Quests, the map, exploring, goals and cutscenes are not played there yet; the project's README.txt lists what it left out.</li>
+  </ul>
+  <h3>Find</h3>
+  <ul>
+    <li>Searches all dialogue, choices, cards and notes, goal labels, rumours, quests, hotspots, and what the story, its characters, things, properties, chapters and music are called. Ids are found too, but Replace leaves them alone: rename an id in its card, so everything that names it follows.</li>
+    <li>It can match whole words or a regular expression (replacements may use <code>$1</code>), look in the whole story, this chapter or this scene, and replace one match or all of them in one undoable step.</li>
+  </ul>
+  <h3>Play and problems</h3>
+  <ul>
+    <li><b>&#9654; Play</b> saves, then runs the game from the start. On a scene, <b>&#9654; Play from here</b> starts there, and <b>with&hellip;</b> beside it starts in a state you choose: properties, the clock, events, who has what, how goals and quests stand, places already visited, things already made, hotspots already taken, and the place to start in.</li>
+    <li>The <b>problems</b> button counts the errors and warnings; its list goes to each one. <kbd>F8</kbd> / <kbd>Shift</kbd>+<kbd>F8</kbd> (or &lsaquo; &rsaquo; beside it) step through them, and &ldquo;errors only&rdquo; leaves the warnings out. Play will not start while there are errors: it shows the first.</li>
+    <li>Unsaved work is kept in this browser as you go; the editor remembers the story you were last in, and for each story the scene, chapter, zoom and tab you left it at.</li>
+  </ul>
+  <h3>Keys</h3>
+  <table id="helpKeys"></table>
   <button id="helpClose" class="primary">Close</button>
 </div></div>
 
@@ -588,9 +634,14 @@ function charStats(id) {
 
 // ------------------------------------------------------ change tracking
 function snapshot() { return JSON.stringify(doc); }
-/** Apply a structural change with undo, then redraw. */
-function change(fn, opts) {
-  undoStack.push(snapshot()); if (undoStack.length > 200) undoStack.shift();
+let lastChange = { key: null, t: 0 }; // what the last change was to, if it said (see `change`)
+/** Apply a structural change with undo, then redraw. Changes given the same `coalesce` key
+ *  (say "nudge:" and a hotspot) less than 800 ms apart share one undo step. */
+function change(fn, opts, coalesce) {
+  // a run of small steps to the same thing (nudging a hotspot with the arrows) is undone in one go
+  const now = performance.now(), again = coalesce && lastChange.key === coalesce && now - lastChange.t < 800 && undoStack.length > 0;
+  if (!again) { undoStack.push(snapshot()); if (undoStack.length > 200) undoStack.shift(); }
+  lastChange = { key: coalesce || null, t: now };
   redoStack = [];
   fn();
   normalizeDoc();
@@ -644,7 +695,7 @@ function offerDraft() {
   keepNext = true; draftMine = true;
   afterHistory(); toast("Restored your unsaved changes");
 }
-function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); doc = JSON.parse(undoStack.pop()); afterHistory(); }
+function undo() { lastChange = { key: null, t: 0 }; if (!undoStack.length) return; redoStack.push(snapshot()); doc = JSON.parse(undoStack.pop()); afterHistory(); }
 function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); doc = JSON.parse(redoStack.pop()); afterHistory(); }
 function afterHistory() { normalizeDoc(); if (sel >= doc.scenes.length) sel = doc.scenes.length - 1; if (sel >= 0 && chapterOf(sel) !== curChapter) sel = -1; selItem = -1; markDirty(); renderAll(); if (sound.open) renderSound(); }
 function updateBar() {
@@ -683,11 +734,22 @@ async function save() {
   } catch (e) { toast("Could not save: " + e.message, true); return false; }
 }
 /** Start the game at a scene; `preset` is the state chosen under "with…" ({set, time, has}), if any. */
+/** Whether a scene shows a place in 3D (which this build of the game may not be able to). */
+const has3dPlaces = () => doc.scenes.some(s => s.items.some(it => it.t === "bg" && is3d(it.name)));
+const no3dNote = ". This editor was built without 3D: start it from `cargo run --release --features world3d -- --editor` to play 3D places";
 async function play(label, preset) {
-  if (problems.some(p => p.level === "error")) { toast("Fix the errors first, then play.", true); $("#probs").classList.add("show"); return; }
+  if (problems.some(p => p.level === "error")) {
+    // straight to the first error
+    toast("Fix the errors first, then play.", true); $("#probs").classList.add("show");
+    probAt = listedProblems().findIndex(p => p.level === "error"); showProblem(listedProblems()[probAt]); markProblemRow();
+    return;
+  }
   if (dirty && !(await save())) return;
-  const chosen = preset ? Object.keys(preset.set).length + (preset.time != null ? 1 : 0) + preset.has.length : 0;
-  try { await api("POST", "/api/play", { story: storyId, label, ...(preset || {}) }); toast("Starting the game at '" + label + "'" + (chosen ? ` with ${chosen} value${chosen === 1 ? "" : "s"} of your own` : "")); }
+  const chosen = preset ? Object.keys(preset.set).length + (preset.time != null ? 1 : 0) + preset.has.length + (preset.place ? 1 : 0) : 0;
+  try {
+    await api("POST", "/api/play", { story: storyId, label, ...(preset || {}) });
+    toast("Starting the game at '" + label + "'" + (chosen ? ` with ${chosen} value${chosen === 1 ? "" : "s"} of your own` : "") + (!meta.world3d && has3dPlaces() ? no3dNote : ""), !meta.world3d && has3dPlaces());
+  }
   catch (e) { toast(e.message, true); }
 }
 
@@ -701,7 +763,7 @@ let curChapter = "", selChapter = null, lastPick = { key: null, t: 0 };
 function applyView() { $("#world").style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`; rememberView(); }
 const chapterOf = si => (doc.scenes[si] && doc.scenes[si].chapter) || "";
 const chapterDef = name => doc.chapters.find(c => c.name === name);
-function nodeByKey(key) { return [...document.querySelectorAll("#nodes .node")].find(n => n.dataset.key === key) || null; }
+function nodeByKey(key) { return document.querySelector(`#nodes .node[data-key="${CSS.escape(key)}"]`); }
 function nodeEl(si) { return nodeByKey("s" + si); }
 function nodeXY(n) { return [parseFloat(n.style.left) || 0, parseFloat(n.style.top) || 0]; }
 /** The node that stands for scene `si` at the level being shown. */
@@ -837,7 +899,14 @@ function portalNode(si, outs) {
     el("div", { class: "nh" }, el("span", { class: "lbl", text: (outs.length ? "↪ " : "↩ ") + doc.scenes[si].label }), el("span", { class: "tag warn", text: ch || "main graph" })),
     el("div", { class: "outs" }, outs.map(o => outRow(o))));
 }
+/** Whether a full-screen view covers the graph (the graph is then brought up to date when it is left). */
+const graphHidden = () => placesOpen() || world.open || art.open;
+let graphStale = false; // the story changed while the graph was covered
+/** On leaving a full-screen view: draw the graph again if the story changed meanwhile. */
+function graphBack() { if (graphStale && !graphHidden()) renderGraph(); }
 function renderGraph() {
+  if (graphHidden()) { graphStale = true; return; }
+  graphStale = false;
   if (curChapter && !chapterDef(curChapter)) curChapter = "";
   if (selChapter && !chapterDef(selChapter)) selChapter = null;
   const host = $("#nodes"); host.textContent = "";
@@ -894,22 +963,46 @@ function curve(a, b) {
   const dx = Math.max(70, Math.abs(b[0] - a[0]) / 2);
   return `M${a[0]},${a[1]} C${a[0] + dx},${a[1]} ${b[0] - dx},${b[1]} ${b[0]},${b[1]}`;
 }
+/** The arrows as last measured: {from, to, kind, d} with the two node keys, so a new selection
+ *  can light different ones without measuring the graph again. */
+let edgeList = [];
+/** Measure where every arrow runs, then draw them. All the reading of the page's layout
+ *  is done before anything is written, so the browser lays the graph out only once. */
 function drawEdges() {
-  const svg = $("#edges");
-  svg.innerHTML = '<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>';
-  document.querySelectorAll("#nodes .out[data-si]").forEach(row => {
-    const si = +row.dataset.si, o = exits(si)[+row.dataset.oi];
-    const ti = o && o.target != null ? sceneIndex(o.target) : -1;
-    if (ti < 0 || o.kind === "end") return;
-    const from = row.closest(".node"), to = nodeByKey(keyFor(ti));
-    if (!to || to === from) return;
-    const [tx, ty] = nodeXY(to), entry = to.querySelector(`.in[data-entry="${ti}"]`);
-    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    p.setAttribute("d", curve(rowPoint(row), [tx - 3, ty + (entry ? entry.offsetTop + entry.offsetHeight / 2 : 18)]));
-    p.setAttribute("class", o.kind + (from.classList.contains("sel") || to.classList.contains("sel") ? " hot" : ""));
-    p.setAttribute("marker-end", "url(#arr)");
-    svg.append(p);
-  });
+  const nodes = [...document.querySelectorAll("#nodes .node")], byKey = new Map(nodes.map(n => [n.dataset.key, n]));
+  const idx = new Map(); doc.scenes.forEach((s, i) => { if (!idx.has(s.label)) idx.set(s.label, i); });
+  const ways = new Map(), exitsOf = si => { if (!ways.has(si)) ways.set(si, exits(si)); return ways.get(si); };
+  const where = new Map(), at = n => { if (!where.has(n)) { const [x, y] = nodeXY(n); where.set(n, { x, y, w: n.offsetWidth }); } return where.get(n); };
+  edgeList = [];
+  for (const row of document.querySelectorAll("#nodes .out[data-si]")) {
+    const si = +row.dataset.si, o = exitsOf(si)[+row.dataset.oi];
+    const ti = o && o.target != null ? idx.get(o.target) ?? -1 : -1;
+    if (ti < 0 || o.kind === "end") continue;
+    const from = row.closest(".node"), to = byKey.get(keyFor(ti));
+    if (!to || to === from) continue;
+    const f = at(from), t = at(to), entry = to.querySelector(`.in[data-entry="${ti}"]`);
+    const a = [f.x + f.w + 8, f.y + row.offsetTop + row.offsetHeight / 2], b = [t.x - 3, t.y + (entry ? entry.offsetTop + entry.offsetHeight / 2 : 18)];
+    edgeList.push({ from: from.dataset.key, to: to.dataset.key, kind: o.kind, d: curve(a, b), head: `M${b[0] - 8},${b[1] - 5} L${b[0]},${b[1]} L${b[0] - 8},${b[1] + 5}` });
+  }
+  paintEdges();
+}
+/** Draw the measured arrows: one path (and one for the arrowheads) per kind, those touching the selection lit. */
+function paintEdges() {
+  const lit = new Set([...document.querySelectorAll("#nodes .node.sel")].map(n => n.dataset.key)), groups = new Map();
+  for (const e of edgeList) {
+    const cls = e.kind + (lit.has(e.from) || lit.has(e.to) ? " hot" : "");
+    if (!groups.has(cls)) groups.set(cls, { d: [], head: [] });
+    groups.get(cls).d.push(e.d); groups.get(cls).head.push(e.head);
+  }
+  $("#edges").innerHTML = [...groups].map(([cls, g]) => `<path class="${cls}" d="${g.d.join(" ")}"/><path class="${cls} head" d="${g.head.join(" ")}"/>`).join("");
+}
+/** Light the selected scene's node and its arrows, without building the graph again. */
+function markSelected() {
+  document.querySelectorAll("#nodes .node.sel").forEach(n => n.classList.remove("sel"));
+  const key = selChapter != null ? "c:" + selChapter : sel >= 0 ? "s" + sel : null;
+  const n = key && document.querySelector(`#nodes .node[data-key="${CSS.escape(key)}"]`);
+  if (n) n.classList.add("sel");
+  paintEdges();
 }
 function markProblems() {
   const bad = label => problems.some(p => p.scene === label && p.level === "error");
@@ -994,8 +1087,11 @@ function select(si, item, center) {
   if (moved) curChapter = chapterOf(si);
   noteVisit(sel >= 0 && doc.scenes[sel] ? doc.scenes[sel].label : null, si >= 0 && doc.scenes[si] ? doc.scenes[si].label : null);
   const before = sel;
+  const quick = !moved && !graphStale && !graphHidden() && (si < 0 || nodeEl(si));
   sel = si; selItem = item == null ? -1 : item; selChapter = null;
-  renderGraph(); renderInspector(); if (tab === "scenes") renderLeft();
+  // (the same level as before: only what is lit changes, so the graph is not built again)
+  if (quick) { markSelected(); renderCrumbs(); } else renderGraph();
+  renderInspector(); if (tab === "scenes") renderLeft();
   rememberView();
   // Find looking in "this scene" or "this chapter" follows the selection: its list, its count and
   // what Replace would change are those of the scene now selected, never of the one before
@@ -1210,7 +1306,7 @@ function eventNames() {
   for (const c of doc.characters) for (const i of c.interrupts) if (i.when.var.startsWith("event.")) names.add(i.when.var.slice(6));
   // ... and those that goals wait on, and that goals and cheat codes start or end
   for (const g of allGoals()) for (const c of goalConds(g)) if (c.var.startsWith("event.")) names.add(c.var.slice(6));
-  for (const c of adventureConds()) if (c.var.startsWith("event.")) names.add(c.var.slice(6));
+  for (const c of [...adventureConds(), ...placeConds()]) if (c.var.startsWith("event.")) names.add(c.var.slice(6));
   for (const a of allActions()) if (a.do === "event" && a.var) names.add(a.var);
   return [...names].sort();
 }
@@ -1295,7 +1391,9 @@ const actionName = (act, me) => (!me || forNobody(me)) && act === "grant" ? "Gra
 const allGoals = () => doc.characters.flatMap(c => c.goals || []);
 const goalConds = g => [g.when, ...(g.done || []), g.fail].filter(Boolean);
 const goalActions = g => [...(g.steps || []), ...(g.on_done || []), ...(g.on_fail || [])];
-const allActions = () => [...allGoals().flatMap(goalActions), ...(doc.cheats || []).flatMap(c => c.effects || []), ...adventureActions()];
+const allActions = () => [...allGoals().flatMap(goalActions), ...(doc.cheats || []).flatMap(c => c.effects || []), ...adventureActions(), ...spotActions()];
+/** What using things on hotspots does. */
+const spotActions = () => (doc.spots || []).flatMap(sp => sp.uses.flatMap(u => u.effects || []));
 /** Can one of a character's goals send them somewhere (a go step)? Then it can take them away from their day. */
 const goesPlaces = c => (c.goals || []).some(g => g.steps.some(a => a.do === "go"));
 /** What a new action in a list starts as: a step goes somewhere; otherwise a change to a property if the story has one. */
@@ -1392,6 +1490,7 @@ function goalCard(ch, g, k) {
       } }),
       tick("hidden", g.hidden, "hidden", on => g.hidden = on, "Kept from the player: pursued all the same, but never in the journal"),
       el("span", { style: "flex:1" }),
+      dupButton(list, k, "goal", () => {}),
       el("button", { class: "ghost", title: "Move up (goals are worked on in order)", text: "↑", disabled: k === 0, onclick: () => set(() => list.splice(k - 1, 0, list.splice(k, 1)[0])) }),
       el("button", { class: "ghost", title: "Move down", text: "↓", disabled: k === list.length - 1, onclick: () => set(() => list.splice(k + 1, 0, list.splice(k, 1)[0])) }),
       el("button", { class: "ghost danger", title: "Remove this goal", text: "✕", onclick: () => set(() => list.splice(k, 1)) })),
@@ -1435,6 +1534,7 @@ function cheatsSection() {
         el("label", { style: "flex:none", text: "code" }),
         bindText(el("input", { type: "text", "data-f": "code", class: "code", placeholder: "CODE", title: "What the player types" }), c, "code"),
         el("span", { style: "flex:1" }),
+        dupButton(doc.cheats, k, "cheat code", null, "code"),
         el("button", { class: "ghost danger", title: "Remove this code", text: "✕", onclick: () => set(() => doc.cheats.splice(k, 1)) })),
       bindText(el("input", { type: "text", "data-f": "label", placeholder: "What the game says it did", style: "width:100%;margin-top:4px" }), c, "label"),
       actionList(c.effects, CHEAT_ACTIONS, null, "Effect", "effect"),
@@ -1452,8 +1552,12 @@ function targetSelect(value, onPick) {
   } }, opts(sceneOpts(), value, [{ value: NEW_SCENE, label: "+ New scene…" }]));
 }
 /** A text control bound to obj[key]: edits live, records one undo step per visit. */
+/** The field last made for each bound text (object → key → node), so Find can flash the very field. */
+const boundFields = new WeakMap();
 function bindText(node, obj, key, after) {
   node.value = obj[key] == null ? "" : obj[key];
+  if (!boundFields.has(obj)) boundFields.set(obj, {});
+  boundFields.get(obj)[key] = node;
   node.addEventListener("focus", () => typingSnapshot = snapshot());
   node.addEventListener("input", () => {
     if (typingSnapshot) { undoStack.push(typingSnapshot); redoStack = []; typingSnapshot = null; }
@@ -1682,7 +1786,7 @@ function renderInspector() {
       change(() => { renameEverywhere("scene", s.label, to); s.label = to; });
     } }),
     el("button", { title: "Save, then run the game from this scene", text: "▶ Play from here", onclick: () => play(s.label) }),
-    el("button", { id: "playWithBtn", title: "Play from this scene with properties, the clock, events and who has what as you choose", text: "with\u2026", onclick: () => openPlayWith(s.label) }),
+    el("button", { id: "playWithBtn", title: "Play from this scene with properties, the clock, events, who has what, quests, places and hotspots as you choose", text: "with\u2026", onclick: () => openPlayWith(s.label) }),
     el("button", { class: "ghost", title: "Duplicate this scene (Ctrl+D)", text: "⧉", onclick: duplicateScene }),
     el("button", { class: "ghost danger", title: "Delete this scene (Delete)", text: "✕", onclick: deleteScene })));
   const NEW_CHAPTER = "\u0000new";
@@ -2111,9 +2215,21 @@ function idField(value, title, taken, rename) {
     change(() => rename(to));
   } });
 }
-/** Up, down and remove buttons for item `k` of a list. `remove` may refuse (returning false). */
-function listButtons(list, k, what, remove) {
-  return [el("button", { class: "ghost", title: "Move up", text: "↑", disabled: k === 0, onclick: () => change(() => list.splice(k - 1, 0, list.splice(k, 1)[0])) }),
+/** A ⧉ button that puts a copy of item `k` of a list just after it, under an id (or, with
+ *  `key` "code", a cheat code) not yet taken; `opened` is told the copy, to open its card. */
+function dupButton(list, k, what, opened, key = "id") {
+  return el("button", { class: "ghost", "data-dup": what, title: "Duplicate this " + what, text: "⧉", onclick: () => change(() => {
+    const copy = JSON.parse(JSON.stringify(list[k])), base = String(copy[key] || what).replace(/_\d+$/, "");
+    const taken = list.map(x => key === "code" ? codeName(x[key]).toUpperCase() : x[key]);
+    copy[key] = key === "code" ? uniqueId(base.toUpperCase(), taken) : uniqueId(base, taken);
+    list.splice(k + 1, 0, copy);
+    if (opened) opened(copy);
+  }) });
+}
+/** Up, down, duplicate and remove buttons for item `k` of a list. `remove` may refuse (returning false);
+ *  `opened`, when given, offers ⧉ and is told the copy (see `dupButton`). */
+function listButtons(list, k, what, remove, opened) {
+  return [opened && dupButton(list, k, what, opened), el("button", { class: "ghost", title: "Move up", text: "↑", disabled: k === 0, onclick: () => change(() => list.splice(k - 1, 0, list.splice(k, 1)[0])) }),
     el("button", { class: "ghost", title: "Move down", text: "↓", disabled: k === list.length - 1, onclick: () => change(() => list.splice(k + 1, 0, list.splice(k, 1)[0])) }),
     el("button", { class: "ghost danger", title: "Remove this " + what, text: "✕", onclick: () => { if (remove && remove() === false) return; change(() => list.splice(k, 1)); } })];
 }
@@ -2143,7 +2259,7 @@ function questCard(q, k) {
         }),
         tickBox("hidden", q.hidden, "hidden", on => q.hidden = on, "Not in the journal until it is taken up"),
         el("span", { style: "flex:1" }),
-        listButtons(list, k, "quest", () => { const uses = usesOfQuest(q.id); if (uses.length) { toast(`Quest '${q.title || q.id}' is still used: ${[...new Set(uses)].slice(0, 4).join(", ")}.`, true); return false; } })),
+        listButtons(list, k, "quest", () => { const uses = usesOfQuest(q.id); if (uses.length) { toast(`Quest '${q.title || q.id}' is still used: ${[...new Set(uses)].slice(0, 4).join(", ")}.`, true); return false; } }, c => openParts.add("q:" + c.id))),
       bindText(el("textarea", { rows: 2, "data-f": "about", placeholder: "What the journal says about it", style: "margin-top:4px" }), q, "about"),
       el("div", { class: "gsect", text: "Taken up" }),
       el("div", { class: "brow" }, tickBox("when", !!q.when, "when", on => q.when = on ? firstCond() : null), !q.when && otherwise("only by a Quest block in a scene")),
@@ -2179,7 +2295,7 @@ function objectiveRow(q, o, i) {
         renameEverywhere("objective", q.id + "." + o.id, q.id + "." + to); o.id = to;
       }),
       el("span", { style: "flex:1" }),
-      listButtons(q.objectives, i, "objective")),
+      listButtons(q.objectives, i, "objective", null, () => {})),
     el("div", { class: "brow" },
       tickBox("optional", o.optional, "optional", on => o.optional = on, "Not needed for the quest to succeed"),
       tickBox("after", o.after, "after the one before", on => o.after = on, "Hidden, and not met, until the objective before it is")),
@@ -2210,7 +2326,7 @@ function recipeCard(r, k) {
           renameEverywhere("recipe", r.id, to); openParts.delete(key); openParts.add("r:" + to); r.id = to;
         }),
         el("span", { style: "flex:1" }),
-        listButtons(list, k, "recipe", () => { const uses = usesOfRecipe(r.id); if (uses.length) { toast(`Recipe '${r.label || r.id}' is still used: ${[...new Set(uses)].slice(0, 4).join(", ")}.`, true); return false; } })),
+        listButtons(list, k, "recipe", () => { const uses = usesOfRecipe(r.id); if (uses.length) { toast(`Recipe '${r.label || r.id}' is still used: ${[...new Set(uses)].slice(0, 4).join(", ")}.`, true); return false; } }, c => openParts.add("r:" + c.id))),
       el("div", { class: "gsect", text: "Uses up" }), amountRows(r.inputs, "rin", "Thing used up"),
       el("div", { class: "gsect", text: "Needs to hand (kept)" }),
       r.tools.map((t, i) => el("div", { class: "brow", "data-tool": i },
@@ -2519,12 +2635,38 @@ function renderScenes(host) {
     host.append(row);
   });
 }
+// ---- stepping through the problems: F8 / Shift+F8 and the ‹ › beside the problems button
+let probAt = -1, errorsOnly = false;   // which problem was last shown (in the list as it is shown), and whether warnings are left out
+const listedProblems = () => errorsOnly ? problems.filter(p => p.level === "error") : problems;
+/** Go to what a problem is about: its scene and block (flashing the block), or the part of the story it names. */
+function showProblem(p) {
+  const si = sceneIndex(p.scene);
+  if (si < 0) { showStoryPart(p.msg); return; }
+  leaveViews(); select(si, p.item, true);
+  const b = p.item != null && $(`#insp .blk[data-i="${p.item}"]`);
+  if (b) { b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash"); }
+}
+/** Show the next (`d` 1) or the previous (-1) problem, leaving the list open if it is. */
+function stepProblem(d) {
+  const list = listedProblems();
+  if (!list.length) { toast(errorsOnly ? "No errors" : "No problems"); return; }
+  probAt = probAt < 0 || probAt >= list.length ? (d > 0 ? 0 : list.length - 1) : (probAt + d + list.length) % list.length;
+  showProblem(list[probAt]); markProblemRow();
+}
+function markProblemRow() {
+  document.querySelectorAll("#probs .prow[data-k]").forEach(r => r.classList.toggle("cur", +r.dataset.k === probAt));
+  const cur = $("#probs .prow.cur"); if (cur) cur.scrollIntoView({ block: "nearest" });
+}
 function renderProblems() {
   const host = $("#probs"); host.textContent = "";
+  const list = listedProblems(), errs = problems.filter(p => p.level === "error").length;
+  if (probAt >= list.length) probAt = -1;
+  if (problems.length) host.append(el("div", { class: "phead" }, el("span", { text: "F8 / Shift+F8: next / previous" }),
+    el("label", { class: "tick", title: "Leave the warnings out of the list and of F8" }, el("input", { id: "errorsOnly", type: "checkbox", checked: errorsOnly, disabled: !errs && !errorsOnly, onchange: ev => { errorsOnly = ev.target.checked; probAt = -1; renderProblems(); } }), " errors only")));
   parseErrors.forEach(e => host.append(el("div", { class: "prow" }, el("span", { class: "dot error" }), el("span", { text: e }))));
-  problems.forEach(p => host.append(el("div", { class: "prow", onclick: () => { const si = sceneIndex(p.scene); if (si >= 0) select(si, p.item, true); else showStoryPart(p.msg); host.classList.remove("show"); } },
+  list.forEach((p, k) => host.append(el("div", { class: "prow" + (k === probAt ? " cur" : ""), "data-k": k, onclick: () => { probAt = k; showProblem(p); host.classList.remove("show"); } },
     el("span", { class: "dot " + p.level }), el("span", {}, p.scene && el("b", { text: p.scene + ": " }), p.msg))));
-  if (!host.childElementCount) host.append(el("div", { class: "empty", text: "Nothing wrong with the story." }));
+  if (!parseErrors.length && !list.length) host.append(el("div", { class: "empty", text: problems.length ? "No errors, only warnings." : "Nothing wrong with the story." }));
   if (!$("#insp").contains(document.activeElement)) renderInspector();
   placesProblemsChanged();
   // (the cheat codes, quests, recipes and an open character's goals show their problems where they are)
@@ -2557,12 +2699,29 @@ function showStoryPart(msg) {
 }
 /** Bring a goal ({goal: {who, gi}}) or a cheat code ({cheat: k}) into view in the left panel, and make it flash. */
 function flashPart(at) {
-  if (showPlacePart(at)) return;
+  if (showPlacePart(at) || showNamed(at)) return;
   if (at.goal) { tab = "cast"; openChar = at.goal.who; } else if (at.quest != null || at.recipe != null) { tab = "quests"; openPart(at); } else tab = "scenes";
   renderLeft();
   const box = at.goal ? $(`#leftBody [data-goal="${at.goal.who}:${at.goal.gi}"]`) : at.quest != null ? $(`#leftBody [data-quest="${at.quest}"]`)
     : at.recipe != null ? $(`#leftBody [data-recipe="${at.recipe}"]`) : at.player ? $("#playerSel") : $(`#leftBody [data-cheat="${at.cheat}"]`);
   if (box) { box.scrollIntoView({ block: "center" }); box.classList.remove("flash"); void box.offsetWidth; box.classList.add("flash"); }
+}
+/** Bring a name or note Find found into view ({story}, {char}, {thing}, {var}, {chapter} or {track}, with
+ *  the `obj` and `key` of the field): switch to its tab, open its card and flash the field. Says whether it was one. */
+function showNamed(at) {
+  const flash = fallback => {
+    const own = at.obj && boundFields.get(at.obj), node = own && own[at.key] && own[at.key].isConnected ? own[at.key] : $(fallback);
+    if (node) { node.scrollIntoView({ block: "center" }); node.classList.remove("flash"); void node.offsetWidth; node.classList.add("flash"); }
+  };
+  if (at.track != null) { closePlaces(); openSound().then(() => flash(`#sound [data-track="${CSS.escape(at.track)}"]`)); return true; }
+  if (at.chapter != null) { leaveViews(); selectChapter(at.chapter); flash("#insp .ihead"); return true; }
+  if (at.story != null) tab = "scenes";
+  else if (at.char != null) { tab = "cast"; openChar = at.char; }
+  else if (at.thing != null || at.var != null) tab = "props";
+  else return false;
+  renderLeft();
+  flash(at.story ? "#leftBody .card" : at.char ? "#leftBody .card.open" : at.thing ? `#leftBody [data-thing="${CSS.escape(at.thing)}"]` : `#leftBody .card[data-id="${CSS.escape(at.var)}"]`);
+  return true;
 }
 function renderAll(opts) {
   renderGraph(); renderInspector(); renderLeft(); updateBar(); renderPlaces();
@@ -2604,7 +2763,7 @@ async function loadStory(id) {
   adoptPrefs(null);
   if (art.open) openArt(); else if (sound.open) openSound(); else if (admin.open) openAdmin();
   // the place being edited belonged to the story just left
-  Object.assign(world, { place: "", data: null, dirty: false, undo: [], sel: null });
+  Object.assign(world, { place: "", data: null, dirty: false, undo: [], redo: [], sel: null });
   if (world.open) openWorld();
   api("GET", forStory("/api/world?place=" + encodeURIComponent(meta.bgs[0]))).then(r => { world.models = r.models; world.engine = r.engine; if (tab === "cast") renderLeft(); }).catch(() => {});
   offerDraft();
@@ -2624,7 +2783,7 @@ function renderStoryMenu() {
       el("option", { value: EXPORT_STORY + "json", text: "\u21E9 Export this story (.json)" }),
       el("option", { value: EXPORT_STORY + "bundle", text: "\u21E9 Export with its art and sound (.json)" }),
       el("option", { value: EXPORT_STORY + "txt", text: "\u21E9 Export as a story text file (.txt)" })),
-    el("optgroup", { label: "Godot game (.zip): every scene, choice, picture and sound" },
+    el("optgroup", { label: "Godot game (.zip): every scene and choice; quests, the map, exploring, goals and cutscenes are not played yet" },
       el("option", { value: EXPORT_STORY + "godot", text: "\u21E9 Godot game: places as the story sets them" }),
       el("option", { value: EXPORT_STORY + "godot2d", text: "\u21E9 Godot game: all 2D (paintings and portraits)" }),
       el("option", { value: EXPORT_STORY + "godot3d", text: "\u21E9 Godot game: all 3D (places and figures)" })));
@@ -2743,7 +2902,7 @@ async function openArt() {
   checkServer();
   pollJobs();
 }
-function closeArt() { art.open = false; $("#art").classList.remove("show"); $("#artBtn").classList.remove("primary"); }
+function closeArt() { art.open = false; $("#art").classList.remove("show"); $("#artBtn").classList.remove("primary"); graphBack(); }
 async function refreshArt() {
   try { art.data = await api("GET", forStory("/api/art")); } catch (e) { toast(e.message, true); return; }
   adoptPrefs(art.data.prefs);
@@ -3014,7 +3173,7 @@ function renderArt() {
 // ------------------------------------------------------------ world view
 // A 3D editor for the story's places: what stands where, the lights, where
 // you start, where the cast stands and where you may walk. Drawn with WebGL.
-const world = { open: false, place: "", data: null, custom: false, dirty: false, sel: null, undo: [], models: [], places: [], blank: null, engine: true,
+const world = { open: false, place: "", data: null, custom: false, dirty: false, sel: null, undo: [], redo: [], models: [], places: [], blank: null, engine: true,
   cam: { yaw: 0.6, pitch: 0.55, dist: 16, target: [0, 1, 0] }, gl: null, drag: null, listFilter: "", seeIn: true, hidden: new Set(), active: false };
 const M4 = {
   mul(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]; return o; },
@@ -3194,12 +3353,17 @@ function worldSelected() {
 }
 /** Change the place, with undo. `quiet`: a value typed into a field, which must keep its place and focus, so the panel it is in is left as it is. */
 function worldChange(fn, quiet) {
-  world.undo.push(JSON.stringify(world.data)); if (world.undo.length > 60) world.undo.shift();
+  worldNote(JSON.stringify(world.data));
   fn(); world.dirty = true;
-  if (quiet) { const save = $("#worldSave"), undo = $("#worldUndo"); if (save) save.disabled = false; if (undo) undo.disabled = false; renderWorldList(); } else renderWorldPanels();
+  if (quiet) { const save = $("#worldSave"), undo = $("#worldUndo"), redo = $("#worldRedo"); if (save) save.disabled = false; if (undo) undo.disabled = false; if (redo) redo.disabled = true; renderWorldList(); } else renderWorldPanels();
   drawWorld();
 }
-function worldUndo() { if (!world.undo.length) return; world.data = JSON.parse(world.undo.pop()); world.sel = null; world.dirty = true; renderWorldPanels(); drawWorld(); }
+/** Keep the place as it was before a change, for undo; a new change means there is nothing to redo. */
+function worldNote(before) { world.undo.push(before); if (world.undo.length > 60) world.undo.shift(); world.redo = []; }
+/** Undo (or, from `world.redo`, redo) the last change to the place. */
+function worldStep(from, to) { if (!from.length) return; to.push(JSON.stringify(world.data)); world.data = JSON.parse(from.pop()); world.sel = null; world.dirty = true; renderWorldPanels(); drawWorld(); }
+function worldUndo() { worldStep(world.undo, world.redo); }
+function worldRedo() { worldStep(world.redo, world.undo); }
 const r3 = v => Math.round(v * 1000) / 1000;
 
 // The grid. Positions snap to the nearest multiple of the step on x and z (and on y when moving
@@ -3246,13 +3410,13 @@ async function openWorld(place) {
 }
 /** An object being made for the place in view is for that place only: leaving it closes the dialog. */
 function closeObjectAi() { if (ai.kind === "object" && $("#aiDlg").classList.contains("show")) closeAi(); }
-function closeWorld() { closeObjectAi(); world.open = false; $("#world3d").classList.remove("show"); $("#worldBtn").classList.remove("primary"); }
+function closeWorld() { closeObjectAi(); world.open = false; $("#world3d").classList.remove("show"); $("#worldBtn").classList.remove("primary"); graphBack(); }
 async function loadWorld(place) {
   if (world.dirty && place !== world.place && !confirm("This place has unsaved changes. Leave it without saving?")) { renderWorldPanels(); return; }
   try {
     const r = await api("GET", forStory("/api/world?place=" + encodeURIComponent(place)));
     closeObjectAi();
-    Object.assign(world, { place, data: normPlace(r.place), custom: r.custom, models: r.models, places: r.places, blank: normPlace(r.blank), engine: r.engine, folder: r.folder, dirty: false, undo: [], sel: null });
+    Object.assign(world, { place, data: normPlace(r.place), custom: r.custom, models: r.models, places: r.places, blank: normPlace(r.blank), engine: r.engine, folder: r.folder, dirty: false, undo: [], redo: [], sel: null });
     if (r.error) toast("This story's own version of the place could not be read; showing the game's. " + r.error, true);
     // look at the middle of the floor from a little way off
     const f = r.place.floor, span = Math.max(f[1][0] - f[0][0], f[1][1] - f[0][1]);
@@ -3306,7 +3470,8 @@ function renderWorldPanels() {
     !world.engine && el("div", { class: "pmsg warning", style: "margin-top:6px", text: "This build of the game has no 3D engine to show places with: build it with --features world3d." }),
     el("div", { class: "brow", style: "margin-top:8px" },
       el("button", { id: "worldSave", class: "primary", text: "Save place", disabled: !world.dirty, onclick: saveWorld }),
-      el("button", { id: "worldUndo", text: "Undo", disabled: !world.undo.length, onclick: worldUndo })),
+      el("button", { id: "worldUndo", text: "Undo", title: "Ctrl+Z", disabled: !world.undo.length, onclick: worldUndo }),
+      el("button", { id: "worldRedo", text: "Redo", title: "Ctrl+Shift+Z or Ctrl+Y", disabled: !world.redo.length, onclick: worldRedo })),
     el("div", { class: "brow", style: "margin-top:8px", title: "Moving, adding and the arrows of the position and turn fields keep to the grid" },
       el("label", { style: "display:flex;gap:5px;align-items:center" }, el("input", { type: "checkbox", id: "worldSnap", checked: world.snap.on, onchange: ev => setSnap({ on: ev.target.checked }) }), "Snap to grid"),
       el("select", { id: "worldSnapStep", title: "The grid's step", onchange: ev => setSnap({ step: +ev.target.value }) }, opts(SNAP_STEPS.map(v => ({ value: String(v), label: v + " m" })), String(world.snap.step))),
@@ -3326,7 +3491,7 @@ function renderWorldPanels() {
     el("div", { class: "sect", text: "Start again from" }),
     el("div", { class: "brow" },
       el("button", { text: "An empty room", onclick: () => { if (confirm("Replace everything in this place with an empty room? (Undo brings it back until you leave.)")) worldChange(() => { world.data = JSON.parse(JSON.stringify(world.blank)); world.sel = null; }); } }),
-      world.custom && el("button", { text: "The game's own", onclick: async () => { if (!confirm("Go back to the game's own build of this place? This story's version is set aside in world/.removed.")) return; try { const r = await api("POST", "/api/world/reset", { story: storyId, place: world.place }); if (r.place) { world.data = normPlace(r.place); world.custom = false; world.dirty = false; world.undo = []; world.sel = null; const p = world.places.find(x => x.name === world.place); if (p) p.custom = false; renderWorldPanels(); drawWorld(); toast("Back to the game's own"); } else toast("The game has no build of this place.", true); } catch (e) { toast(e.message, true); } } })),
+      world.custom && el("button", { text: "The game's own", onclick: async () => { if (!confirm("Go back to the game's own build of this place? This story's version is set aside in world/.removed.")) return; try { const r = await api("POST", "/api/world/reset", { story: storyId, place: world.place }); if (r.place) { world.data = normPlace(r.place); world.custom = false; world.dirty = false; world.undo = []; world.redo = []; world.sel = null; const p = world.places.find(x => x.name === world.place); if (p) p.custom = false; renderWorldPanels(); drawWorld(); toast("Back to the game's own"); } else toast("The game has no build of this place.", true); } catch (e) { toast(e.message, true); } } })),
     el("div", { class: "sect", text: `In this place (${d.parts.length} parts, ${d.lights.length} lights)` }),
     el("input", { type: "text", id: "worldFilter", placeholder: "Filter by name, shape or colour…", style: "width:100%;margin-bottom:4px", value: world.listFilter, oninput: ev => { world.listFilter = ev.target.value; renderWorldList(); } }),
     el("div", { id: "worldList" }));
@@ -3421,7 +3586,7 @@ function renderWorldProps() {
 /** A text field of the world editor: changes as you type, one undo step per visit. */
 function bindWorld(input, obj, key) {
   input.value = obj[key] || ""; let noted = false;
-  input.addEventListener("input", () => { if (!noted) { world.undo.push(JSON.stringify(world.data)); noted = true; } obj[key] = input.value; world.dirty = true; $("#worldSave").disabled = false; });
+  input.addEventListener("input", () => { if (!noted) { worldNote(JSON.stringify(world.data)); noted = true; } obj[key] = input.value; world.dirty = true; $("#worldSave").disabled = false; });
   input.addEventListener("blur", () => { if (noted) renderWorldList(); noted = false; });
   return input;
 }
@@ -3541,7 +3706,7 @@ function wireWorld() {
   });
   window.addEventListener("mouseup", () => {
     const g = world.drag; world.drag = null;
-    if (g && g.kind === "move" && g.moved) { world.undo.push(g.before); if (world.undo.length > 60) world.undo.shift(); world.dirty = true; renderWorldPanels(); drawWorld(); }
+    if (g && g.kind === "move" && g.moved) { worldNote(g.before); world.dirty = true; renderWorldPanels(); drawWorld(); }
   });
   c.addEventListener("wheel", ev => { world.cam.dist = Math.max(1.5, Math.min(3000, world.cam.dist * Math.exp(ev.deltaY * 0.0012))); drawWorld(); ev.preventDefault(); }, { passive: false });
   window.addEventListener("resize", () => { if (world.open) drawWorld(); });
@@ -3683,7 +3848,7 @@ function openMapEd() {
   mapEd.open = true; $("#mapView").classList.add("show"); $("#mapBtn").classList.add("primary");
   renderMapEd();
 }
-function closeMapEd() { mapEd.open = false; mapEd.drag = null; $("#mapView").classList.remove("show"); $("#mapBtn").classList.remove("primary"); }
+function closeMapEd() { mapEd.open = false; mapEd.drag = null; $("#mapView").classList.remove("show"); $("#mapBtn").classList.remove("primary"); graphBack(); }
 const placeName = name => name.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
 /** The first scene that shows a place (where arriving there would naturally go on), or none. */
 const sceneShowing = place => (doc.scenes.find(s => s.items.some(it => it.t === "bg" && it.name === place)) || { label: "" }).label;
@@ -3807,7 +3972,9 @@ function mapPlacePanel(p, i, probs) {
     optionalCond(p, "show", "On the map only while", "always", "show"),
     optionalCond(p, "open", "Can be gone to only while", "always open", "open"),
     p.open && bindText(el("input", { type: "text", "data-f": "note", placeholder: "Shown while it is locked, e.g. Locked: you need the key.", style: "width:100%;margin-top:6px" }), p, "note"),
-    el("button", { class: "small", style: "margin-top:8px", "data-spots-for": p.place, title: "Draw what the player can click in this place", text: `Hotspots in ${p.place}…`, onclick: () => openSpotEd(p.place) }),
+    el("div", { class: "brow" },
+      el("button", { class: "small", style: "margin-top:8px", "data-spots-for": p.place, title: "Draw what the player can click in this place", text: `Hotspots in ${p.place}…`, onclick: () => openSpotEd(p.place) }),
+      playHereButton(p.place)),
     probLines(bad, `map place '${p.place}': `));
 }
 /** The paths, and the line being drawn from a place while its handle is dragged. */
@@ -3873,7 +4040,7 @@ function openSpotEd(place) {
   spotEd.open = true; $("#spotView").classList.add("show"); $("#spotsBtn").classList.add("primary");
   renderSpotEd();
 }
-function closeSpotEd() { spotEd.open = false; spotEd.drag = null; $("#spotView").classList.remove("show"); $("#spotsBtn").classList.remove("primary"); }
+function closeSpotEd() { spotEd.open = false; spotEd.drag = null; $("#spotView").classList.remove("show"); $("#spotsBtn").classList.remove("primary"); graphBack(); }
 /** The place to start in: one already with hotspots, else one a scene explores, else the first. */
 function firstSpotPlace() {
   const explored = doc.scenes.flatMap(s => s.items).find(it => it.t === "explore" && it.place);
@@ -3943,7 +4110,7 @@ function renderSpotEd() {
   const sp = doc.spots[spotEd.sel];
   appendAll(side,
     sp ? spotPanel(sp, spotEd.sel) : el("div", { class: "sub dim", style: "margin-bottom:8px", text: "Draw a box on the picture for something the player can click while exploring this place: look at it, take it, use an item on it, or go through it." }),
-    el("div", { class: "sect", text: `Hotspots in ${place}` }),
+    el("div", { class: "brow" }, el("div", { class: "sect", style: "flex:1", text: `Hotspots in ${place}` }), playHereButton(place)),
     !here.length && el("div", { class: "sub dim", text: "None yet." }),
     here.map(([s, k]) => { const bad = spotProblems(s); return el("div", { class: "srow" + (k === spotEd.sel ? " on" : ""), "data-spot-row": s.id, onclick: () => { spotEd.sel = k; renderSpotEd(); } },
       el("span", { style: "flex:1", text: s.label || s.id }), el("span", { class: "sub dim", text: s.id }),
@@ -4089,13 +4256,13 @@ function placesKey(ev) {
   if (mapEd.open && doc.map && mapEd.sel) {
     const s = mapEd.sel, p = s.kind === "place" && doc.map.places[s.i];
     if (ev.key === "Delete" || ev.key === "Backspace") { if (p) removeMapPlace(s.i); else change(() => { doc.map.paths.splice(s.i, 1); mapEd.sel = null; }); return true; }
-    if (d && p) { change(() => { p.x = round3(clamp01(p.x + d[0])); p.y = round3(clamp01(p.y + d[1])); }); return true; }
+    if (d && p) { change(() => { p.x = round3(clamp01(p.x + d[0])); p.y = round3(clamp01(p.y + d[1])); }, null, "nudge:map:" + p.place); return true; }
     if (ev.key === "Escape") { mapEd.sel = null; renderMapEd(); return true; }
   }
   const sp = spotEd.open && doc.spots[spotEd.sel];
   if (sp) {
     if (ev.key === "Delete" || ev.key === "Backspace") { change(() => { doc.spots.splice(spotEd.sel, 1); spotEd.sel = -1; }); return true; }
-    if (d) { change(() => { sp.x += d[0]; sp.y += d[1]; fitBox(sp); }); return true; }
+    if (d) { change(() => { sp.x += d[0]; sp.y += d[1]; fitBox(sp); }, null, `nudge:${sp.place}:${sp.id}`); return true; }
     if (ev.key === "Escape") { spotEd.sel = -1; renderSpotEd(); return true; }
   }
   return false;
@@ -4267,7 +4434,8 @@ function textFields() {
     else if (it.t === "comment") add(it, "text", "Note");
   }));
   // outside the scenes (si -1): what goals are called and the rumours they spread, and the cheat codes
-  const addAt = (at, obj, key, what) => { if (obj[key]) out.push({ si: -1, ii: -1, at, obj, key, what, n: out.length }); };
+  // (`ro`: found, but not to be replaced)
+  const addAt = (at, obj, key, what, ro) => { if (obj[key]) out.push({ si: -1, ii: -1, at, obj, key, what, ro: !!ro, n: out.length }); };
   doc.characters.forEach(c => c.goals.forEach((g, gi) => {
     const at = { goal: { who: c.id, gi } }, who = c.name || c.id;
     addAt(at, g, "label", `${who}'s goal`);
@@ -4280,7 +4448,25 @@ function textFields() {
   // the player's quests and their objectives, and what can be made
   adventureTexts().forEach(([at, obj, key, what]) => addAt(at, obj, key, what));
   placeTexts(addAt);
+  namedTexts(addAt);
   return out;
+}
+/** For Find: what the story, its people, things, properties, chapters and music are called, and the
+ *  notes kept on them. Ids are found too (`ro`), but Replace leaves them alone: renaming one is done
+ *  in its card, where everything that names it follows. */
+function namedTexts(addAt) {
+  const id = (at, obj, key, what) => addAt(at, obj, key, what, true);
+  addAt({ story: "title" }, doc, "title", "Story title"); addAt({ story: "subtitle" }, doc, "subtitle", "Subtitle");
+  doc.characters.forEach(c => {
+    const at = { char: c.id }, who = c.name || c.id;
+    addAt(at, c, "name", "Character"); id(at, c, "id", `${who}, id`);
+    (c.schedule || []).forEach(st => addAt(at, st, "note", `${who}'s day at ${hhmm(st.at)}`));
+    (c.interrupts || []).forEach(i => addAt(at, i, "note", `${who}, an interruption`));
+  });
+  doc.things.forEach(t => { const at = { thing: t.id }; addAt(at, t, "label", KIND_NAME[t.kind] || "Thing"); addAt(at, t, "note", `${t.label || t.id}, note`); id(at, t, "id", `${t.label || t.id}, id`); });
+  doc.vars.forEach(v => { const at = { var: v.id }; addAt(at, v, "label", "Property"); id(at, v, "id", `${v.label || v.id}, id`); });
+  doc.chapters.forEach(c => { const at = { chapter: c.name }; id(at, c, "name", "Chapter"); addAt(at, c, "note", `${c.name}, note`); });
+  (doc.tracks || []).forEach(t => { const at = { track: t.id }; addAt(at, t, "title", "Music"); addAt(at, t, "prompt", `${t.title || t.id}, prompt`); id(at, t, "id", `${t.title || t.id}, id`); });
 }
 /** What is searched for, as a pattern; null (with the reason in finder.bad) when there is nothing usable. */
 function findPattern() {
@@ -4341,8 +4527,8 @@ function stepFind(d) {
 function showMatch(all) {
   const m = all[finder.idx];
   if (m) {
-    closeArt(); closeSound(); closeAdmin();
-    if (m.f.si < 0) { flashPart(m.f.at); renderFindHits(); return; }
+    if (m.f.si < 0) { closeArt(); closeSound(); closeAdmin(); flashPart({ ...m.f.at, obj: m.f.obj, key: m.f.key }); renderFindHits(); return; }
+    leaveViews();
     select(m.f.si, m.f.ii, true);
     const b = $(`#insp .blk[data-i="${m.f.ii}"]`);
     if (b) { b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash"); }
@@ -4356,6 +4542,10 @@ function replaceOne() {
   // the first press shows what would change, rather than changing something unseen
   if (finder.idx < 0 || finder.idx >= all.length) { finder.idx = 0; showMatch(all); return; }
   const m = all[finder.idx], before = m.f.obj[m.f.key];
+  if (m.f.ro) {
+    toast("An id is not changed by Replace: rename it in its card, so everything that names it follows.", true);
+    finder.idx = (finder.idx + 1) % all.length; showMatch(all); return;
+  }
   change(() => { m.f.obj[m.f.key] = replaceIn(before, m.k); });
   const grown = m.f.obj[m.f.key].length - before.length, rest = findMatches();
   if (!rest.length) { finder.idx = -1; renderFindHits(); toast("That was the last match."); return; }
@@ -4374,11 +4564,10 @@ function renderFindHits() {
   count.textContent = !finder.q ? "" : all.length ? `${all.length} match${all.length === 1 ? "" : "es"} in ${hits.length} place${hits.length === 1 ? "" : "s"}` + (hits.length > 200 ? " (first 200 shown)" : "") : finder.bad ? "" : "No matches";
   $("#findPos").textContent = cur ? `${finder.idx + 1} of ${all.length}` : "";
   $("#findBad").textContent = finder.bad;
-  $("#replaceAll").disabled = !hits.length || locked;
-  $("#replaceOne").disabled = !hits.length || locked;
+  $("#replaceAll").disabled = $("#replaceOne").disabled = !hits.some(f => !f.ro) || locked;
   $("#findPrev").disabled = $("#findNext").disabled = !all.length;
   appendAll(host, hits.slice(0, 200).map(f => {
-    const text = f.obj[f.key], row = el("div", { class: "hit" + (cur && cur.f.n === f.n ? " cur" : ""), onclick: () => { const k = all.findIndex(m => m.f.n === f.n); if (k >= 0) { finder.idx = k; showMatch(all); } } }, el("b", { text: `${f.si >= 0 ? doc.scenes[f.si].label + " · " : ""}${f.what}: ` }));
+    const text = f.obj[f.key], row = el("div", { class: "hit" + (cur && cur.f.n === f.n ? " cur" : ""), onclick: () => { const k = all.findIndex(m => m.f.n === f.n); if (k >= 0) { finder.idx = k; showMatch(all); } } }, el("b", { text: `${f.si >= 0 ? doc.scenes[f.si].label + " · " : ""}${f.what}${f.ro ? " (not replaced)" : ""}: ` }));
     let last = 0;
     for (const m of matchesIn(re, text)) { row.append(text.slice(last, m.index), el("mark", { text: m[0] })); last = m.index + m[0].length; }
     row.append(text.slice(last));
@@ -4390,7 +4579,7 @@ function renderFind() {
   const host = $("#find"); host.textContent = "";
   const again = () => { finder.idx = -1; renderFindHits(); };
   appendAll(host,
-    el("div", { class: "brow" }, el("input", { id: "findQ", type: "text", placeholder: "Find in dialogue, choices, cards, notes, goals, quests…", style: "flex:1", value: finder.q,
+    el("div", { class: "brow" }, el("input", { id: "findQ", type: "text", placeholder: "Find in dialogue, choices, cards, notes, names, goals, quests…", style: "flex:1", value: finder.q,
         oninput: ev => { finder.q = ev.target.value; again(); },
         onkeydown: ev => { if (ev.key === "Enter") { ev.preventDefault(); stepFind(ev.shiftKey ? -1 : 1); } } }),
       el("button", { id: "findPrev", class: "ghost", text: "‹", title: "Previous match (Shift+Enter)", onclick: () => stepFind(-1) }),
@@ -4399,12 +4588,12 @@ function renderFind() {
     el("div", { class: "brow" }, el("input", { id: "findTo", type: "text", placeholder: "Replace with…", style: "flex:1", value: finder.to, oninput: ev => finder.to = ev.target.value }),
       el("button", { id: "replaceOne", text: "Replace", title: "Replace only the match shown, then go to the next", onclick: replaceOne }),
       el("button", { id: "replaceAll", text: "Replace all", onclick: () => {
-        const hits = findHits(); if (!hits.length) return;
-        const n = findMatches().length;
+        const hits = findHits().filter(f => !f.ro); if (!hits.length) return;
+        const n = findMatches().filter(m => !m.f.ro).length, ids = findHits().length - hits.length;
         // found again inside the change, as the objects are the ones in the document now
-        change(() => findHits().forEach(f => { f.obj[f.key] = replaceIn(f.obj[f.key]); }));
+        change(() => findHits().forEach(f => { if (!f.ro) f.obj[f.key] = replaceIn(f.obj[f.key]); }));
         finder.idx = -1;
-        toast(`Replaced ${n} match${n === 1 ? "" : "es"}. Undo brings them back.`); renderFindHits();
+        toast(`Replaced ${n} match${n === 1 ? "" : "es"}. Undo brings them back.` + (ids ? ` (${ids} id${ids === 1 ? " was" : "s were"} left as ${ids === 1 ? "it was" : "they were"}: rename an id in its card.)` : "")); renderFindHits();
       } })),
     el("div", { class: "brow" },
       el("label", {}, el("input", { id: "findCased", type: "checkbox", checked: finder.cased, onchange: ev => { finder.cased = ev.target.checked; again(); } }), " Match case"),
@@ -4693,7 +4882,7 @@ function jumpKey(ev) {
 }
 function jumpGo() {
   const e = jump.list[jump.idx]; if (!e) return;
-  closeJump(); closeArt(); closeSound(); closeAdmin();
+  closeJump(); leaveViews();
   if (e.kind === "chapter") enterChapter(e.chapter); else select(e.si, -1, true);
 }
 /** "Comes from": every choice, condition, jump and fall-through that leads into a scene, each a way to go there. */
@@ -4706,7 +4895,7 @@ function comesFrom(s) {
     s.label === "start" && el("span", { class: "chip", text: "the story starts here" }),
     s.cutscene && el("span", { class: "chip", style: "background:#4a2f66", text: "plays by itself, as a cutscene" }),
     !incoming.length && s.label !== "start" && !s.cutscene && el("span", { style: "color:var(--gold)", text: "Nothing leads here." }),
-    shown.map(e => el("span", { class: "chip link", "data-from": e.si, title: "Go there", text: `${doc.scenes[e.si].label} · ${what(e)}`, onclick: () => select(e.si, e.item == null ? -1 : e.item, true) })),
+    shown.map(e => el("span", { class: "chip link", "data-from": e.si, title: "Go there", text: `${doc.scenes[e.si].label} · ${what(e)}`, onclick: () => { leaveViews(); select(e.si, e.item == null ? -1 : e.item, true); } })),
     incoming.length > 6 && el("button", { class: "ghost", style: "font-size:11px", text: comesAll ? "fewer" : `+${incoming.length - 6} more`, onclick: () => { comesAll = !comesAll; renderInspector(); } }));
 }
 
@@ -4741,6 +4930,43 @@ function deleteScene() {
 }
 function showBlock() { const b = $(`#insp .blk[data-i="${selItem}"]`); if (b) b.scrollIntoView({ block: "nearest" }); }
 /** Is the story graph what the writer is looking at (no other view or dialog over it)? */
+/** Close every full-screen view (Map, Hotspots, World, Art, Sound, Manage) to go back to the graph.
+ *  (The World view keeps an unsaved place as it is, to be saved when it is opened again.) */
+function leaveViews() { closePlaces(); if (world.open) closeWorld(); closeArt(); closeSound(); closeAdmin(); }
+/** Escape in a full-screen view with nothing picked in it: back to the graph. */
+function leaveView() {
+  if (world.open && world.sel) { world.sel = null; renderWorldPanels(); drawWorld(); }
+  else if (world.open) closeWorld();
+  else if (placesOpen()) closePlaces();
+  else if (art.open) closeArt();
+  else if (sound.open) closeSound();
+  else if (admin.open) closeAdmin();
+}
+// ------------------------------------------------------------- help
+/** The editor's keys: [keys, what they do]. The help panel's table is made from this list. */
+const EDITOR_KEYS = [
+  ["Ctrl+S", "Save the story (in the World view: save the place)"],
+  ["Ctrl+Z / Ctrl+Shift+Z", "Undo / redo (in the World view, the place's own undo and redo; Ctrl+Y redoes there too)"],
+  ["Ctrl+F", "Find and replace; Enter / Shift+Enter step to the next / previous match"],
+  ["Ctrl+P or Ctrl+K", "Jump to a scene or chapter by part of its name, its chapter or its first line"],
+  ["Alt+← / Alt+→", "Back / forward through the scenes visited"],
+  ["F8 / Shift+F8", "The next / previous problem"],
+  ["? or F1", "This help"],
+  ["Esc", "Close a dialog; in the Map, Hotspots or World, let go of what is picked; then back to the graph"],
+  ["↑ / ↓", "Select the block above / below (not while typing)"],
+  ["Alt+↑ / Alt+↓", "Move the selected block up / down"],
+  ["Ctrl+D", "Duplicate the selected block (with none selected, the scene)"],
+  ["Delete", "Remove the selected block (with none selected, the scene); in the Map, Hotspots and World, what is picked"],
+  ["Ctrl+C / Ctrl+V", "Copy the selected block or scene / paste it after the selected block or as a new scene, in this story or another"],
+  ["Ctrl+Enter", "In a line: start the next line, spoken by the other person in the exchange"],
+  ["Arrows (Shift: farther)", "In the Map and Hotspots: nudge what is picked"],
+  ["G", "In the World view: snapping to the grid on or off (hold Alt while dragging to place freely)"],
+];
+function openHelp() {
+  const t = $("#helpKeys"); t.textContent = "";
+  for (const [keys, what] of EDITOR_KEYS) t.append(el("tr", {}, el("td", {}, keys.split(/( \/ | or )/).map(k => / \/ | or /.test(k) ? k : el("kbd", { text: k }))), el("td", { text: what })));
+  $("#help").classList.add("show");
+}
 const onGraph = () => !world.open && !art.open && !sound.open && !admin.open && !placesOpen() && !["#aiDlg", "#help", "#jump"].some(id => $(id).classList.contains("show"));
 const typingNow = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
 /** The keys that act on the selected block (or, with none, the scene). Says whether it took the key. */
@@ -4866,12 +5092,32 @@ async function pasteClip(clip) {
 // ------------------------------------------------- play from here, with chosen values
 const playWith = { label: "", vals: null };
 const playKey = () => "play:" + storyId;
+/** The "with…" values as remembered, each part there even if an older page stored none. */
+function playVals(v) {
+  v = v || {};
+  return { set: v.set || {}, time: v.time ?? null, events: v.events || [], has: v.has || [], goals: v.goals || {},
+    quests: v.quests || {}, objectives: v.objectives || [], visited: v.visited || [], crafted: v.crafted || {}, spots: v.spots || [], place: v.place || "" };
+}
 function openPlayWith(label) {
-  const v = recall(playKey()) || {};
   playWith.label = label;
-  playWith.vals = { set: v.set || {}, time: v.time ?? null, events: v.events || [], has: v.has || [], goals: v.goals || {} };
+  playWith.vals = playVals(recall(playKey()));
   $("#playWith").classList.add("show"); renderPlayWith();
 }
+/** Where a run can start: the map's places, and the places that have hotspots. */
+const startPlaces = () => [...new Set([...(doc.map ? doc.map.places.map(p => p.place) : []), ...doc.spots.map(sp => sp.place)])];
+/** The scene that first explores a place (an Explore block naming it, or showing it as the background before). */
+function exploreSceneOf(place) {
+  const s = doc.scenes.find(sc => sc.items.some((it, i) => it.t === "explore" && (it.place || lastBg(sc, i)) === place));
+  return s ? s.label : "";
+}
+/** ▶ Play here: start in a place, from the scene that explores it (or, for a map place, the scene arriving there goes on at). */
+function playHere(place) {
+  const mp = doc.map && doc.map.places.find(p => p.place === place);
+  const label = exploreSceneOf(place) || (mp && mp.scene) || "";
+  if (!label) { toast(`No scene explores ${place} yet: add an Explore block for it first.`, true); return; }
+  play(label, { set: {}, time: null, has: [], place });
+}
+const playHereButton = place => el("button", { class: "small", "data-play-here": place, style: "margin-top:8px", title: `Start the game in ${place}, from the scene that explores it`, text: "\u25B6 Play here", onclick: () => playHere(place) });
 function closePlayWith() { $("#playWith").classList.remove("show"); }
 /** What goes to the game: only what the story still has (remembered values can outlive a property). */
 function presetOf(v) {
@@ -4879,7 +5125,13 @@ function presetOf(v) {
   for (const [id, n] of Object.entries(v.set)) if (varById(id)) set[id] = n;
   for (const e of v.events) if (events.includes(e)) set["event." + e] = 1;
   for (const [key, n] of Object.entries(v.goals || {})) { const [who, id] = key.split("."), c = charById(who); if (c && c.goals.some(g => g.id === id)) set["goal." + key] = n; }
-  return { set, time: doc.clock && v.time != null ? v.time : null, has: v.has.filter(([who, thing]) => charById(who) && thingById(thing)) };
+  for (const [id, n] of Object.entries(v.quests || {})) if (questById(id)) set["quest." + id] = n;
+  for (const key of v.objectives || []) { const [q, o] = key.split("."), quest = questById(q); if (quest && quest.objectives.some(x => x.id === o)) set["quest." + key] = 1; }
+  for (const place of v.visited || []) if (doc.map && doc.map.places.some(p => p.place === place)) set["visited." + place] = 1;
+  for (const [id, n] of Object.entries(v.crafted || {})) if (recipeById(id)) set["crafted." + id] = n;
+  for (const key of v.spots || []) if (doc.spots.some(sp => sp.take && sp.place + "." + sp.id === key)) set["spot." + key] = 1;
+  const place = startPlaces().includes(v.place) ? v.place : "";
+  return { set, time: doc.clock && v.time != null ? v.time : null, has: v.has.filter(([who, thing]) => charById(who) && thingById(thing)), ...(place ? { place } : {}) };
 }
 function renderPlayWith() {
   const host = $("#playWith"), v = playWith.vals, keep = () => remember(playKey(), v), events = eventNames();
@@ -4907,9 +5159,34 @@ function renderPlayWith() {
       el("div", { class: "grid2" }, doc.characters.flatMap(c => c.goals.filter(g => g.id).map(g => { const key = c.id + "." + g.id; return [el("label", { text: `${c.name || c.id}: ${g.label || g.id}` }),
         el("select", { "data-goal": key, onchange: ev => { if (ev.target.value === "") delete v.goals[key]; else v.goals[key] = +ev.target.value; keep(); } },
           opts([{ value: "", label: "as the story has it" }, { value: "1", label: "succeeded" }, { value: "-1", label: "failed" }], v.goals[key] == null ? "" : String(v.goals[key])))]; })))],
+    playWithAdventure(v, keep),
     el("div", { class: "brow", style: "margin-top:12px" },
       el("button", { id: "playGo", class: "primary", text: "▶ Play", onclick: () => play(playWith.label, presetOf(v)) }),
-      el("button", { id: "playClear", text: "Clear", title: "Back to the story's own starting values", onclick: () => { playWith.vals = { set: {}, time: null, events: [], has: [], goals: {} }; remember(playKey(), playWith.vals); renderPlayWith(); } })));
+      el("button", { id: "playClear", text: "Clear", title: "Back to the story's own starting values", onclick: () => { playWith.vals = playVals(null); remember(playKey(), playWith.vals); renderPlayWith(); } })));
+}
+/** The adventure part of "with…": how quests stand, places been to, things made, hotspots taken, and where to start.
+ *  Each shows only when the story has that part. */
+function playWithAdventure(v, keep) {
+  const ticks = (list, key, attr, text) => el("label", {}, el("input", { type: "checkbox", [attr]: key, checked: list.includes(key), onchange: ev => {
+    const at = list.indexOf(key); if (at >= 0) list.splice(at, 1); if (ev.target.checked) list.push(key); keep(); } }), " " + text);
+  const quests = doc.quests || [], recipes = doc.recipes || [], places = doc.map ? doc.map.places : [], takes = doc.spots.filter(sp => sp.take), starts = startPlaces();
+  return [quests.length > 0 && [el("div", { class: "sect", text: "Quests" }),
+      quests.map(q => el("div", { class: "pwquest" },
+        el("div", { class: "grid2" }, el("label", { text: q.title || q.id }),
+          el("select", { "data-quest": q.id, onchange: ev => { if (ev.target.value === "") delete v.quests[q.id]; else v.quests[q.id] = +ev.target.value; keep(); } },
+            opts([{ value: "", label: "as the story has it" }, { value: "0", label: "not taken up" }, { value: "1", label: "under way" }, { value: "2", label: "done" }, { value: "-1", label: "failed" }], v.quests[q.id] == null ? "" : String(v.quests[q.id])))),
+        q.objectives.length > 0 && el("div", { class: "brow", style: "padding-left:12px;flex-wrap:wrap" }, el("span", { class: "sub dim", text: "met:" }),
+          q.objectives.map(o => ticks(v.objectives, q.id + "." + o.id, "data-objective", o.text || o.id)))))],
+    places.length > 0 && [el("div", { class: "sect", text: "Places visited" }),
+      el("div", { class: "brow", style: "flex-wrap:wrap" }, places.map(p => ticks(v.visited, p.place, "data-visited", p.label || p.place)))],
+    recipes.length > 0 && [el("div", { class: "sect", text: "Recipes made" }),
+      el("div", { class: "grid2" }, recipes.map(r => [el("label", { text: r.label || r.id }),
+        el("input", { type: "number", min: 0, "data-crafted": r.id, placeholder: "0", value: v.crafted[r.id] ?? "", oninput: ev => { if (ev.target.value === "") delete v.crafted[r.id]; else v.crafted[r.id] = Math.max(0, num(ev.target.value)); keep(); } })]))],
+    takes.length > 0 && [el("div", { class: "sect", text: "Hotspots already taken" }),
+      el("div", { class: "brow", style: "flex-wrap:wrap" }, takes.map(sp => ticks(v.spots, sp.place + "." + sp.id, "data-spot", `${sp.label || sp.id} (${sp.place})`)))],
+    starts.length > 0 && [el("div", { class: "sect", text: "Start in place" }),
+      el("select", { id: "playPlace", title: "Where the player is when the game starts (the scene's own background otherwise)", onchange: ev => { v.place = ev.target.value; keep(); } },
+        opts([{ value: "", label: "where the scene is" }, ...starts.map(p => ({ value: p, label: p }))], v.place))]];
 }
 
 function wire() {
@@ -4930,11 +5207,13 @@ function wire() {
   $("#addSceneBtn").onclick = () => { addScene(null, null); centerOn(sel); };
   $("#layoutBtn").onclick = tidyLayout; $("#playBtn").onclick = () => play("start");
   $("#probBtn").onclick = () => $("#probs").classList.toggle("show");
-  $("#helpBtn").onclick = () => $("#help").classList.add("show"); $("#helpClose").onclick = () => $("#help").classList.remove("show");
+  $("#probPrev").onclick = () => stepProblem(-1); $("#probNext").onclick = () => stepProblem(1);
+  $("#helpBtn").onclick = openHelp; $("#helpBtn").title = "How this works, and the keys (? or F1)"; $("#helpClose").onclick = () => $("#help").classList.remove("show");
   window.addEventListener("keydown", ev => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
     if (world.open && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); if (world.dirty) saveWorld(); }
-    else if (world.open && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && !typing) { ev.preventDefault(); worldUndo(); }
+    else if (world.open && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && !typing) { ev.preventDefault(); ev.shiftKey ? worldRedo() : worldUndo(); }
+    else if (world.open && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "y" && !typing) { ev.preventDefault(); worldRedo(); }
     else if (world.open && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === "g") { ev.preventDefault(); setSnap({ on: !world.snap.on }); toast(world.snap.on ? `Snapping on: ${world.snap.step} m, ${world.snap.turn}\u00b0` : "Snapping off"); }
     else if (world.open && ev.key === "Delete" && !typing && world.active && world.sel && world.sel.kind === "part") { ev.preventDefault(); worldChange(() => { world.data.parts.splice(world.sel.i, 1); world.sel = null; }); }
     else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); if (dirty) save(); }
@@ -4942,7 +5221,14 @@ function wire() {
     else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") { ev.preventDefault(); openFind(); }
     else if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ["p", "k"].includes(ev.key.toLowerCase()) && !world.open) { ev.preventDefault(); openJump(); }
     else if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight") && !typing && onGraph()) { ev.preventDefault(); stepVisit(ev.key === "ArrowLeft" ? -1 : 1); }
-    else if (ev.key === "Escape") { closeAi(); closeFind(); closeJump(); closePlayWith(); $("#probs").classList.remove("show"); $("#help").classList.remove("show"); $("#compare").classList.remove("show"); }
+    else if (ev.key === "F1" || (ev.key === "?" && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey)) { ev.preventDefault(); openHelp(); }
+    else if (ev.key === "F8") { ev.preventDefault(); stepProblem(ev.shiftKey ? -1 : 1); }
+    else if (ev.key === "Escape") {
+      // (a dialog closes first; then a view's own pick, in placesKey; then the view itself)
+      const dialog = ["#aiDlg", "#find", "#jump", "#playWith", "#probs", "#help", "#compare"].some(id => $(id).classList.contains("show"));
+      if (!dialog && !ev.defaultPrevented && !typing) leaveView();
+      closeAi(); closeFind(); closeJump(); closePlayWith(); $("#probs").classList.remove("show"); $("#help").classList.remove("show"); $("#compare").classList.remove("show");
+    }
     else if (!typing && onGraph() && sel >= 0 && doc.scenes[sel] && blockKey(ev)) ev.preventDefault();
   });
   // copy and paste of blocks and scenes, when not typing (the clipboard events need no permission)

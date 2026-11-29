@@ -67,7 +67,7 @@ let browser = null;
   assert(text2.includes('title Second Tale | A much shorter one') && text2.includes('This tale is not that tale.'), 'edits are saved to the new story');
   assert(fs.readFileSync(mainStory, 'utf8') === fs.readFileSync(path.join(root, 'assets', 'story.txt'), 'utf8'), 'the main story is untouched');
   const played = spawnSync(exe, ['--story', second, '--autoplay', '0'], { encoding: 'utf8' });
-  assert(played.status === 0 && played.stdout.includes('ending: The End'), 'the game plays the new story: ' + played.stdout.trim().split('\n').pop());
+  assert(played.status === 0 && /^ending: (\S+ \| )?The End/m.test(played.stdout), 'the game plays the new story: ' + played.stdout.trim().split('\n').pop());
 
   // ---- art
   await p.click('#artBtn');

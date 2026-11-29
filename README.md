@@ -205,7 +205,9 @@ In the story editor (none of these act while you are typing in a field):
 | Delete | remove the selected block (with none selected, the scene, after asking) |
 | Ctrl+C / Ctrl+V | copy the selected block or scene; paste after the selected block, or as a new scene |
 | Ctrl+Enter (in a line) | a new line after it, spoken by the other person in the exchange |
-| Esc | close a panel or dialog |
+| F8 / Shift+F8 | the next / previous problem |
+| ? or F1 | the help panel, with this list of keys |
+| Esc | close a panel or dialog; then (with nothing picked) the Map, Hotspots, World, Art, Sound or Manage view |
 
 The two meters top right are **Detente** (how close the lords are to a deal)
 and **Suspicion** (how close you are to the algae vats).
@@ -349,10 +351,17 @@ to rebuild.
   **Play** and **Play from here** save and launch the game at that scene.
   **with…**, beside Play from here, first sets the state to start in: any
   property (empty fields keep the story's own starting value), the clock if
-  the story keeps one, which events are already on, and who has how much of
-  what. The game is started with `--set ID=N`, `--time HH:MM` and
-  `--has WHO:THING=N` for those, after the editor has checked every id
-  against the story. The values are remembered per story, in the browser.
+  the story keeps one, which events are already on, who has how much of
+  what, how goals and quests stand (and which objectives are met), places
+  visited, recipes made, hotspots taken, and the place to start in. The game
+  is started with `--set ID=N`, `--time HH:MM`, `--has WHO:THING=N` and
+  `--place NAME` for those, after the editor has checked every id against
+  the story. The values are remembered per story, in the browser.
+  **▶ Play here**, on a map place or beside a place's hotspots, starts in
+  that place from the scene that explores it.
+  F8 / Shift+F8 (or ‹ › beside the problems button) step through the
+  problems; "errors only" leaves the warnings out, and Play with errors goes
+  to the first. ⧉ duplicates a quest, objective, recipe, goal or cheat code.
 - Undo and redo work on everything; the first save of a session keeps the
   previous file as `story.txt.bak`.
 - If the story file changes on disk while you have it open (another tab, an
@@ -1276,7 +1285,7 @@ they travel with an exported bundle.
 - The green post is where you start, the red, yellow and blue posts where
   the cast stand; the green outline is the walkable floor.
 - Drag empty space to look around, scroll to zoom, right-drag to slide.
-  Ctrl+Z undoes, Ctrl+S saves, Delete removes the selected part. A ceiling
+  Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes, Ctrl+S saves, Delete removes the selected part. A ceiling
   or wall standing between you and the middle of the room is left out of
   the view so that you can see in ("See in", on by default).
 - "An empty room" starts from nothing; "The game's own" goes back to the
@@ -1494,7 +1503,8 @@ Two more conveniences:
 
 - **Find** (Ctrl+F) searches all dialogue, choices, cards, endings and
   notes, and the labels and rumours of characters' goals and the labels of
-  cheat codes; a result opens its line (or its goal or cheat code), and "Replace all" is one undoable step.
+  cheat codes, and what the story, characters, things, properties, chapters
+  and music are called (ids are found but never replaced); a result opens its line (or its goal or cheat code), and "Replace all" is one undoable step.
   It can match whole words only, or a regular expression (the replacement
   may use `$1`, `$2`… and `$&`), and look in the whole story, the chapter you
   are in, or the selected scene. Enter and Shift+Enter (or the arrows) step

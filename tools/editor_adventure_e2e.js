@@ -2,7 +2,9 @@
 // the player's quests, recipes, the scene blocks that act on quests, stop for
 // the map or for exploring, and stage cutscenes, and a scene's cutscene
 // settings. Each is made in a real browser, undone and redone, saved as text,
-// read back, played, checked for problems, found and renamed.
+// read back, played, checked for problems, found and renamed. Then a recipe
+// is duplicated, Play with… and Play here are asked for quest, place and
+// hotspot state, and Find finds and replaces what things are called.
 //
 //   cargo build && node tools/editor_adventure_e2e.js [screenshot-dir]
 const { chromium } = require('playwright');
@@ -470,6 +472,85 @@ n: Somewhere a bell rings.
   await away(); await undo();
   text = await save();
   assert(/^quest start lone$/m.test(text) && /^use pantry door \| +\| say You sew\. \| craft outfit \| craft stew$/m.test(text), 'the story saves, with the hotspot make actions: ' + text.split('\n').filter(l => /^(use|quest) /.test(l)).join(' / '));
+
+  // ---- ⧉ duplicates a recipe: a copy just after it, under an id not yet taken
+  await p.click('.tabs button[data-tab="quests"]');
+  await p.click('[data-add="recipe"]');
+  const fresh = (await docNow()).recipes.findIndex(r => r.id === 'recipe');
+  await recipe(fresh).locator('[data-dup="recipe"]').click();
+  d = await docNow();
+  assert(d.recipes[fresh + 1].id === 'recipe_2' && JSON.stringify(d.recipes[fresh + 1].inputs) === JSON.stringify(d.recipes[fresh].inputs) && d.recipes[fresh + 1].inputs.length > 0, `duplicating a recipe gives recipe_2 with the same inputs (${JSON.stringify(d.recipes[fresh + 1].inputs)})`);
+  assert(await recipe(fresh + 1).locator('[data-f="id"]').count() === 1, 'and its card opens');
+  await away(); await undo(); await undo();
+  assert(!(await docNow()).recipes.some(r => r.id === 'recipe' || r.id === 'recipe_2'), 'both are undone');
+
+  // ---- Play with…: how quests stand, places been to, things made, hotspots taken, where to start
+  // (the game is not started: what the page asks for is caught on its way)
+  let asked = null;
+  await p.route('**/api/play', route => { asked = JSON.parse(route.request().postData()); route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
+  await p.evaluate(() => change(() => {
+    doc.spots.push({ place: 'pantry', id: 'jar', label: 'A jar', x: 0.1, y: 0.1, w: 0.1, h: 0.1, show: null, look: 'A jar.', take: { thing: 'key', n: 1 }, go: '', uses: [] });
+    doc.spots[0].uses.push({ thing: '', when: null, say: 'It opens.', effects: [{ do: 'event', var: 'unlocked', on: true }], goto: '', consume: false });
+  }));
+  await save();
+  const quests = (await docNow()).quests, withObjective = quests.find(q => q.objectives.length), made = (await docNow()).recipes[0].id;
+  assert(await p.evaluate(() => eventNames().includes('unlocked')), 'an event only a hotspot use starts is one the editor knows');
+  await p.click('.tabs button[data-tab="scenes"]');
+  await scene('start');
+  await p.click('#playWithBtn');
+  assert(await p.locator('#playWith [data-event="unlocked"]').count() === 1, 'and it can be set on to start with');
+  await p.locator(`#playWith select[data-quest="${withObjective.id}"]`).selectOption('2');
+  await p.locator(`#playWith [data-objective="${withObjective.id}.${withObjective.objectives[0].id}"]`).check();
+  await p.locator('#playWith [data-visited="pantry"]').check();
+  await p.locator(`#playWith [data-crafted="${made}"]`).fill('3');
+  await p.locator('#playWith [data-spot="pantry.jar"]').check();
+  await p.locator('#playPlace').selectOption('pantry');
+  await shot(p.locator('#playWith'), 'play_with_adventure.png');
+  const probs = (await problemsNow()).filter(x => x.level === 'error');
+  await p.click('#playGo');
+  await p.waitForFunction(() => document.querySelector('#toast').textContent.startsWith('Starting'));
+  const set = (asked || {}).set || {};
+  assert(probs.length === 0 && set[`quest.${withObjective.id}`] === 2 && set[`quest.${withObjective.id}.${withObjective.objectives[0].id}`] === 1 && set['visited.pantry'] === 1 && set[`crafted.${made}`] === 3 && set['spot.pantry.jar'] === 1 && asked.place === 'pantry',
+    'Play with… asks for the quest done, its objective met, a place visited, a recipe made 3 times, a hotspot taken, and a place to start in: ' + JSON.stringify(asked));
+  // what is remembered is dropped when the story no longer has it
+  assert(await p.evaluate(() => { const v = playVals({ quests: { nosuch: 2 }, visited: ['moon'], spots: ['pantry.door'], place: 'moon' }); const s = presetOf(v); return !Object.keys(s.set).length && !s.place; }), 'quests, places and hotspots the story lacks are left out');
+  await p.keyboard.press('Escape');
+  // ▶ Play here, beside a place's hotspots and on a map place
+  asked = null;
+  await p.click('#spotsBtn');
+  await p.locator('#spotPlace').selectOption('pantry');
+  await p.locator('#spotSide [data-play-here="pantry"]').click();
+  await p.waitForFunction(() => document.querySelector('#toast').textContent.startsWith('Starting'));
+  assert(asked && asked.place === 'pantry' && asked.label === (await p.evaluate(() => exploreSceneOf('pantry') || doc.map.places.find(x => x.place === 'pantry').scene)), 'Play here, beside the hotspots, starts in that place: ' + JSON.stringify(asked));
+  await p.click('#mapBtn');
+  await p.locator('#mapFrame .mpin').first().click();
+  const pin = await p.evaluate(() => doc.map.places[mapEd.sel.i].place);
+  asked = null;
+  await p.locator(`#mapPlaceCard [data-play-here="${pin}"]`).click();
+  await p.waitForFunction(() => document.querySelector('#toast').textContent.startsWith('Starting'));
+  assert(asked && asked.place === pin, 'and so does the one on a map place: ' + JSON.stringify(asked));
+  await p.unroute('**/api/play');
+  await p.evaluate(() => leaveViews());
+
+  // ---- Find covers what things, people and the story are called; ids are found but not replaced
+  await p.keyboard.press('Control+f');
+  await p.fill('#findQ', 'brass key');
+  const hitText = await p.$$eval('#find .hit', hs => hs.map(h => h.textContent));
+  assert(hitText.some(t => t.startsWith('Item: Brass key')) && hitText.some(t => t.startsWith('Story title: The Brass Key')), 'Find "brass key" lists the thing\'s label and the story\'s title: ' + hitText.join(' / '));
+  await p.locator('#find .hit', { hasText: 'Item: Brass key' }).click();
+  assert(await p.evaluate(() => tab === 'props') && await p.locator('#leftBody [data-thing="key"] input.flash').count() === 1, 'going to it opens the Properties tab and flashes the field');
+  await p.fill('#findTo', 'silver key');
+  await p.click('#replaceOne');
+  assert((await docNow()).things.find(t => t.id === 'key').label === 'silver key', 'Replace changes the label: ' + (await docNow()).things.find(t => t.id === 'key').label);
+  await p.fill('#findQ', 'thread');
+  await p.fill('#findTo', 'yarn');
+  assert((await p.$$eval('#find .hit', hs => hs.map(h => h.textContent))).some(t => t.includes('(not replaced): thread')), 'an id is found, marked as not replaced');
+  await p.click('#replaceAll');
+  d = await docNow();
+  assert(d.things.some(t => t.id === 'thread' && t.label === 'yarn'), 'Replace all changes the label and leaves the id: ' + JSON.stringify(d.things.find(t => t.id === 'thread')));
+  await away(); await undo(); await undo();
+  assert((await docNow()).things.find(t => t.id === 'key').label === 'Brass key', 'and both are undone');
+  await p.keyboard.press('Escape');
 
   console.log('page errors:', JSON.stringify(errs));
   if (errs.length) process.exitCode = 1;
