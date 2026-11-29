@@ -4,7 +4,7 @@
 use crate::art;
 use crate::audio::Audio;
 use crate::gfx::*;
-use crate::script::{fnv, parse_color, Cmd, Script, Vm, NARRATOR};
+use crate::script::{fnv, parse_color, Cmd, Script, Settable, Vm, NARRATOR};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -1052,20 +1052,16 @@ impl Game {
     pub fn set_preset(&mut self, sets: &[(String, i32)], time: Option<&str>, has: &[(String, String, i32)]) -> Vec<String> {
         let mut p = Preset::default();
         let mut unused = Vec::new();
-        let events = self.script.event_names();
         for (id, n) in sets {
-            if self.script.var_def(id).is_some() {
-                p.vars.push((id.clone(), *n));
-            } else if let Some(e) = id.strip_prefix("event.").filter(|e| events.contains(*e)).or(Some(id.as_str()).filter(|e| events.contains(*e))) {
-                p.events.push((e.to_string(), *n != 0));
-            } else if let Some((who, goal)) = id.strip_prefix("goal.").and_then(|r| r.split_once('.')).filter(|(w, g)| self.script.goal(w, g).is_some()) {
+            match self.script.settable(id) {
+                Ok(Settable::Var(id)) => p.vars.push((id, *n)),
+                Ok(Settable::Event(e)) => p.events.push((e, *n != 0)),
                 // `goal.q.find_key`: a goal already ended (1 succeeded, -1 failed) or not (0)
-                p.goals.push((who.to_string(), goal.to_string(), n.signum()));
-            } else if let Some((who, thing)) = id.split_once('.').filter(|(w, t)| self.script.character(w).is_some() && self.script.things.iter().any(|d| d.id == *t)) {
+                Ok(Settable::Goal { who, id }) => p.goals.push((who, id, n.signum())),
                 // `q.key` is how conditions name what someone has
-                p.holdings.push((who.to_string(), thing.to_string(), *n));
-            } else {
-                unused.push(format!("--set {}: the story has no property or event called '{}'", id, id));
+                Ok(Settable::Has { who, thing }) => p.holdings.push((who, thing, *n)),
+                Ok(_) => unused.push(format!("--set {}: a starting state cannot set this yet", id)),
+                Err(e) => unused.push(format!("--set {}: {}", id, e)),
             }
         }
         if let Some(t) = time {
@@ -1092,25 +1088,20 @@ impl Game {
     fn apply_preset(&mut self) {
         let Some(p) = &self.preset else { return };
         for (id, n) in &p.vars {
-            self.vm.vars.insert(id.clone(), *n);
+            self.vm.apply_set(&self.script, &Settable::Var(id.clone()), *n);
         }
         for (e, on) in &p.events {
-            if *on {
-                self.vm.events.insert(e.clone());
-            } else {
-                self.vm.events.remove(e);
-            }
+            self.vm.apply_set(&self.script, &Settable::Event(e.clone()), *on as i32);
         }
         if let Some(m) = p.clock {
             // the time of day on the first day
             self.vm.clock = m;
         }
         for (who, thing, n) in &p.holdings {
-            let n = self.script.things.iter().find(|d| d.id == *thing).map_or(*n, |d| d.fit(*n));
-            self.vm.holdings.insert((who.clone(), thing.clone()), n);
+            self.vm.apply_set(&self.script, &Settable::Has { who: who.clone(), thing: thing.clone() }, *n);
         }
         for (who, goal, status) in &p.goals {
-            self.vm.set_goal_status(&self.script, who, goal, *status);
+            self.vm.apply_set(&self.script, &Settable::Goal { who: who.clone(), id: goal.clone() }, *status);
         }
     }
 

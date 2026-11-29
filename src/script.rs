@@ -554,7 +554,8 @@ pub fn time_text(minutes: i32) -> String {
 /// many times it was made), `visited.<place>` (arrivals there by the map),
 /// `spot.<place>.<id>` (1 once that hotspot's thing was taken) and
 /// `seen.<scene>` (how many times that cutscene has played). The second part
-/// returned is the character, quest, recipe, place or scene named.
+/// returned is the character, quest, recipe, place or scene named. (These
+/// names are listed in `SPECIAL_VARS`.)
 pub fn special_var(name: &str) -> Option<(&str, &str)> {
     if name == "clock" || name == "day" {
         return Some((name, ""));
@@ -586,6 +587,99 @@ pub fn special_var(name: &str) -> Option<(&str, &str)> {
     let (who, thing) = name.split_once('.')?;
     (valid_id(who) && valid_id(thing)).then_some(("has", who))
 }
+
+/// The names `special_var` takes, as written in a condition, and what
+/// they read (for the docs and the help).
+#[allow(dead_code)] // (a table for the docs: only the tests read it so far)
+pub const SPECIAL_VARS: &[(&str, &str)] = &[
+    ("clock", "minutes after midnight"),
+    ("day", "the day: 1, 2, ..."),
+    ("event.<name>", "1 while that event is on, else 0"),
+    ("@<who>", "1 while that character is in the place the story is in"),
+    ("@<who>.<place>", "1 while that character is in that place"),
+    ("<who>.<thing>", "how much of an attribute, item or piece of information that character has"),
+    ("goal.<who>.<id>", "0 not ended yet, 1 succeeded, -1 failed"),
+    ("quest.<id>", "0 not taken, 1 under way, 2 succeeded, -1 failed"),
+    ("quest.<id>.<objective>", "1 once met, else 0"),
+    ("crafted.<recipe>", "how many times it has been made"),
+    ("visited.<place>", "how many times the player has arrived there by the map"),
+    ("spot.<place>.<id>", "1 once that hotspot's thing has been taken"),
+    ("seen.<scene>", "how many times that cutscene has played"),
+];
+
+/// Every kind of line a story file can hold, by the word it starts with,
+/// with an example of each (for the docs and the help). Top-level lines
+/// come first, then what goes in a scene. The examples name a character
+/// `q`, their goal `fetch`, a quest `find` and a hotspot `yard key`.
+#[allow(dead_code)] // (a table for the docs: only the tests read it so far)
+pub const LINE_KEYWORDS: &[(&str, &str)] = &[
+    ("title", "title The Long Night | A story below stairs"),
+    ("character", "character q | Quince | #c8b4ff | quince | hair=red"),
+    ("player", "player q"),
+    ("var", "var trust | Trust | 0 | meter=5 good character=q"),
+    ("attribute", "attribute strength | Strength | 1"),
+    ("item", "item key | Brass key | 0 | hidden | opens the study"),
+    ("info", "info secret | The secret"),
+    ("holds", "holds q | gold 5 | key"),
+    ("model", "model q | quince.glb | 1.2"),
+    ("clock", "clock 07:00 | 2"),
+    ("schedule", "schedule q | 07:00 hall breakfast | 22:00 away"),
+    ("interrupt", "interrupt q | event alarm | hall | runs to look"),
+    ("goal", "goal q fetch | Fetch the key | when trust >= 1 | done q.key >= 1 | fail event.dawn == 1 | by 18:00"),
+    ("step", "step q fetch | take key 1 from m"),
+    ("on", "on q fetch done | add trust 1 | event key_found on"),
+    ("cheat", "cheat ROSEBUD | All the keys | grant key 5 to q | add trust 3"),
+    ("quest", "quest find | Find the brass key | when trust >= 1 | done q.key >= 1 | fail event.dawn == 1 | by 18:00"),
+    ("about", "about find | Quince lost the key in the pantry."),
+    ("objective", "objective find get_key | Find the brass key | done q.key >= 1 | after | optional"),
+    ("on", "on quest find done | add trust 1"),
+    ("recipe", "recipe disguise | A disguise | needs cloth 2, thread 1 | tools needle | makes disguise 1 | at workshop | takes 30 | known trust >= 1 | then add trust 1"),
+    ("map", "map Halcyon Reach | image vista | roam trust >= 0"),
+    ("map_place", "map_place yard | The yard | 0.30 0.60 | scene yard_visit | show trust >= 0 | open trust >= 1 | minutes 10 | note Locked."),
+    ("map_path", "map_path yard hall"),
+    ("spot", "spot yard key | The key | 0.40 0.30 0.10 0.12 | look It glints. | take key 1 | show trust >= 0 | go hall"),
+    ("use", "use yard key | coin | when trust >= 1 | say It turns. | goto hall | add trust 1 | consume"),
+    ("talk", "talk q | yard | q_chat | when trust >= 1"),
+    ("render", "render ballroom 3d"),
+    ("track", "track theme | Main theme | 120 | a slow waltz"),
+    ("chapter", "chapter Act One | 120 80 | the first night"),
+    ("*", "*start"),
+    ("#", "# a note to yourself"),
+    ("# @chapter", "# @chapter Act One"),
+    ("# @pos", "# @pos 120 80"),
+    ("cutscene", "cutscene trust >= 3 | every | priority 2"),
+    ("bg", "bg hall"),
+    ("music", "music theme"),
+    ("show", "show q happy left"),
+    ("hide", "hide left"),
+    ("<who>:", "q: Good evening."),
+    ("choice", "choice"),
+    ("-", "- [trust >= 1] Ask about the key => ask"),
+    ("add", "add trust 1"),
+    ("set", "set trust 0"),
+    ("if", "if trust >= 2 goto ask"),
+    ("goto", "goto ask"),
+    ("card", "card Chapter Two | The next morning"),
+    ("end", "end The End | You found the key."),
+    ("time", "time 09:30"),
+    ("pass", "pass 30"),
+    ("event", "event alarm on"),
+    ("give", "give q m key 2"),
+    ("copy", "copy q m secret"),
+    ("grant", "grant q key 1"),
+    ("trade", "trade m q gold 3 for key 1"),
+    ("quest", "quest start find"),
+    ("quest", "quest meet find get_key"),
+    ("travel", "travel"),
+    ("explore", "explore yard"),
+    ("return", "return"),
+    ("camera", "camera 0.3 0.5 1.4 | 2"),
+    ("shake", "shake 0.5 | 6"),
+    ("letterbox", "letterbox on"),
+    ("wait", "wait 1.5"),
+    ("fade", "fade black | 1"),
+    ("walk", "walk q right | 1.5"),
+];
 
 /// A story property (variable): something choices change and conditions test.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2471,8 +2565,9 @@ impl Doc {
         out
     }
 
-    /// The place an Explore block (item `ii` of scene `si`) explores: the one
-    /// it names, else the last background set before it in its scene (none:
+    /// The place an Explore block (item `ii` of scene `si`) explores, or any
+    /// other block is shown over: the one an Explore names, else the last
+    /// background set before it in its scene (none:
     /// wherever the story was when it came there, which cannot be told here).
     fn explore_place(&self, si: usize, ii: usize) -> Option<String> {
         let items = &self.scenes[si].items;
@@ -2745,6 +2840,7 @@ impl Doc {
         }
         self.adventure_problems(&push, &vars, &labels, bgs);
         self.spot_problems(&push, &vars, &labels, bgs);
+        self.unseen_problems(&push);
         for c in self.characters.iter().filter(|c| !c.model.is_empty() && c.model != "figure" && !crate::places::model_file(&c.model)) {
             push("error", "", None, format!("{}'s 3D model '{}' should be 'figure' or a .glb/.gltf file name", c.id, c.model));
         }
@@ -3171,6 +3267,32 @@ pub struct Script {
     pub cutscenes: Vec<(String, CutsceneDef)>,
 }
 
+/// Something a starting state or the console can set, as `Script::settable`
+/// finds it in the story (see `Vm::apply_set` for what the numbers mean).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settable {
+    /// A story property.
+    Var(String),
+    /// An event, by its bare name: on for any number but 0.
+    Event(String),
+    /// A character's goal: 0 not ended, 1 succeeded, -1 failed.
+    Goal { who: String, id: String },
+    /// How much of a thing a character has.
+    Has { who: String, thing: String },
+    /// The player's quest: 0 not taken up, 1 under way, 2 succeeded, -1 failed.
+    Quest(String),
+    /// A quest's objective: met for any number but 0.
+    Objective { quest: String, id: String },
+    /// Arrivals at a map place.
+    Visited(String),
+    /// How many times a recipe has been made.
+    Crafted(String),
+    /// How many times a cutscene has played.
+    Seen(String),
+    /// A hotspot whose thing has been taken (1).
+    Spot { place: String, id: String },
+}
+
 /// A 64-bit FNV-1a hash: a cheap, stable fingerprint for saves and read lines.
 pub fn fnv(bytes: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -3535,6 +3657,37 @@ impl Doc {
     }
 
     /// What is wrong with the hotspots, what using things on them does, and who can be talked to.
+    /// What the story asks for that the player would never see: meters past
+    /// the four the screen has room for, hotspots and exploring in a place
+    /// shown in 3D (which shows its painting to explore), and camera, shake
+    /// and walk blocks over a 3D place (which they do not move).
+    fn unseen_problems(&self, push: &dyn Fn(&'static str, &str, Option<usize>, String)) {
+        let meters: Vec<&str> = self.vars.iter().filter(|v| v.meter > 0).map(|v| v.id.as_str()).collect();
+        if meters.len() > 4 {
+            push("warning", "", None, format!("only the first four meters are shown on screen ({} are not)", meters[4..].join(", ")));
+        }
+        let explore_3d = |place: &str| format!("place {} is 3D, but exploring it shows its painting", place);
+        let mut told = BTreeSet::new();
+        for (si, scene) in self.scenes.iter().enumerate() {
+            for (i, item) in scene.items.iter().enumerate() {
+                let staged = matches!(item, Item::Camera { .. } | Item::Shake { .. } | Item::Walk { .. });
+                if !staged && !matches!(item, Item::Explore { .. }) {
+                    continue;
+                }
+                let Some(place) = self.explore_place(si, i).filter(|p| self.is_3d(p)) else { continue };
+                if staged {
+                    push("warning", &scene.label, Some(i), format!("camera/shake/walk have no effect in the 3D place {}", place));
+                } else if told.insert(place.clone()) {
+                    push("warning", &scene.label, Some(i), explore_3d(&place));
+                }
+            }
+        }
+        let spotted: BTreeSet<&str> = self.spots.iter().map(|sp| sp.place.as_str()).filter(|p| self.is_3d(p) && !told.contains(*p)).collect();
+        for place in spotted {
+            push("warning", "", None, explore_3d(place));
+        }
+    }
+
     fn spot_problems(&self, push: &dyn Fn(&'static str, &str, Option<usize>, String), vars: &HashSet<&str>, labels: &HashSet<&str>, bgs: &[&str]) {
         let error = |msg: String| push("error", "", None, msg);
         let warn = |msg: String| push("warning", "", None, msg);
@@ -3820,6 +3973,50 @@ impl Script {
         let actions = actions.chain(self.spots.iter().flat_map(|sp| &sp.uses).flat_map(|u| &u.effects));
         names.extend(actions.filter(|a| a.act == "event" && !a.var.is_empty()).map(|a| a.var.clone()));
         names
+    }
+
+    /// What a name given from outside the story (a starting state, the
+    /// console) can set, checked against what the story has. Takes the
+    /// names conditions use: a property, `event.x` (or just `x`) for an
+    /// event, `goal.<who>.<id>`, `<who>.<thing>`, `quest.<id>`,
+    /// `quest.<id>.<objective>`, `visited.<place>`, `crafted.<recipe>`,
+    /// `seen.<cutscene>` and `spot.<place>.<id>`.
+    pub fn settable(&self, id: &str) -> Result<Settable, String> {
+        if self.var_def(id).is_some() {
+            return Ok(Settable::Var(id.to_string()));
+        }
+        let events = self.event_names();
+        let event = id.strip_prefix("event.").unwrap_or(id);
+        if events.contains(event) {
+            return Ok(Settable::Event(event.to_string()));
+        }
+        if let Some(found) = self.special_settable(id) {
+            return Ok(found);
+        }
+        // `q.key` is how conditions name what someone has
+        if let Some((who, thing)) = id.split_once('.').filter(|(w, t)| self.character(w).is_some() && self.things.iter().any(|d| d.id == *t)) {
+            return Ok(Settable::Has { who: who.to_string(), thing: thing.to_string() });
+        }
+        Err(format!("the story has no property, event, goal, quest, objective, place, recipe, cutscene or hotspot called '{}'", id))
+    }
+
+    /// The part of `settable` for the names with a prefix of their own
+    /// (`goal.`, `quest.`, `visited.`, `crafted.`, `seen.`, `spot.`), when
+    /// they name something the story has.
+    fn special_settable(&self, id: &str) -> Option<Settable> {
+        let (kind, rest) = id.split_once('.')?;
+        let two = rest.split_once('.');
+        let own = |s: &str| s.to_string();
+        match (kind, two) {
+            ("goal", Some((who, goal))) if self.goal(who, goal).is_some() => Some(Settable::Goal { who: own(who), id: own(goal) }),
+            ("quest", None) if self.quest(rest).is_some() => Some(Settable::Quest(own(rest))),
+            ("quest", Some((quest, o))) if self.quest(quest).map_or(false, |q| q.objectives.iter().any(|ob| ob.id == o)) => Some(Settable::Objective { quest: own(quest), id: own(o) }),
+            ("visited", None) if self.map.as_ref().map_or(false, |m| m.places.iter().any(|p| p.place == rest)) => Some(Settable::Visited(own(rest))),
+            ("crafted", None) if self.recipe(rest).is_some() => Some(Settable::Crafted(own(rest))),
+            ("seen", None) if self.cutscenes.iter().any(|(label, _)| label == rest) => Some(Settable::Seen(own(rest))),
+            ("spot", Some((place, spot))) if self.spots.iter().any(|sp| sp.place == place && sp.id == spot) => Some(Settable::Spot { place: own(place), id: own(spot) }),
+            _ => None,
+        }
     }
 
     pub fn character(&self, id: &str) -> Option<&CharDef> {
@@ -4530,6 +4727,63 @@ impl Vm {
         }
         self.check_quests(s);
         true
+    }
+
+    /// Set something `Script::settable` found to `n`, as a starting state or
+    /// the console does. A quest is taken up at 1, succeeds at 2 or more
+    /// and fails below 0, each with what follows from it (0 forgets it); an
+    /// objective is met for any number but 0 (0 forgets it); an event is on
+    /// for any number but 0; a goal ends by the sign of `n`; what someone
+    /// has is kept within what the thing allows; the rest are set as given.
+    pub fn apply_set(&mut self, s: &Script, what: &Settable, n: i32) {
+        match what {
+            Settable::Var(id) => {
+                self.vars.insert(id.clone(), n);
+            }
+            Settable::Event(e) if n != 0 => {
+                self.events.insert(e.clone());
+            }
+            Settable::Event(e) => {
+                self.events.remove(e);
+            }
+            Settable::Goal { who, id } => {
+                self.set_goal_status(s, who, id, n.signum());
+            }
+            Settable::Has { who, thing } => {
+                let n = s.things.iter().find(|d| d.id == *thing).map_or(n, |d| d.fit(n));
+                self.holdings.insert((who.clone(), thing.clone()), n);
+            }
+            Settable::Quest(id) => match n {
+                0 => {
+                    self.vars.remove(&format!("quest.{}", id));
+                    self.quest_due.remove(id);
+                }
+                1 => {
+                    self.start_quest(s, id);
+                }
+                _ => {
+                    self.finish_quest(s, id, n > 0);
+                }
+            },
+            Settable::Objective { quest, id } if n != 0 => {
+                self.meet_objective(s, quest, id);
+            }
+            Settable::Objective { quest, id } => {
+                self.vars.remove(&format!("quest.{}.{}", quest, id));
+            }
+            Settable::Visited(place) => {
+                self.vars.insert(format!("visited.{}", place), n);
+            }
+            Settable::Crafted(recipe) => {
+                self.vars.insert(format!("crafted.{}", recipe), n);
+            }
+            Settable::Seen(scene) => {
+                self.vars.insert(format!("seen.{}", scene), n);
+            }
+            Settable::Spot { place, id } => {
+                self.vars.insert(format!("spot.{}.{}", place, id), n);
+            }
+        }
     }
 
     /// A quest ends: what follows from it is done (by the player), and the player is told.
@@ -7093,5 +7347,139 @@ end Cellar | .
         let mut vm = begun(&s);
         vm.jump(&s, "r");
         assert!(matches!(vm.next(&s), Some((_, Cmd::Say { text, .. })) if text == "After."));
+    }
+
+    /// A small story with one of everything `Script::settable` can name.
+    const SETTABLE: &str = "clock 08:00 | 1\ncharacter q | Quince\ncharacter p | Pip\nplayer p\nitem key | Key\nvar trust | Trust\n\
+        goal q fetch | Fetch | done q.key >= 1\nquest find | Find the key | by 10:00\nobjective find get_key | Get the key\non quest find done | add trust 5 | event found\n\
+        recipe disguise | A disguise | needs key 1 | makes key 1\nmap Town\nmap_place yard | The yard | 0.5 0.5 | scene start\n\
+        spot yard key | The key | 0.1 0.1 0.2 0.2 | take key 1\n\
+        *start\nevent alarm on\nn: Hello.\nend The End | Done.\n*seen_it\ncutscene trust >= 9\nn: A cutscene.\nreturn\n";
+
+    fn settable_story() -> Script {
+        let (doc, errors) = Doc::parse(SETTABLE);
+        assert!(errors.is_empty(), "{:#?}", errors);
+        Script::compile(&doc)
+    }
+
+    #[test]
+    fn settable_names_only_what_the_story_has() {
+        let s = settable_story();
+        let own = |t: &str| t.to_string();
+        let good = [
+            ("trust", Settable::Var(own("trust"))),
+            ("event.alarm", Settable::Event(own("alarm"))),
+            ("alarm", Settable::Event(own("alarm"))),
+            // (an event only a quest's outcome turns on counts too)
+            ("event.found", Settable::Event(own("found"))),
+            ("goal.q.fetch", Settable::Goal { who: own("q"), id: own("fetch") }),
+            ("q.key", Settable::Has { who: own("q"), thing: own("key") }),
+            ("quest.find", Settable::Quest(own("find"))),
+            ("quest.find.get_key", Settable::Objective { quest: own("find"), id: own("get_key") }),
+            ("visited.yard", Settable::Visited(own("yard"))),
+            ("crafted.disguise", Settable::Crafted(own("disguise"))),
+            ("seen.seen_it", Settable::Seen(own("seen_it"))),
+            ("spot.yard.key", Settable::Spot { place: own("yard"), id: own("key") }),
+        ];
+        for (id, want) in good {
+            assert_eq!(s.settable(id), Ok(want), "{}", id);
+        }
+        let bad = ["trsut", "event.alram", "goal.q.fecth", "q.kye", "quest.fnd", "quest.find.nosuch", "quest.q.nosuch", "visited.hall", "crafted.dsguise", "seen.start", "spot.yard.door", "spot.yard"];
+        for id in bad {
+            let e = s.settable(id).unwrap_err();
+            assert_eq!(e, format!("the story has no property, event, goal, quest, objective, place, recipe, cutscene or hotspot called '{}'", id));
+        }
+    }
+
+    #[test]
+    fn apply_set_moves_quests_on_with_what_follows() {
+        let s = settable_story();
+        let mut vm = Vm::new(&s);
+        vm.apply_set(&s, &Settable::Quest("find".into()), 1);
+        assert_eq!((vm.quest_status("find"), vm.quest_due.get("find").copied()), (1, Some(10 * 60)));
+        vm.apply_set(&s, &Settable::Quest("find".into()), 0);
+        assert_eq!((vm.quest_status("find"), vm.quest_due.get("find")), (0, None));
+        vm.apply_set(&s, &Settable::Quest("find".into()), 2);
+        assert_eq!((vm.quest_status("find"), vm.var("trust"), vm.events.contains("found")), (2, 5, true));
+        let mut vm = Vm::new(&s);
+        vm.apply_set(&s, &Settable::Quest("find".into()), -1);
+        assert_eq!((vm.quest_status("find"), vm.var("trust")), (-1, 0));
+        // an objective, and the counts and hotspots
+        let mut vm = Vm::new(&s);
+        vm.apply_set(&s, &Settable::Objective { quest: "find".into(), id: "get_key".into() }, 1);
+        assert!(vm.objective_met("find", "get_key"));
+        vm.apply_set(&s, &Settable::Visited("yard".into()), 2);
+        vm.apply_set(&s, &Settable::Crafted("disguise".into()), 3);
+        vm.apply_set(&s, &Settable::Seen("seen_it".into()), 1);
+        vm.apply_set(&s, &Settable::Spot { place: "yard".into(), id: "key".into() }, 1);
+        let read = |n: &str| vm.value(&s, n);
+        assert_eq!((read("visited.yard"), read("crafted.disguise"), read("seen.seen_it"), read("spot.yard.key")), (2, 3, 1, 1));
+        assert!(vm.spots_here(&s, "yard").is_empty());
+        // ... and what a starting state always could set
+        vm.apply_set(&s, &Settable::Var("trust".into()), 4);
+        vm.apply_set(&s, &Settable::Event("alarm".into()), 1);
+        vm.apply_set(&s, &Settable::Goal { who: "q".into(), id: "fetch".into() }, -3);
+        vm.apply_set(&s, &Settable::Has { who: "q".into(), thing: "key".into() }, 2);
+        assert_eq!((vm.var("trust"), vm.events.contains("alarm"), vm.goal_status(&s, "q", "fetch"), vm.has(&s, "q", "key")), (4, true, -1, 2));
+        vm.apply_set(&s, &Settable::Event("alarm".into()), 0);
+        assert!(!vm.events.contains("alarm"));
+    }
+
+    fn warnings(src: &str) -> Vec<String> {
+        let (doc, errors) = Doc::parse(src);
+        assert!(errors.is_empty(), "{:#?}", errors);
+        problems(&doc).into_iter().filter(|p| p.level == "warning").map(|p| p.msg).collect()
+    }
+
+    #[test]
+    fn meters_past_the_fourth_are_pointed_out() {
+        let four = "var a | A | 0 | meter=3\nvar b | B | 0 | meter=3\nvar c | C | 0 | meter=3\nvar d | D | 0 | meter=3\n";
+        let ending = "*start\nn: Hello.\nend The End | Done.\n";
+        let says = |w: &[String]| w.iter().filter(|m| m.contains("meters are shown")).cloned().collect::<Vec<_>>();
+        assert!(says(&warnings(&format!("{}{}", four, ending))).is_empty());
+        let six = format!("{}var e | E | 0 | meter=3\nvar f | F | 0\nvar g | G | 0 | meter=2\n{}", four, ending);
+        assert_eq!(says(&warnings(&six)), ["only the first four meters are shown on screen (e, g are not)"]);
+    }
+
+    #[test]
+    fn exploring_a_3d_place_is_pointed_out() {
+        let story = |render: &str| {
+            format!(
+                "{}spot study key | The key | 0.1 0.1 0.2 0.2 | go done\nspot ballroom vase | A vase | 0.1 0.1 0.2 0.2 | go done\n*start\nbg study\nexplore\n*done\nn: Hello.\nend The End | Done.\n",
+                render
+            )
+        };
+        let says = |w: Vec<String>| w.into_iter().filter(|m| m.contains("is 3D")).collect::<Vec<_>>();
+        assert!(says(warnings(&story(""))).is_empty());
+        assert_eq!(says(warnings(&story("render study 3d\n"))), ["place study is 3D, but exploring it shows its painting"]);
+        // (a place with hotspots that no explore names is still told of, once)
+        assert_eq!(says(warnings(&story("render 3d\n"))), ["place study is 3D, but exploring it shows its painting", "place ballroom is 3D, but exploring it shows its painting"]);
+    }
+
+    #[test]
+    fn staging_over_a_3d_place_is_pointed_out() {
+        let story = |render: &str| format!("character q | Quince | #c8b4ff | {}\n{}*start\nbg study\nshow q neutral left\ncamera 0.5 0.5 2 | 1\nshake 0.5 | 6\nwalk q right | 1\nfade black | 1\nn: Hello.\nend The End | Done.\n", crate::art::SPRITES[0], render);
+        let says = |w: Vec<String>| w.into_iter().filter(|m| m.contains("no effect")).collect::<Vec<_>>();
+        assert!(says(warnings(&story(""))).is_empty());
+        assert_eq!(says(warnings(&story("render study 3d\n"))), ["camera/shake/walk have no effect in the 3D place study"; 3]);
+    }
+
+    #[test]
+    fn every_line_keyword_example_is_understood() {
+        let before = "character q | Quince\ngoal q fetch | Fetch\nquest find | Find\nspot yard key | Key | 0.1 0.1 0.1 0.1\n*start\n";
+        for (keyword, example) in LINE_KEYWORDS {
+            assert!(*keyword == "<who>:" || example.starts_with(keyword), "{} / {}", keyword, example);
+            // (an option goes under a choice)
+            let lead = if example.starts_with("- ") { "choice\n" } else { "" };
+            let (doc, errors) = Doc::parse(&format!("{}{}{}\n", before, lead, example));
+            assert!(errors.is_empty(), "{}: {:#?}", example, errors);
+            let p = problems(&doc);
+            assert!(!p.iter().any(|p| p.msg.contains("could not be understood")), "{}: {:#?}", example, p);
+        }
+        // every pattern SPECIAL_VARS lists is a name special_var takes
+        for (pattern, _) in SPECIAL_VARS {
+            let name = pattern.replace("<who>", "q").replace("<thing>", "key").replace(['<', '>'], "");
+            assert!(special_var(&name).is_some(), "{}", pattern);
+        }
     }
 }
