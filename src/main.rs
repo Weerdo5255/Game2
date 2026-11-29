@@ -510,6 +510,11 @@ fn windowed(mut game: Game, size: (usize, usize)) -> Result<(), minifb::Error> {
             erase: window.is_key_pressed(Key::Backspace, KeyRepeat::Yes),
             stats: pressed(&[Key::T]),
             journal: pressed(&[Key::J]),
+            decisions: pressed(&[Key::L]),
+            page_up: pressed(&[Key::PageUp]),
+            page_down: pressed(&[Key::PageDown]),
+            home: pressed(&[Key::Home]),
+            end: pressed(&[Key::End]),
             craft: pressed(&[Key::C]),
             // (M is the map in a story that has one, the sound otherwise)
             map: pressed(&[Key::M]),
@@ -617,6 +622,10 @@ fn headless(mut game: Game, picks: Vec<usize>, shots: Option<String>, start: &st
                     game.var("favor"),
                     game.var("trust")
                 );
+                // every decision the run made, in order, as the page at the end lists them
+                for line in game.decision_lines() {
+                    println!("decision: {}", line);
+                }
                 return;
             }
             "title" => return,

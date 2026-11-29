@@ -65,6 +65,14 @@ pub struct Input {
     /// Open the Stats screen, and the Journal.
     pub stats: bool,
     pub journal: bool,
+    /// Open the page of the decisions made this run (at an ending, and from the journal).
+    pub decisions: bool,
+    /// Page Up and Page Down, Home and End: a page, or to the top or bottom, on a long page.
+    /// (Page Up also sets `scroll`, and Page Down `down`, for the screens that only step.)
+    pub page_up: bool,
+    pub page_down: bool,
+    pub home: bool,
+    pub end: bool,
     /// Open the crafting screen; open the map (in a story that has one, where the
     /// same key otherwise turns the sound off and on).
     pub craft: bool,
@@ -311,6 +319,142 @@ pub struct Preset {
     pub goals: Vec<(String, String, i32)>,
 }
 
+/// What sort of thing an entry of the decision log records: a choice, or
+/// one of the player's lesser decisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DecisionKind {
+    Choice,
+    /// A place gone to on the map (at a travel block, or roaming).
+    Travel,
+    /// Something made at the workbench, or by putting two items together.
+    Made,
+    QuestTaken,
+    QuestDone,
+    QuestFailed,
+    /// Someone talked to while exploring a place.
+    Talk,
+    /// A cheat code or a console command.
+    Cheat,
+}
+
+impl DecisionKind {
+    const ALL: [DecisionKind; 8] = [DecisionKind::Choice, DecisionKind::Travel, DecisionKind::Made, DecisionKind::QuestTaken, DecisionKind::QuestDone, DecisionKind::QuestFailed, DecisionKind::Talk, DecisionKind::Cheat];
+
+    /// Its name in a save file and in a headless run's log.
+    fn tag(self) -> &'static str {
+        match self {
+            DecisionKind::Choice => "choice",
+            DecisionKind::Travel => "travel",
+            DecisionKind::Made => "made",
+            DecisionKind::QuestTaken => "quest_taken",
+            DecisionKind::QuestDone => "quest_done",
+            DecisionKind::QuestFailed => "quest_failed",
+            DecisionKind::Talk => "talk",
+            DecisionKind::Cheat => "cheat",
+        }
+    }
+
+    fn from_tag(tag: &str) -> Option<DecisionKind> {
+        DecisionKind::ALL.into_iter().find(|k| k.tag() == tag)
+    }
+
+    /// How the page names it, before what it was ("Went to: The study").
+    fn words(self) -> &'static str {
+        match self {
+            DecisionKind::Choice => "Chose",
+            DecisionKind::Travel => "Went to",
+            DecisionKind::Made => "Made",
+            DecisionKind::QuestTaken => "Took up the quest",
+            DecisionKind::QuestDone => "Completed the quest",
+            DecisionKind::QuestFailed => "Failed the quest",
+            DecisionKind::Talk => "Talked to",
+            DecisionKind::Cheat => "Cheat",
+        }
+    }
+}
+
+/// One decision the player made, kept in order for the log shown at the end.
+#[derive(Clone, Debug, PartialEq)]
+struct Decision {
+    kind: DecisionKind,
+    /// The chapter card last shown ("" before any) and the scene it was made in.
+    /// (Only words: a scene an edited story no longer has is still shown as it was.)
+    chapter: String,
+    scene: String,
+    /// The story's clock then, in a story that keeps one.
+    clock: Option<i32>,
+    /// For a choice: who said the last line before it (a speaker id) and what was said.
+    who: String,
+    asked: String,
+    /// What was picked, gone to, made, taken up, talked to or typed.
+    text: String,
+    /// For a choice: the options not picked.
+    others: Vec<String>,
+}
+
+/// A field of a save line, with the bar that parts the fields (and the backslash) escaped.
+fn save_field(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('|', "\\/").replace('\n', " ")
+}
+
+/// A field of a save line, read back.
+fn read_field(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('/') => out.push('|'),
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
+impl Decision {
+    /// As a save file keeps it (after "decision="): its fields parted by bars.
+    fn save_text(&self) -> String {
+        let clock = self.clock.map_or(String::new(), |c| c.to_string());
+        let mut fields = vec![self.kind.tag().to_string(), save_field(&self.chapter), save_field(&self.scene), clock, save_field(&self.who), save_field(&self.asked), save_field(&self.text)];
+        fields.extend(self.others.iter().map(|o| save_field(o)));
+        fields.join("|")
+    }
+
+    /// Read back from a save; none for a line that is not one (from a newer game, or damaged).
+    fn from_save_text(text: &str) -> Option<Decision> {
+        let parts: Vec<String> = text.split('|').map(read_field).collect();
+        let [kind, chapter, scene, clock, who, asked, said] = parts.get(..7)? else { return None };
+        Some(Decision {
+            kind: DecisionKind::from_tag(kind)?,
+            chapter: chapter.clone(),
+            scene: scene.clone(),
+            clock: clock.parse().ok(),
+            who: who.clone(),
+            asked: asked.clone(),
+            text: said.clone(),
+            others: parts[7..].to_vec(),
+        })
+    }
+}
+
+/// A line of the decisions page: where it starts, a chapter's name or not, its words and colour, a
+/// speaker's name in their colour before the words, a band behind it (the
+/// option picked), and the time it was, at the right.
+struct DecisionRow {
+    x: i32,
+    /// The name of a chapter, over its decisions.
+    head: bool,
+    name: Option<(String, u32)>,
+    text: String,
+    col: u32,
+    band: bool,
+    stamp: String,
+}
+
 /// A screen over the game that has the keys while it is open.
 enum Menu {
     Settings { sel: usize },
@@ -325,6 +469,9 @@ enum Menu {
     Craft { sel: usize, said: Option<(String, bool)> },
     /// The map opened to roam (M), this place picked: it can be closed again.
     Map { sel: usize },
+    /// The decisions made this run, scrolled this many lines down; opened from
+    /// the journal (on this tab), it goes back there when it closes.
+    Decisions { scroll: usize, journal: Option<usize> },
 }
 
 /// What a save file holds, read but not yet put in place.
@@ -344,6 +491,9 @@ struct Loaded {
     reveal: bool,
     /// How the picture was left: the camera (across, down, zoom), the bars, the veil and its colour.
     stage: Option<([f32; 3], f32, f32, u32)>,
+    /// The decisions made so far, and the chapter it was in.
+    decisions: Vec<Decision>,
+    chapter: String,
 }
 
 struct Slot {
@@ -469,6 +619,10 @@ pub struct Game {
     staging: Staging,
     /// The item in hand and what is lit while a place is explored.
     exploring: Exploring,
+    /// Every decision the player has made this run, in order (kept in its saves).
+    decisions: Vec<Decision>,
+    /// The title of the chapter card last shown this run, which the decisions are grouped under.
+    chapter: String,
 }
 
 impl Game {
@@ -846,6 +1000,8 @@ impl Game {
             cheat_counted: false,
             staging: Staging::default(),
             exploring: Exploring::default(),
+            decisions: Vec::new(),
+            chapter: String::new(),
         }
     }
 
@@ -1090,6 +1246,8 @@ impl Game {
         self.stats = Stats::default();
         self.lifetime.runs += 1;
         self.rumours.clear();
+        self.decisions.clear();
+        self.chapter.clear();
         self.reveal_goals = false;
         self.reveal = false;
         self.cheat_counted = false;
@@ -1203,7 +1361,11 @@ impl Game {
     /// Choose option `i` of the current choice (clamped).
     pub fn pick(&mut self, i: usize) {
         if let Mode::Choice { opts, .. } = &self.mode {
-            let (lines, target) = opts[i.min(opts.len() - 1)].clone();
+            let at = i.min(opts.len() - 1);
+            let (lines, target) = opts[at].clone();
+            let others = opts.iter().enumerate().filter(|(k, _)| *k != at).map(|(_, (l, _))| l.join(" ")).collect();
+            let (who, asked) = self.last_said();
+            self.decide(Decision { who, asked, others, ..self.decision(DecisionKind::Choice, &lines.join(" ")) });
             self.remember(CHOSE, format!("chose: {}", lines.join(" ")));
             self.count(|s| s.choices += 1);
             self.dirty = true;
@@ -1244,6 +1406,17 @@ impl Game {
                 self.goal_log.push(format!("{}note {}", when, n.text));
             } else {
                 self.goal_log.push(format!("{}{} {} {}", when, n.who, n.goal, n.kind));
+            }
+            // the player's quests taken up and ended go into the decision log
+            let quest = match n.kind {
+                "quest_taken" => Some(DecisionKind::QuestTaken),
+                "quest_done" => Some(DecisionKind::QuestDone),
+                "quest_failed" => Some(DecisionKind::QuestFailed),
+                _ => None,
+            };
+            if let Some(kind) = quest {
+                let title = self.script.quests.iter().find(|q| q.id == n.goal && !q.title.is_empty()).map_or(n.goal.clone(), |q| q.title.clone());
+                self.decide(self.decision(kind, &title));
             }
             match n.kind {
                 "done" => self.count(|s| s.goals_done += 1),
@@ -1464,6 +1637,8 @@ impl Game {
                 Cmd::Card(title, sub) => {
                     self.reset_scene();
                     self.cur_pc = i;
+                    // (the decisions from here on are this chapter's)
+                    self.chapter = title.clone();
                     self.mode = Mode::Card { title, sub, t: 0.0 };
                     // a new chapter: saved, so that it can be played from again
                     self.save_to("auto", true);
@@ -1561,6 +1736,13 @@ impl Game {
         if self.reveal {
             s += "reveal=1\n";
         }
+        // the decisions made so far, for the log at the end, and the chapter they are in
+        if !self.chapter.is_empty() {
+            s += &format!("chapter={}\n", self.chapter.replace('\n', " "));
+        }
+        for d in &self.decisions {
+            s += &format!("decision={}\n", d.save_text());
+        }
         // this run's numbers, cheated or not, go where it goes
         s += &self.stats.to_text("stat.");
         Some(s)
@@ -1644,7 +1826,7 @@ impl Game {
         let keys = save_pairs(text);
         let (pc, note) = self.resume_point(&keys)?;
         let stats = Stats::from_pairs(&keys, "stat.");
-        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false, stage: None };
+        let mut l = Loaded { pc, vm: Vm::new(&self.script), bg: String::new(), music: String::new(), slots: [None, None, None], dismissed: HashSet::new(), note, stats, rumours: Vec::new(), reveal_goals: false, reveal: false, stage: None, decisions: Vec::new(), chapter: String::new() };
         let vm = &mut l.vm;
         for (k, v) in keys {
             if k.starts_with("stat.") {
@@ -1654,6 +1836,11 @@ impl Game {
                 if let (Some(who), Some(goal), Some(text)) = (parts.next(), parts.next(), parts.next()) {
                     l.rumours.push((who.to_string(), goal.to_string(), text.to_string()));
                 }
+            } else if k == "decision" {
+                // (one from a newer game, or damaged, is let go)
+                l.decisions.extend(Decision::from_save_text(v));
+            } else if k == "chapter" {
+                l.chapter = v.to_string();
             } else if k == "reveal_goals" {
                 l.reveal_goals = v == "1";
             } else if k == "reveal" {
@@ -1767,6 +1954,9 @@ impl Game {
         // (its stats first: running on to a choice or a card auto-saves, and that save must hold
         // this run's numbers and cheated flag, not those of the run that was playing before)
         self.stats = l.stats.clone();
+        // (and its decisions, which replace those of the run that was playing: never added to them)
+        self.decisions = l.decisions;
+        self.chapter = l.chapter;
         self.run();
         self.stats = l.stats;
         self.lifetime = lifetime;
@@ -1885,6 +2075,11 @@ impl Game {
         }
         if inp.journal && !title {
             self.open_journal(0);
+            return;
+        }
+        // (the page of decisions: at an ending above all, but at any time in a run)
+        if inp.decisions && !title {
+            self.open_decisions(None);
             return;
         }
         if inp.craft && !title && !self.script.recipes.is_empty() {
@@ -2111,9 +2306,13 @@ impl Game {
                     self.go_by_map(now);
                 }
             }
-            Mode::Ending { t, .. } => {
+            Mode::Ending { t, lines, .. } => {
                 *t += dt;
-                if (inp.advance || inp.click) && *t > 1.0 {
+                // (the button opens the page of decisions; anywhere else, a click goes on to the title as ever)
+                let on_button = in_box(inp.mouse, ending_layout(lines.len()).1);
+                if inp.click && on_button && *t > 1.0 {
+                    self.open_decisions(None);
+                } else if (inp.advance || inp.click) && *t > 1.0 {
                     self.to_title();
                 }
             }
@@ -2147,6 +2346,10 @@ impl Game {
             }
             Some(Menu::Craft { .. }) => {
                 self.update_crafting(inp);
+                return;
+            }
+            Some(Menu::Decisions { .. }) => {
+                self.update_decisions(inp);
                 return;
             }
             Some(Menu::Map { sel }) => {
@@ -2298,9 +2501,12 @@ impl Game {
     /// Carry out what was typed in the console: a story's cheat code, else
     /// one of the built-in commands. Returns what to say back.
     pub fn run_console(&mut self, typed: &str) -> Vec<String> {
+        // (where the story was when it was typed: a goto moves on before it is logged)
+        let logged = self.decision(DecisionKind::Cheat, typed.trim());
         if let Some(label) = self.vm.apply_cheat(&self.script, typed) {
             let changes = std::mem::take(&mut self.vm.changes);
             self.tell_changes(&changes);
+            self.decide(Decision { text: format!("{} ({})", typed.trim(), label), ..logged });
             self.after_cheat();
             self.toasts.push((fit_text(&format!("Cheat: {}", label), 68), GOLD, 4.0));
             return vec![format!("Cheat: {}", label)];
@@ -2370,6 +2576,7 @@ impl Game {
         };
         match reply {
             Ok(text) => {
+                self.decide(logged);
                 self.after_cheat();
                 vec![text]
             }
@@ -2690,6 +2897,7 @@ impl Game {
             Some(Menu::Stats) => self.render_stats(c),
             Some(Menu::Journal { scroll, tab }) => self.render_journal(c, *scroll, *tab),
             Some(Menu::Craft { sel, said }) => self.render_crafting(c, *sel, said),
+            Some(Menu::Decisions { scroll, .. }) => self.render_decisions(c, *scroll),
             Some(Menu::Map { .. }) | None => {}
         }
         if let Some(line) = &self.console {
@@ -2898,7 +3106,7 @@ impl Game {
             Mode::Ending { title, lines, t } => {
                 c.fade(200);
                 let h = lines.len() as i32 * 30;
-                let top = (H - h - 190) / 2;
+                let (top, (bx, by, bw, bh)) = ending_layout(lines.len());
                 c.text_c(W / 2, top, "- AN ENDING -", rgb(150, 160, 220), 2);
                 c.text_c(W / 2, top + 40, title, GOLD, 4);
                 c.rect(W / 2 - 300, top + 92, 600, 2, rgb(112, 128, 208));
@@ -2907,6 +3115,12 @@ impl Game {
                 }
                 if *t > 1.0 && (self.time * 2.0) as i32 % 2 == 0 {
                     c.text_c(W / 2, top + 140 + h, "Press Enter", rgb(150, 160, 220), 2);
+                }
+                // and a way to look back over the run first
+                if *t > 1.0 {
+                    c.rect_blend(bx, by, bw, bh, rgba(40, 52, 130, 200));
+                    c.frame(bx, by, bw, bh, rgb(232, 236, 255));
+                    c.text_c(bx + bw / 2, by + 12, "L: Your decisions", GOLD, 2);
                 }
             }
             Mode::Explore { place } => {
@@ -3027,6 +3241,20 @@ impl Game {
 type JournalLine = (i32, String, u32, Option<bool>);
 
 /// The journal's tabs, when the story has quests of the player's own.
+/// The decisions page: the height of each of its lines, and where its words (and the times) end on the right.
+const DECISION_ROW: i32 = 26;
+const DECISION_RIGHT: i32 = W - 72;
+/// The journal's button for the page of decisions, top right.
+const JOURNAL_DECISIONS: (i32, i32, i32, i32) = (W - 268, 14, 236, 34);
+
+/// Where the ending's words start, and its button for the page of decisions,
+/// for an ending text of so many lines.
+fn ending_layout(lines: usize) -> (i32, (i32, i32, i32, i32)) {
+    let h = lines as i32 * 30;
+    let top = ((H - h - 236) / 2).max(16);
+    (top, (W / 2 - 180, (top + 184 + h).min(H - 52), 360, 40))
+}
+
 const JOURNAL_TABS: [&str; 2] = ["Your quests", "Others' goals"];
 const TAB_W: i32 = 280;
 const TAB_Y: i32 = 60;
@@ -3269,6 +3497,11 @@ impl Game {
     /// Down scroll it; its own key, Esc, Enter or a click elsewhere close it.
     fn update_journal(&mut self, inp: &Input) {
         let Some(Menu::Journal { scroll, tab }) = self.menu else { return };
+        // (L, or the button top right, turns to the page of decisions, which comes back here)
+        if inp.decisions || (inp.click && in_box(inp.mouse, JOURNAL_DECISIONS)) {
+            self.open_decisions(Some(tab));
+            return;
+        }
         let tabs = !self.script.quests.is_empty();
         let hit = journal_tab_hit(inp.mouse).filter(|_| tabs);
         let most = self.journal_page(tab).len().saturating_sub(self.journal_rows());
@@ -3293,6 +3526,9 @@ impl Game {
         let soft = rgb(150, 160, 220);
         c.clear(rgb(8, 8, 24));
         c.text_c(W / 2, 18, if self.reveal_goals { "JOURNAL (EVERYTHING)" } else { "JOURNAL" }, GOLD, 3);
+        let (bx, by, bw, bh) = JOURNAL_DECISIONS;
+        c.frame(bx, by, bw, bh, rgb(90, 100, 170));
+        c.text_c(bx + bw / 2, by + 9, "L: Decisions", soft, 2);
         let tabs = !self.script.quests.is_empty();
         let top = if tabs {
             for (i, name) in JOURNAL_TABS.iter().enumerate() {
@@ -3343,6 +3579,271 @@ impl Game {
         }
         if lines.len() > scroll + rows {
             c.text_sh(W - 120, top + (rows as i32 - 1) * 26, "more v", soft, 2);
+        }
+    }
+
+    // ---- the decision log
+
+    /// A decision of this kind about `text`, made now: in this chapter and
+    /// scene, at this time of the story's clock.
+    fn decision(&self, kind: DecisionKind, text: &str) -> Decision {
+        let scene = self.script.label_at(self.cur_pc).map_or(String::new(), |(label, _)| label.to_string());
+        let clock = self.script.clock.is_some().then_some(self.vm.clock);
+        Decision { kind, chapter: self.chapter.clone(), scene, clock, who: String::new(), asked: String::new(), text: text.trim().to_string(), others: Vec::new() }
+    }
+
+    /// Put a decision into the log.
+    fn decide(&mut self, d: Decision) {
+        self.decisions.push(d);
+    }
+
+    /// The last line said before now, and who said it: from the history; else
+    /// (just after a load, with the history empty) the scene's own last line before here.
+    fn last_said(&self) -> (String, String) {
+        if let Some((who, text)) = self.backlog.iter().rev().find(|(who, _)| who != CHOSE) {
+            return (who.clone(), text.clone());
+        }
+        let start = self.script.label_at(self.cur_pc).map_or(self.cur_pc, |(_, offset)| self.cur_pc - offset);
+        let said = (start..self.cur_pc.min(self.script.cmds.len())).rev().find_map(|i| match &self.script.cmds[i] {
+            Cmd::Say { who, text } => Some((who.clone(), text.clone())),
+            _ => None,
+        });
+        said.unwrap_or_default()
+    }
+
+    /// The decision log as a headless run prints it: one line per entry.
+    pub fn decision_lines(&self) -> Vec<String> {
+        self.decisions
+            .iter()
+            .map(|d| {
+                let when = d.clock.map_or(String::new(), |c| format!(" {}", crate::script::time_text(c)));
+                let what = match d.kind {
+                    DecisionKind::Choice => {
+                        let asked = if d.who.is_empty() || d.who == NARRATOR { d.asked.clone() } else { format!("{}: {}", d.who, d.asked) };
+                        let others = if d.others.is_empty() { String::new() } else { format!(" (not: {})", d.others.join(" / ")) };
+                        format!("\"{}\" -> {}{}", asked, d.text, others)
+                    }
+                    _ => format!("{}: {}", d.kind.words(), d.text),
+                };
+                format!("{} [{}{}] {}", d.kind.tag(), d.scene, when, what)
+            })
+            .collect()
+    }
+
+    /// What the page says first: how many of each sort of decision there were ("3 places").
+    fn decision_counts(&self) -> Vec<String> {
+        let count = |kind: DecisionKind| self.decisions.iter().filter(|d| d.kind == kind).count();
+        let places: HashSet<&str> = self.decisions.iter().filter(|d| d.kind == DecisionKind::Travel).map(|d| d.text.as_str()).collect();
+        let parts = [
+            (count(DecisionKind::Choice), "choice", "choices"),
+            (places.len(), "place", "places"),
+            (count(DecisionKind::Made), "thing made", "things made"),
+            (count(DecisionKind::QuestTaken), "quest taken up", "quests taken up"),
+            (count(DecisionKind::QuestDone), "quest completed", "quests completed"),
+            (count(DecisionKind::QuestFailed), "quest failed", "quests failed"),
+            (count(DecisionKind::Talk), "conversation", "conversations"),
+            (count(DecisionKind::Cheat), "cheat", "cheats"),
+        ];
+        // (the choices are always counted, even none; the rest only where there were some)
+        parts.iter().enumerate().filter(|(i, (n, _, _))| *i == 0 || *n > 0).map(|(_, (n, one, many))| format!("{} {}", n, if *n == 1 { one } else { many })).collect()
+    }
+
+    /// The page's lines: the decisions in order, under the chapter each was made
+    /// in (where the story has chapter cards). A choice shows what was being
+    /// asked, then the option picked on a band, then those not picked, dimmed;
+    /// the lesser decisions take a single dimmer line each.
+    fn decision_rows(&self) -> Vec<DecisionRow> {
+        let (soft, dim, faint, cheat) = (rgb(214, 222, 255), rgb(112, 118, 160), rgb(132, 142, 196), rgb(230, 140, 120));
+        // (the day is said only in a run that went past its first)
+        let first_day = self.decisions.iter().filter_map(|d| d.clock).map(|c| c.div_euclid(crate::script::DAY)).min().unwrap_or(0);
+        let days = self.decisions.iter().filter_map(|d| d.clock).any(|c| c.div_euclid(crate::script::DAY) != first_day);
+        let stamp_of = |d: &Decision| match d.clock {
+            Some(c) if days => format!("Day {} {}", c.div_euclid(crate::script::DAY) + 1, crate::script::time_text(c)),
+            Some(c) => crate::script::time_text(c),
+            None => String::new(),
+        };
+        // the words stop short of the times down the right
+        let stamp_w = self.decisions.iter().map(|d| stamp_of(d).chars().count()).max().unwrap_or(0) as i32 * 16;
+        let right = DECISION_RIGHT - if stamp_w > 0 { stamp_w + 24 } else { 0 };
+        let cols = |x: i32| ((right - x) / 16).max(12) as usize;
+        let row = |x: i32, text: String, col: u32| DecisionRow { x, head: false, name: None, text, col, band: false, stamp: String::new() };
+        let grouped = self.decisions.iter().any(|d| !d.chapter.is_empty());
+        let mut out: Vec<DecisionRow> = Vec::new();
+        let mut chapter: Option<&str> = None;
+        for d in &self.decisions {
+            if grouped && chapter != Some(d.chapter.as_str()) {
+                chapter = Some(d.chapter.as_str());
+                if !out.is_empty() {
+                    out.push(row(0, String::new(), WHITE));
+                }
+                let head = if d.chapter.is_empty() { "Before the first chapter" } else { &d.chapter };
+                out.push(DecisionRow { head: true, ..row(64, fit_text(head, cols(64) - 4), GOLD) });
+            }
+            match d.kind {
+                DecisionKind::Choice => {
+                    // a choice stands apart from what came before it (but not from its chapter's name)
+                    if out.last().map_or(false, |r| !r.head && !r.text.is_empty()) {
+                        out.push(row(0, String::new(), WHITE));
+                    }
+                    let first = out.len();
+                    let (name, name_col) = if d.who.is_empty() { (String::new(), soft) } else { self.speaker(&d.who) };
+                    // (a speaker the story no longer has is named by their id)
+                    let name = if name.is_empty() && !d.who.is_empty() && d.who != NARRATOR && self.script.character(&d.who).is_none() { d.who.clone() } else { name };
+                    let asked = if d.asked.is_empty() { "(a choice)".to_string() } else { d.asked.clone() };
+                    let x = 80;
+                    if name.is_empty() {
+                        out.extend(wrap(&asked, cols(x)).into_iter().map(|l| row(x, l, soft)));
+                    } else {
+                        let lead = format!("{}: ", name);
+                        for (i, l) in wrap(&format!("{}{}", lead, asked), cols(x)).into_iter().enumerate() {
+                            match (i, l.strip_prefix(&lead)) {
+                                (0, Some(rest)) => out.push(DecisionRow { name: Some((lead.trim_end().to_string(), name_col)), ..row(x, rest.to_string(), soft) }),
+                                _ => out.push(row(x, l, soft)),
+                            }
+                        }
+                    }
+                    for (i, l) in wrap(&d.text, cols(x + 56)).into_iter().enumerate() {
+                        out.push(DecisionRow { band: true, ..row(x + 24, format!("{} {}", if i == 0 { ">" } else { " " }, l), GOLD) });
+                    }
+                    for o in &d.others {
+                        for (i, l) in wrap(o, cols(x + 72)).into_iter().enumerate() {
+                            out.push(row(x + 40, format!("{} {}", if i == 0 { "-" } else { " " }, l), dim));
+                        }
+                    }
+                    out.push(row(0, String::new(), WHITE));
+                    if let Some(r) = out.get_mut(first) {
+                        r.stamp = stamp_of(d);
+                    }
+                }
+                kind => {
+                    let first = out.len();
+                    let col = if kind == DecisionKind::Cheat { cheat } else { faint };
+                    let x = 96;
+                    out.extend(wrap(&format!("{}: {}", kind.words(), d.text), cols(x)).into_iter().map(|l| row(x, l, col)));
+                    if let Some(r) = out.get_mut(first) {
+                        r.stamp = stamp_of(d);
+                    }
+                }
+            }
+        }
+        // (no gap left hanging at the bottom)
+        while out.last().map_or(false, |r| r.text.is_empty()) {
+            out.pop();
+        }
+        out
+    }
+
+    /// Where the page's list starts (under the summary, which may take two
+    /// lines) and how many of its lines fit at a time.
+    fn decisions_layout(&self) -> (Vec<String>, i32, usize) {
+        // (each count kept whole on its line)
+        let mut summary: Vec<String> = Vec::new();
+        for part in self.decision_counts() {
+            match summary.last_mut() {
+                Some(last) if last.chars().count() + part.chars().count() + 3 <= 66 => *last += &format!(", {}", part),
+                Some(last) => {
+                    // (a line that goes on below ends with its comma)
+                    last.push(',');
+                    summary.push(part);
+                }
+                None => summary.push(part),
+            }
+        }
+        summary.truncate(2);
+        let top = 62 + summary.len() as i32 * 24 + 22;
+        let rows = ((H - 56 - top) / DECISION_ROW).max(1) as usize;
+        (summary, top, rows)
+    }
+
+    /// Open the page of decisions; from the journal (on this tab), it goes back there.
+    fn open_decisions(&mut self, journal: Option<usize>) {
+        self.audio.stop_voice();
+        self.menu = Some(Menu::Decisions { scroll: 0, journal });
+    }
+
+    /// The page of decisions: Up and Down (or the wheel) scroll it, Page Up and
+    /// Page Down a page, Home and End to the top and bottom; Esc, Enter, its own
+    /// key or a click close it (back to the journal, if it was opened from there).
+    fn update_decisions(&mut self, inp: &Input) {
+        let Some(Menu::Decisions { scroll, journal }) = self.menu else { return };
+        let (_, _, page) = self.decisions_layout();
+        let most = self.decision_rows().len().saturating_sub(page);
+        let scroll = if inp.journal {
+            self.menu = None;
+            return;
+        } else if inp.back || inp.advance || inp.decisions || inp.click {
+            self.menu = journal.map(|tab| Menu::Journal { scroll: 0, tab });
+            return;
+        } else if inp.home {
+            0
+        } else if inp.end {
+            most
+        } else if inp.page_up {
+            scroll.saturating_sub(page.saturating_sub(1).max(1))
+        } else if inp.page_down {
+            scroll + page.saturating_sub(1).max(1)
+        } else if inp.scroll != 0 {
+            // (the wheel moves a few lines at a time)
+            if inp.scroll > 0 {
+                scroll.saturating_sub(3)
+            } else {
+                scroll + 3
+            }
+        } else if inp.up {
+            scroll.saturating_sub(1)
+        } else if inp.down {
+            scroll + 1
+        } else {
+            scroll
+        };
+        self.menu = Some(Menu::Decisions { scroll: scroll.min(most), journal });
+    }
+
+    fn render_decisions(&self, c: &mut Canvas, scroll: usize) {
+        let soft = rgb(150, 160, 220);
+        c.clear(rgb(8, 8, 24));
+        c.text_c(W / 2, 18, "YOUR DECISIONS", GOLD, 3);
+        let (summary, top, page) = self.decisions_layout();
+        for (i, line) in summary.iter().enumerate() {
+            c.text_c(W / 2, 62 + i as i32 * 24, line, rgb(200, 210, 255), 2);
+        }
+        c.rect(64, top - 16, W - 128, 2, rgb(112, 128, 208));
+        c.text_c(W / 2, H - 30, "Up / Down / PgUp / PgDn / Home / End: scroll   Esc: close", soft, 2);
+        let rows = self.decision_rows();
+        if rows.is_empty() {
+            c.text_c(W / 2, top + 106, "No decisions yet.", WHITE, 2);
+            c.text_c(W / 2, top + 142, "The choices you make, the places you go and", rgb(200, 210, 255), 2);
+            c.text_c(W / 2, top + 166, "the things you make are kept here, in order.", rgb(200, 210, 255), 2);
+            return;
+        }
+        let scroll = scroll.min(rows.len().saturating_sub(page));
+        for (i, r) in rows.iter().skip(scroll).take(page).enumerate() {
+            let y = top + i as i32 * DECISION_ROW;
+            if r.band {
+                c.rect_blend(r.x - 10, y - 5, DECISION_RIGHT + 12 - r.x, DECISION_ROW - 2, rgba(70, 92, 200, 120));
+            }
+            let mut x = r.x;
+            if let Some((name, col)) = &r.name {
+                c.text_sh(x, y, name, *col, 2);
+                x += (name.chars().count() as i32 + 1) * 16;
+            }
+            c.text_sh(x, y, &r.text, r.col, 2);
+            // (a chapter's name has a rule after it, across to the right)
+            let end = x + r.text.chars().count() as i32 * 16 + 16;
+            if r.head && end < DECISION_RIGHT {
+                c.rect(end, y + 7, DECISION_RIGHT - end, 2, rgb(80, 90, 150));
+            }
+            if !r.stamp.is_empty() {
+                c.text_sh(DECISION_RIGHT - r.stamp.chars().count() as i32 * 16, y, &r.stamp, rgb(130, 140, 190), 2);
+            }
+        }
+        // a bar down the right says how far down the page is, and how much more there is
+        if rows.len() > page {
+            let (track_y, track_h) = (top - 4, page as i32 * DECISION_ROW);
+            let thumb_h = (track_h * page as i32 / rows.len() as i32).max(24);
+            let thumb_y = track_y + (track_h - thumb_h) * scroll as i32 / (rows.len() - page) as i32;
+            c.rect(W - 44, track_y, 6, track_h, rgb(40, 46, 90));
+            c.rect(W - 46, thumb_y, 10, thumb_h, rgb(150, 160, 220));
         }
     }
 
@@ -3406,6 +3907,7 @@ impl Game {
                 if self.fade.is_none() && !self.bg.is_empty() {
                     self.sync_presence();
                 }
+                self.decide(self.decision(DecisionKind::Made, &label));
                 (format!("Made: {}", label), true)
             }
             Err(why) => (format!("Cannot make it: {}", why), false),
@@ -3577,6 +4079,7 @@ impl Game {
                     self.staging.veil = Ease::at(0.0);
                 }
                 self.remember(CHOSE, format!("went to: {}", spot_label(&spot)));
+                self.decide(self.decision(DecisionKind::Travel, spot_label(&spot)));
                 let place = spot.place.clone();
                 self.count(|s| {
                     s.places.insert(place.clone());
@@ -4179,6 +4682,8 @@ impl Game {
             Target::Talker(who) => {
                 if self.vm.talk_to(&self.script, place, &who).is_some() {
                     self.dirty = true;
+                    let name = self.script.character(&who).map_or(who.clone(), |c| c.name.clone());
+                    self.decide(self.decision(DecisionKind::Talk, &name));
                     self.move_on(String::new(), true);
                 }
             }
@@ -4219,6 +4724,7 @@ impl Game {
                 match self.vm.craft(&self.script, &player, &id) {
                     Ok(()) => {
                         self.dirty = true;
+                        self.decide(self.decision(DecisionKind::Made, if label.is_empty() { &id } else { &label }));
                         let changes = std::mem::take(&mut self.vm.changes);
                         self.tell_changes(&changes);
                         self.collect_goal_news();
@@ -5915,6 +6421,30 @@ end Done | .
         g.update(&Input::default(), 1.0);
         g.update(&Input { back_held: true, ..Input::default() }, 0.6);
         shoot(&mut g, "cutscene");
+        // an ending, and the page of the run's decisions (the lesser sorts among them), scrolled
+        let mut g = game(include_str!("../assets/story.txt"));
+        g.new_game();
+        play_through(&mut g, &[0, 1, 2, 1, 0, 2, 1]);
+        let at = 1;
+        let like = g.decisions[at].clone();
+        let lesser = [(DecisionKind::Travel, "The orbital gardens"), (DecisionKind::Made, "A forged seating plan"), (DecisionKind::QuestTaken, "Keep the peace at the summit"), (DecisionKind::Talk, "Quince"), (DecisionKind::Cheat, "set peace 5")];
+        for (k, (kind, text)) in lesser.into_iter().enumerate() {
+            g.decisions.insert(at + k, Decision { kind, text: text.into(), who: String::new(), asked: String::new(), others: Vec::new(), ..like.clone() });
+        }
+        g.update(&Input::default(), 2.0);
+        shoot(&mut g, "ending");
+        press(&mut g, Input { decisions: true, ..Input::default() });
+        shoot(&mut g, "decisions");
+        press(&mut g, Input { end: true, ..Input::default() });
+        shoot(&mut g, "decisions_scrolled");
+        // during play, from the journal, in a story with a clock: the times down the right
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.new_game();
+        play_through(&mut g, &[]);
+        press(&mut g, Input { journal: true, ..Input::default() });
+        shoot(&mut g, "journal_with_decisions");
+        press(&mut g, Input { decisions: true, ..Input::default() });
+        shoot(&mut g, "decisions_journal");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -6295,5 +6825,224 @@ end Out | .
             press(&mut g, Input { ledger: true, ..Input::default() });
         }
         assert_eq!((g.exploring.held.as_deref(), g.exploring.page), (Some("f"), 1));
+    }
+
+    // ---- the decision log
+
+    /// The decisions made, as (sort, what) pairs.
+    fn decided(g: &Game) -> Vec<(DecisionKind, String)> {
+        g.decisions.iter().map(|d| (d.kind, d.text.clone())).collect()
+    }
+
+    /// Play on as a headless run does, picking these options in turn (then the first), to an ending.
+    fn play_through(g: &mut Game, picks: &[usize]) {
+        let mut next = 0;
+        for _ in 0..5000 {
+            settle(g);
+            match g.kind() {
+                "ending" | "title" => return,
+                "choice" => {
+                    g.pick(picks.get(next).copied().unwrap_or(0));
+                    next += 1;
+                }
+                "explore" => g.auto_explore(),
+                _ => press(g, Input { advance: true, ..Input::default() }),
+            }
+        }
+        panic!("never came to an ending");
+    }
+
+    #[test]
+    fn each_choice_is_logged_with_what_was_asked_and_the_options_not_picked() {
+        let dir = temp("decisions");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "choice");
+        assert!(g.decisions.is_empty(), "nothing is logged until something is picked");
+        g.pick(0);
+        settle(&mut g);
+        let d = g.decisions[0].clone();
+        assert_eq!((d.kind, d.who.as_str(), d.asked.as_str(), d.text.as_str()), (DecisionKind::Choice, NARRATOR, "A second line.", "Go on"));
+        assert_eq!((d.others.clone(), d.chapter.as_str(), d.scene.as_str(), d.clock), (vec!["Stop".to_string()], "One", "start", Some(g.vm.clock)));
+        // a save holds the log; loading it puts it back as it was, never twice over
+        press(&mut g, Input { save: true, ..Input::default() });
+        advance(&mut g);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("You went on."));
+        assert_eq!(g.decisions, vec![d.clone()]);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert_eq!(g.decisions.len(), 1);
+        // so the ending shows the whole run
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(g.ending_title(), Some("Done"));
+        assert_eq!(g.decision_lines(), vec![format!("choice [start {}] \"A second line.\" -> Go on (not: Stop)", crate::script::time_text(d.clock.unwrap()))]);
+        // the auto save made at the choice comes back to it with nothing yet logged, and picking again logs it once
+        g.load_from(&dir.join("auto.sav"));
+        settle(&mut g);
+        assert_eq!((g.kind(), g.decisions.len()), ("choice", 0));
+        g.pick(1);
+        assert_eq!(decided(&g), [(DecisionKind::Choice, "Stop".to_string())]);
+        // a new run starts a new log
+        g.new_game();
+        assert_eq!((g.decisions.len(), g.chapter.as_str()), (0, "One"), "(its first card is up already)");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_log_outlives_old_saves_and_edits_to_the_story() {
+        let dir = temp("decisions-old");
+        let mut g = game(STORY);
+        g.set_save_dir(dir.clone(), None);
+        begun(&mut g);
+        advance(&mut g);
+        advance(&mut g);
+        g.pick(0);
+        settle(&mut g);
+        press(&mut g, Input { save: true, ..Input::default() });
+        let text = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
+        assert!(text.contains("\ndecision=choice|One|start|") && text.contains("\nchapter=One\n"), "{}", text);
+        // a save from before the log: it loads, with nothing logged
+        let old: String = text.lines().filter(|l| !l.starts_with("decision=") && !l.starts_with("chapter=")).map(|l| format!("{}\n", l)).collect();
+        std::fs::write(dir.join("slot1.sav"), old).unwrap();
+        g.load_from(&dir.join("slot1.sav"));
+        settle(&mut g);
+        assert_eq!((line(&g).as_deref(), g.decisions.len()), (Some("You went on."), 0));
+        // entries naming a scene and a speaker the story no longer has are shown as they were;
+        // one of a sort this game does not know, or damaged, is let go
+        let edited = format!("{}decision=choice|Gone|vanished|480|zz|Who goes there?|A friend|A foe\ndecision=wizardry|||||x|y\ndecision=choice|x\n", text);
+        std::fs::write(dir.join("slot2.sav"), edited).unwrap();
+        g.load_from(&dir.join("slot2.sav"));
+        settle(&mut g);
+        assert_eq!(g.decisions.len(), 2);
+        assert_eq!((g.decisions[1].scene.as_str(), g.decisions[1].others.clone()), ("vanished", vec!["A foe".to_string()]));
+        let rows = g.decision_rows();
+        assert!(rows.iter().any(|r| r.name.as_ref().map_or(false, |(n, _)| n == "zz:") && r.text == "Who goes there?"));
+        let mut c = Canvas::new(W, H);
+        press(&mut g, Input { decisions: true, ..Input::default() });
+        g.render(&mut c);
+        // what a field holds comes back exactly, bars and backslashes too
+        let d = Decision { kind: DecisionKind::Cheat, chapter: "A | B".into(), scene: "s".into(), clock: None, who: String::new(), asked: "a\\b".into(), text: "x\\/y|z".into(), others: vec!["".into(), "o|p".into()] };
+        assert_eq!(Decision::from_save_text(&d.save_text()), Some(d));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn places_gone_to_things_made_quests_people_talked_to_and_cheats_are_logged_too() {
+        // a place picked on the map at a travel block
+        let mut g = adventure();
+        advance(&mut g);
+        assert_eq!(g.kind(), "map");
+        let at = marker(&g, "study");
+        press(&mut g, Input { mouse: at, mouse_moved: true, ..Input::default() });
+        press(&mut g, Input { mouse: at, click: true, ..Input::default() });
+        let log = decided(&g);
+        assert_eq!(log.last(), Some(&(DecisionKind::Travel, "The study".to_string())));
+        assert!(log.contains(&(DecisionKind::QuestTaken, "Find the brass key".to_string())), "{:?}", log);
+        // something made at the workbench
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.set_preset(&[("event.heard".to_string(), 1)], None, &[]);
+        g.start_at("study_visit");
+        settle(&mut g);
+        press(&mut g, Input { craft: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert_eq!(decided(&g).iter().filter(|(k, _)| *k == DecisionKind::Made).collect::<Vec<_>>(), [&(DecisionKind::Made, "A disguise".to_string())], "a try that fails is not logged");
+        // quests completed, over a whole run
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.new_game();
+        play_through(&mut g, &[]);
+        assert!(decided(&g).contains(&(DecisionKind::QuestDone, "Go to the ball".to_string())), "{:?}", decided(&g));
+        // two items put together, and someone talked to, in a place being explored
+        let mut g = in_pantry();
+        click_at(&mut g, SHELF);
+        click_at(&mut g, item_at(2));
+        click_at(&mut g, item_at(1));
+        assert_eq!(said(&g).as_deref(), Some("Made: A sash"));
+        click_at(&mut g, COOK);
+        assert_eq!(decided(&g), [(DecisionKind::Made, "A sash".to_string()), (DecisionKind::Talk, "Cook".to_string())]);
+        // cheat codes and console commands, but not help or what is not a command
+        let mut g = game(CHEATS);
+        g.new_game();
+        settle(&mut g);
+        press(&mut g, Input { console: true, ..Input::default() });
+        type_in(&mut g, "help");
+        type_in(&mut g, "nonsense");
+        type_in(&mut g, "rosebud");
+        type_in(&mut g, "give q key 1");
+        assert_eq!(decided(&g), [(DecisionKind::Cheat, "rosebud (All the keys)".to_string()), (DecisionKind::Cheat, "give q key 1".to_string())]);
+    }
+
+    #[test]
+    fn the_page_of_decisions_opens_at_an_ending_scrolls_and_closes_back_to_it() {
+        let mut g = game(include_str!("../assets/story.txt"));
+        g.new_game();
+        play_through(&mut g, &[0, 1, 2, 1, 0, 2, 1]);
+        assert!(g.ending_title().is_some());
+        let n = g.decisions.len();
+        assert!(n >= 7, "{:?}", decided(&g));
+        // grouped under the chapter cards, a choice with what was asked, the pick on a band and the rest dimmed
+        let rows = g.decision_rows();
+        assert_eq!(rows[0].text, "Chapter One");
+        assert!(rows.iter().any(|r| r.band) && rows.iter().all(|r| r.x + r.text.chars().count() as i32 * 16 <= DECISION_RIGHT), "nothing runs past the right edge");
+        assert_eq!(g.decision_counts()[0], format!("{} choices", g.decisions.iter().filter(|d| d.kind == DecisionKind::Choice).count()));
+        // not until the ending card has been up a moment
+        g.update(&Input::default(), 2.0);
+        press(&mut g, Input { decisions: true, ..Input::default() });
+        let scroll = |g: &Game| match g.menu {
+            Some(Menu::Decisions { scroll, .. }) => Some(scroll),
+            _ => None,
+        };
+        assert_eq!(scroll(&g), Some(0));
+        let (_, _, page) = g.decisions_layout();
+        let most = rows.len() - page;
+        press(&mut g, Input { down: true, ..Input::default() });
+        assert_eq!(scroll(&g), Some(1));
+        press(&mut g, Input { up: true, ..Input::default() });
+        press(&mut g, Input { up: true, ..Input::default() });
+        assert_eq!(scroll(&g), Some(0));
+        press(&mut g, Input { page_down: true, down: true, ..Input::default() });
+        assert_eq!(scroll(&g), Some(page - 1), "a page at a time, keeping a line in view");
+        press(&mut g, Input { scroll: -1, ..Input::default() });
+        assert_eq!(scroll(&g), Some((page + 2).min(most)));
+        press(&mut g, Input { end: true, ..Input::default() });
+        assert_eq!(scroll(&g), Some(most));
+        press(&mut g, Input { down: true, ..Input::default() });
+        assert_eq!(scroll(&g), Some(most), "no further than the bottom");
+        press(&mut g, Input { page_up: true, scroll: 1, ..Input::default() });
+        assert_eq!(scroll(&g), Some(most - (page - 1)));
+        press(&mut g, Input { home: true, ..Input::default() });
+        assert_eq!(scroll(&g), Some(0));
+        // Esc closes it, back to the ending; the button opens it again, and Enter closes it
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert_eq!((g.menu.is_none(), g.kind()), (true, "ending"));
+        let (_, (bx, by, _, _)) = match &g.mode {
+            Mode::Ending { lines, .. } => ending_layout(lines.len()),
+            _ => unreachable!(),
+        };
+        press(&mut g, Input { mouse: (bx + 20, by + 10), click: true, ..Input::default() });
+        assert_eq!(scroll(&g), Some(0));
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert_eq!((g.menu.is_none(), g.kind()), (true, "ending"));
+        // and the ending goes on to the title as ever
+        press(&mut g, Input { advance: true, ..Input::default() });
+        assert_eq!(g.kind(), "title");
+        // during play it is a page of the journal, and goes back there
+        let mut g = adventure();
+        press(&mut g, Input { journal: true, ..Input::default() });
+        press(&mut g, Input { decisions: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Decisions { journal: Some(0), .. })));
+        press(&mut g, Input { back: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Journal { tab: 0, .. })));
+        let (jx, jy, _, _) = JOURNAL_DECISIONS;
+        press(&mut g, Input { mouse: (jx + 10, jy + 10), click: true, ..Input::default() });
+        assert!(matches!(g.menu, Some(Menu::Decisions { .. })));
+        press(&mut g, Input { journal: true, ..Input::default() });
+        assert!(g.menu.is_none(), "J closes the lot");
     }
 }

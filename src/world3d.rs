@@ -455,6 +455,11 @@ fn frame(
         erase: pressed(&[KeyCode::Backspace]),
         stats: pressed(&[KeyCode::KeyT]),
         journal: pressed(&[KeyCode::KeyJ]),
+        decisions: pressed(&[KeyCode::KeyL]),
+        page_up: pressed(&[KeyCode::PageUp]),
+        page_down: pressed(&[KeyCode::PageDown]),
+        home: pressed(&[KeyCode::Home]),
+        end: pressed(&[KeyCode::End]),
         craft: pressed(&[KeyCode::KeyC]),
         // (M is the map in a story that has one, the sound otherwise)
         map: pressed(&[KeyCode::KeyM]),

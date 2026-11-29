@@ -69,6 +69,7 @@ reported on stderr and left out; the game still starts.
 | C | crafting: make things from what you hold (in a story with recipes) |
 | I | who has what (in a story where characters have things) |
 | J | the journal: your quests, what the people around you are up to, and what you have heard |
+| L | your decisions: every choice made this run, and where you went, what you made and more (also at an ending) |
 | T | stats for this play-through and for every one (also **Stats** on the title screen) |
 | ` (grave) or F8 | the cheat console |
 | F5 / F9 | quick save / quick load |
@@ -84,6 +85,48 @@ line's recording again, and Esc, H, or Down past the newest line close it.
 The journal and the stats close with their own key, Esc or Enter (Up / Down
 scroll a long journal; Left / Right, or a click on a tab, turn between its
 pages). In a story with a map, the sound is turned off and on in Settings (O).
+
+### Your decisions
+
+At an ending, under the ending card, **L: Your decisions** (L, or a click
+on it) opens a page of every decision made in the run, in order; Enter or
+Esc closes it, back to the ending, and Enter there goes on to the title as
+ever. During play the same page opens with L, or from the journal (its
+**L: Decisions** button, top right), where closing it goes back to the
+journal.
+
+At the top it counts them ("7 choices, 2 places, 1 thing made, ..."). Below,
+under the name of the chapter card each was made in (where the story has
+cards), come:
+
+- **choices**, the most prominent: the last line said before the choice,
+  with who said it, then the option picked, on a band, then the options
+  not picked, dimmed;
+- and, a line each and dimmer, the player's other decisions: places gone
+  to on the map (at a `travel` block or roaming), things made at the
+  workbench or by putting two items together, quests taken up, completed
+  and failed, people talked to while exploring, and cheat codes and
+  console commands used (marked as cheats, in red).
+
+In a story with a clock each shows the time it was made (and the day, once
+a run goes past its first). Up / Down or the wheel scroll the page, Page Up
+/ Page Down a page at a time, Home / End to the top and bottom.
+
+Choices picked by skipping or by `--autoplay` count like any other. Saves
+keep the log (every slot, the auto save and the quick save), so the ending
+of a loaded game shows the whole run; loading puts back the log as it was
+at that save (nothing is counted twice), a new game starts an empty one,
+and a save from before the log loads with an empty one. A save of a story
+edited since shows its entries as they were, even those naming scenes or
+people the story no longer has.
+
+Played without a window (`--autoplay`) the game prints the log after the
+`ending:` line, one entry per line:
+
+```
+decision: travel [start 08:16] Went to: The pantry
+decision: choice [ball 08:31] "You dance until the candles gutter." -> Give Quince back the key (not: Keep the key)
+```
 
 ### Stats
 
@@ -1184,7 +1227,7 @@ cargo run --release --features world3d
 | Up / Down | pick a choice |
 | hold Tab | hide the text to look around |
 
-Everything else (the journal on J, stats on T, crafting on C, the map on M,
+Everything else (the journal on J, your decisions on L, stats on T, crafting on C, the map on M,
 the console on `` ` `` or F8, where typing goes to the console and nobody
 walks) is as in the table
 under Controls, except that A walks
@@ -1710,7 +1753,8 @@ cargo build && node tools/game_start_state_e2e.js
 `BSAS_SHOTS=DIR cargo test every_screen` writes the history, settings,
 save/load, "return to title?", console, journal (both pages), revealed
 ledger, stats, crafting and map (at a travel block, locked, roaming and on
-parchment) screens as pictures, to look at.
+parchment), ending and decisions (at the top and scrolled) screens as
+pictures, to look at.
 
 The ComfyUI suite has its own tests (no network or GPU needed):
 
