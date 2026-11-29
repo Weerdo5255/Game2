@@ -1385,6 +1385,12 @@ fn parse_line(line: &str) -> Result<Line, String> {
                     }
                     "take" => {
                         once(sp.take.is_some())?;
+                        // (an amount alone is a take with no thing chosen yet, as `take  1` is written;
+                        // the checks point that out)
+                        if let Ok(n) = value.parse::<i32>() {
+                            sp.take = Some(Amount { thing: String::new(), n });
+                            continue;
+                        }
                         let mut amounts = parse_amounts(value)?;
                         if amounts.len() != 1 {
                             return Err("a spot's take is one thing and an amount (take key 1)".into());
@@ -1438,12 +1444,15 @@ fn parse_line(line: &str) -> Result<Line, String> {
         }
         "talk" => {
             // talk q | pantry | q_chat | when ...      (no place: wherever they are)
+            // (`talk q` and `talk q | pantry` are a talk with no scene yet, as the editor writes one;
+            // the checks point out that it goes nowhere)
             let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
-            if parts.len() < 3 || parts[0].split_whitespace().count() != 1 || parts[1].contains(char::is_whitespace) {
+            let part = |i: usize| parts.get(i).copied().unwrap_or("");
+            if parts[0].split_whitespace().count() != 1 || part(1).contains(char::is_whitespace) {
                 return Err("talk needs: who | place (or nothing, for anywhere) | scene | when ...".into());
             }
-            let mut t = TalkDef { who: parts[0].into(), place: parts[1].into(), scene: parts[2].into(), when: None };
-            for (key, value) in keyed(&parts[3..]) {
+            let mut t = TalkDef { who: parts[0].into(), place: part(1).into(), scene: part(2).into(), when: None };
+            for (key, value) in keyed(parts.get(3..).unwrap_or(&[])) {
                 match key {
                     "when" if t.when.is_none() => t.when = Some(parse_goal_cond(value)?),
                     _ => return Err(format!("a talk's '{} {}' should be when ... (once)", key, value)),
@@ -2482,13 +2491,21 @@ impl Doc {
         let mut targets = Vec::new();
         let mut settled = false;
         for sp in self.spots.iter().filter(|sp| here(&sp.place)) {
-            if !sp.go.is_empty() {
-                targets.push(sp.go.clone());
-                settled |= sp.show.is_none();
-            }
-            for u in sp.uses.iter().filter(|u| !u.goto.is_empty()) {
+            // (with nothing in hand a click tries the uses for clicking first, as click_spot does:
+            // one with no condition always answers, so its door and the uses after it are never reached,
+            // and one that may answer without a goto keeps the door from being a sure way on)
+            let plain = |u: &SpotUse| u.thing.is_empty();
+            let first_sure = sp.uses.iter().position(|u| plain(u) && u.when.is_none());
+            for (k, u) in sp.uses.iter().enumerate().filter(|(_, u)| !u.goto.is_empty()) {
+                if plain(u) && first_sure.map_or(false, |f| k > f) {
+                    continue;
+                }
                 targets.push(u.goto.clone());
-                settled |= sp.show.is_none() && u.when.is_none() && u.thing.is_empty();
+                settled |= sp.show.is_none() && u.when.is_none() && plain(u);
+            }
+            if !sp.go.is_empty() && first_sure.is_none() {
+                targets.push(sp.go.clone());
+                settled |= sp.show.is_none() && !sp.uses.iter().any(|u| plain(u) && u.goto.is_empty());
             }
         }
         // (whether someone is there to talk to depends on the time and their goals)
@@ -2511,9 +2528,19 @@ impl Doc {
         };
         // the last change it makes to what is tested: Some(stays true?), or None when that cannot be told
         let mut last: Option<Option<bool>> = None;
+        // (each time it plays, its own seen.<label> goes up by one before anything in it is done)
+        if when.var == format!("seen.{}", scene.label) {
+            last = Some(match when.op.as_str() {
+                ">=" | ">" => Some(true),
+                "<=" | "<" => Some(false),
+                _ => None,
+            });
+        }
         let (who, thing) = when.var.split_once('.').unwrap_or(("", ""));
         for item in &scene.items {
             let change = match item {
+                // (what comes after a return is never done)
+                Item::Return {} => break,
                 // (where it may go, and what that changes, cannot be told from here)
                 Item::Goto { .. } | Item::If { .. } | Item::Choice { .. } | Item::Travel {} | Item::Explore { .. } => return None,
                 Item::Set { var, n } if *var == when.var => Some(holds(*n)),
@@ -3553,7 +3580,11 @@ impl Doc {
                 cond(&format!("{}, when it is there", at), c);
             }
             if let Some(t) = &sp.take {
-                item(&at, &t.thing);
+                if t.thing.is_empty() {
+                    error(format!("{}: what is taken is not chosen", at));
+                } else {
+                    item(&at, &t.thing);
+                }
                 if t.n < 1 {
                     error(format!("{}: what is taken needs an amount of at least 1", at));
                 }
@@ -3920,7 +3951,8 @@ pub struct Vm {
     pub calls: Vec<Call>,
     /// Cutscenes that have just ended: not due again until the story has shown a line
     /// since, so that one whose condition still holds cannot play over and over at one spot.
-    quiet: BTreeSet<String>,
+    /// (Kept in a save, so that one does not play again straight after a load.)
+    pub quiet: BTreeSet<String>,
 }
 
 impl Vm {
@@ -4600,14 +4632,26 @@ impl Vm {
         if !r.place.is_empty() && self.crafter_place(s, who) != Some(r.place.as_str()) {
             return Err(format!("must be at the {}", r.place));
         }
-        for a in &r.inputs {
-            let short = a.n.max(1) - self.has(s, who, &a.thing);
-            if short > 0 {
-                return Err(format!("needs {} more {}", short, s.thing_name(&a.thing)));
+        // (a thing named more than once, or both used up and as a tool, needs all of it at once:
+        // make takes each amount in turn, so the amounts are added up per thing before they are compared)
+        let mut need: Vec<(&str, i32)> = Vec::new();
+        for (thing, n) in r.inputs.iter().map(|a| (a.thing.as_str(), a.n.max(1))) {
+            match need.iter_mut().find(|(t, _)| *t == thing) {
+                Some((_, m)) => *m = m.saturating_add(n),
+                None => need.push((thing, n)),
             }
         }
-        for t in r.tools.iter().filter(|t| self.has(s, who, t) < 1) {
-            return Err(format!("needs the {}", s.thing_name(t)));
+        for (thing, n) in &need {
+            let short = n - self.has(s, who, thing);
+            if short > 0 {
+                return Err(format!("needs {} more {}", short, s.thing_name(thing)));
+            }
+        }
+        for t in &r.tools {
+            let used = need.iter().find(|(n, _)| *n == t.as_str()).map_or(0, |(_, n)| *n);
+            if self.has(s, who, t) < used.saturating_add(1) {
+                return Err(if used > 0 { format!("needs 1 more {} (one is the tool)", s.thing_name(t)) } else { format!("needs the {}", s.thing_name(t)) });
+            }
         }
         Ok(())
     }
@@ -6274,6 +6318,24 @@ mod tests {
     }
 
     #[test]
+    fn a_thing_named_twice_in_a_recipe_is_needed_all_at_once() {
+        let (_, s) = manor(
+            "recipe twice | Twice | needs cloth, cloth 3 | makes coat 1\nrecipe stitch | Stitch | needs thread 1 | tools thread | makes key 1",
+            "",
+        );
+        let mut vm = begun(&s);
+        // (3 cloth held, 1 + 3 needed; 1 thread held, 1 used up and 1 to hand)
+        assert_eq!(vm.can_craft(&s, "p", "twice"), Err("needs 1 more cloth".into()));
+        assert_eq!(vm.can_craft(&s, "p", "stitch"), Err("needs 1 more thread (one is the tool)".into()));
+        vm.alter(&s, "p", "cloth", 1);
+        vm.alter(&s, "p", "thread", 1);
+        assert_eq!((vm.can_craft(&s, "p", "twice"), vm.can_craft(&s, "p", "stitch")), (Ok(()), Ok(())));
+        vm.craft(&s, "p", "twice").unwrap();
+        vm.craft(&s, "p", "stitch").unwrap();
+        assert_eq!((vm.has(&s, "p", "cloth"), vm.has(&s, "p", "coat"), vm.has(&s, "p", "thread"), vm.has(&s, "p", "key")), (0, 1, 1, 1));
+    }
+
+    #[test]
     fn things_are_made_from_other_things() {
         let (_, s) = manor(
             "recipe coat | A coat | needs cloth 2, thread 1 | tools needle | makes coat 1 | at pantry | takes 30 | known trust >= 1 | then add trust 1 | then note Snug.\n\
@@ -6508,6 +6570,70 @@ mod tests {
     }
 
     #[test]
+    fn a_talk_with_no_scene_and_a_take_with_no_thing_survive_text() {
+        let base = "character p | P | #ffffff | p\ncharacter c | C | #ffffff | c\nplayer p\nitem key | Key\n\
+                    spot pantry k | K | 0.1 0.1 0.1 0.1 | take key 1\ntalk c | pantry | start\n*start\nbg pantry\nexplore\nend X\n";
+        let (mut doc, errors) = Doc::parse(base);
+        assert!(errors.is_empty(), "{:?}", errors);
+        doc.talks[0].scene.clear();
+        doc.spots[0].take.as_mut().unwrap().thing.clear();
+        for place in ["pantry", ""] {
+            doc.talks[0].place = place.into();
+            doc.survives_text().unwrap();
+        }
+        let text = doc.to_text();
+        assert!(text.contains("\ntalk c\n") && text.contains("| take  1"), "{}", text);
+        let found: Vec<String> = problems(&doc).into_iter().map(|p| p.msg).collect();
+        for want in ["talking to c goes to no scene", "spot 'pantry k': what is taken is not chosen"] {
+            assert!(found.iter().any(|f| f.contains(want)), "missing '{}' in {:#?}", want, found);
+        }
+    }
+
+    #[test]
+    fn a_door_behind_a_click_with_no_goto_is_not_a_sure_way_on() {
+        let story = |use_line: &str| format!(
+            "character p | P | #ffffff | p\nplayer p\nvar heat | Heat\nspot pantry door | Door | 0.1 0.1 0.2 0.2 | go hall\n{}\n\
+             *start\nbg pantry\nn: Look.\nexplore\nend Fell\n*hall\nend Hall\n",
+            use_line
+        );
+        let found = |use_line: &str| {
+            let (doc, errors) = Doc::parse(&story(use_line));
+            assert!(errors.is_empty(), "{:?}", errors);
+            problems(&doc).into_iter().map(|p| format!("{} {}", p.level, p.msg)).collect::<Vec<_>>()
+        };
+        // (a click with no condition always answers first: the door is never gone through)
+        let p = found("use pantry door |  | say It is stuck.");
+        assert!(p.iter().any(|m| m.starts_with("error") && m.contains("nothing in 'pantry' leads on")), "{:#?}", p);
+        // (one with a condition may answer instead of the door)
+        let p = found("use pantry door |  | when heat >= 1 | say It is stuck.");
+        assert!(p.iter().any(|m| m.starts_with("warning") && m.contains("everything that leads on from 'pantry'")), "{:#?}", p);
+        // (one that goes somewhere itself is still a sure way on, and so is a use of a thing)
+        for use_line in ["use pantry door |  | say Through. | goto hall", "use pantry door | key | say Unlocked."] {
+            let p = found(&format!("item key | Key\n{}", use_line));
+            assert!(!p.iter().any(|m| m.contains("leads on") || m.contains("never reached")), "{}: {:#?}", use_line, p);
+        }
+    }
+
+    #[test]
+    fn the_loop_check_counts_plays_and_stops_at_a_return() {
+        let found = |scene: &str| {
+            let (doc, errors) = Doc::parse(&format!("var heat | Heat\n*start\nn: One.\nend X\n{}", scene));
+            assert!(errors.is_empty(), "{:?}", errors);
+            problems(&doc).into_iter().map(|p| format!("{} {}", p.level, p.msg)).collect::<Vec<_>>()
+        };
+        let looping = |p: &[String]| p.iter().any(|m| m.contains("keeps its own condition") || m.contains("nothing in the cutscene changes"));
+        // its own play count goes up each time it plays
+        assert!(!looping(&found("*ring\ncutscene seen.ring < 3 | every\nn: Ring.\n")), "{:#?}", found("*ring\ncutscene seen.ring < 3 | every\nn: Ring.\n"));
+        let p = found("*ring\ncutscene seen.ring >= 1 | every\nn: Ring.\n");
+        assert!(p.iter().any(|m| m.starts_with("error") && m.contains("keeps its own condition ('seen.ring')")), "{:#?}", p);
+        // what comes after a return is not done
+        let p = found("*ring\ncutscene heat >= 1 | every\nset heat 0\nn: Ring.\nreturn\nset heat 5\n");
+        assert!(!looping(&p), "{:#?}", p);
+        let p = found("*ring\ncutscene heat >= 1 | every\nn: Ring.\nreturn\nset heat 0\n");
+        assert!(p.iter().any(|m| m.contains("nothing in the cutscene changes what it tests ('heat')")), "{:#?}", p);
+    }
+
+    #[test]
     fn explore_and_cutscene_lines_written_badly_are_reported() {
         for (line, want) in [
             ("spot pantry | K | 0.1 0.1 0.1 0.1", "spot needs"),
@@ -6517,7 +6643,7 @@ mod tests {
             ("spot pantry k | K | 0.1 0.1 0.1 0.1 | look A | look B", "a spot has one 'look' part"),
             ("spot pantry k | K | 0.1 0.1 0.1 0.1 | smell A", "should start with look, take, show or go"),
             ("use pantry nothing | key", "spot 'pantry nothing', which is not"),
-            ("talk c | pantry", "talk needs"),
+            ("talk c d | pantry | s", "talk needs"),
             ("camera 0.5 0.5", "camera needs"),
             ("shake 0.5", "shake needs"),
             ("fade grey | 1", "fade is to black, white or in"),

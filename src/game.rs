@@ -1523,6 +1523,10 @@ impl Game {
                 s += &format!("call={}|{}|{}|{}\n", call.label, call.scene, label, offset);
             }
         }
+        // the cutscenes that have just ended, not due again until a line of the story has been shown
+        for label in &self.vm.quiet {
+            s += &format!("quiet={}\n", label);
+        }
         // what was heard of them, and what the console showed for this run
         for (who, goal, text) in &self.rumours {
             s += &format!("rumour={}|{}|{}\n", who, goal, text.replace('\n', " "));
@@ -1658,6 +1662,10 @@ impl Game {
                     if let (Some(back), true) = (back, self.script.labels.contains_key(label) && self.script.labels.contains_key(scene)) {
                         vm.calls.push(crate::script::Call { label: label.to_string(), scene: scene.to_string(), back });
                     }
+                }
+            } else if k == "quiet" {
+                if self.script.labels.contains_key(v) {
+                    vm.quiet.insert(v.to_string());
                 }
             } else if let Some(quest) = k.strip_prefix("quest_due.") {
                 if let Ok(due) = v.parse() {
@@ -4767,6 +4775,47 @@ letterbox off
         assert_eq!(line(&g).as_deref(), Some("Three."));
         advance(&mut g);
         assert_eq!(g.ending_title(), Some("Done"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cutscene_that_just_ended_does_not_play_again_after_a_load() {
+        let story = "title Bells
+var heat | Heat
+
+*start
+set heat 1
+n: Two.
+choice
+- Go => gone
+
+*gone
+n: Gone.
+end Done | .
+
+*hot
+cutscene heat >= 1 | every
+n: Hot.
+";
+        let dir = temp("quiet");
+        let mut g = game(story);
+        g.set_save_dir(dir.clone(), None);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Two."));
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Hot."));
+        advance(&mut g);
+        assert!(matches!(g.mode, Mode::Choice { .. }));
+        press(&mut g, Input { save: true, ..Input::default() });
+        let saved = std::fs::read_to_string(dir.join("quick.sav")).unwrap();
+        assert!(saved.contains("quiet=hot"), "{}", saved);
+        press(&mut g, Input { load: true, ..Input::default() });
+        settle(&mut g);
+        assert!(matches!(g.mode, Mode::Choice { .. }));
+        g.pick(0);
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Gone."), "the cutscene that just ended is not played again");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -890,7 +890,7 @@ recipe pie | A pie | needs flour 1 | makes pie 1 | at pantry | takes 20
 | Part | Means |
 |---|---|
 | `needs cloth 2, thread 1` | used up |
-| `tools needle` | needed to hand, but kept (several, separated by commas) |
+| `tools needle` | needed to hand, but kept (several, separated by commas); a thing both used up and a tool needs one more than it uses up, and a thing named twice needs both amounts together |
 | `makes disguise 1` | what it makes |
 | `at study` | only there (the player is where the story is; anyone else where they are); without it, anywhere |
 | `takes 30` | minutes on the clock it takes, with everyone's goals and the quests worked on meanwhile |
@@ -1004,7 +1004,9 @@ any, holds: clicking them goes on to the scene.
 A scene's `explore` block (or `explore pantry`, for a place other than the
 one the story is in) stops the story while the player explores, until a
 `go`, a use's `goto` or a talk leads on; the story goes on from that scene.
-The checks point out a place with nothing that leads on. Taking things and
+The checks point out a place with nothing that leads on (a spot's `go`
+is not a way on while a use for a plain click, which comes first, can
+answer without a `goto`). Taking things and
 using them needs a player character. Played without a window, an `explore`
 follows the first spot (in the story's order) that leads on, or else talks
 to the first person who can be talked to, or else takes what can be taken
@@ -1082,7 +1084,10 @@ part of it, and comes back the same way. A `goto` (or an `if ... goto`)
 leaves it for good, and the story goes on from there. Conditions read
 `seen.bell`: how many times it has played. The checks point out an `every`
 cutscene that would play over and over because nothing in it changes what
-it tests, or because what it does keeps its own condition true.
+it tests, or because what it does keeps its own condition true (its own
+`seen` count goes up each time it plays, and nothing after a `return` is
+done). A save keeps which cutscenes have just ended, so one does not play
+again straight after a load.
 
 Any scene may use these blocks to stage itself:
 
