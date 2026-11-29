@@ -542,7 +542,7 @@ works, **Stop** gives up; **Try again** keeps the earlier tries as thumbnails.
 ANTHROPIC_API_KEY=... cargo run --release -- --editor
 ```
 
-The default Claude model is the code's `CLAUDE_MODEL`, `claude-opus-5-5`; type
+The default Claude model is set by `CLAUDE_MODEL` in `src/ai.rs`; type
 another model id in the dialog to use it. For Ollama, pull a model first; the
 dialog lists the ones it has. Larger models paint better places.
 `python3 tools/mock_ai_server.py` runs a stand-in for both; point
