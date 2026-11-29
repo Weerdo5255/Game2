@@ -635,6 +635,9 @@ function charStats(id) {
 // ------------------------------------------------------ change tracking
 function snapshot() { return JSON.stringify(doc); }
 let lastChange = { key: null, t: 0 }; // what the last change was to, if it said (see `change`)
+/** Push an undo step made outside `change` (typing, a drag, a restore): whatever comes next
+ *  is a step of its own, never run together with the change before this one. */
+function pushUndo(snap) { undoStack.push(snap); if (undoStack.length > 200) undoStack.shift(); lastChange = { key: null, t: 0 }; }
 /** Apply a structural change with undo, then redraw. Changes given the same `coalesce` key
  *  (say "nudge:" and a hotspot) less than 800 ms apart share one undo step. */
 function change(fn, opts, coalesce) {
@@ -690,13 +693,13 @@ function offerDraft() {
   const when = new Date(d.at).toLocaleString();
   const stale = d.base !== revision ? "\n\nThe story file has changed since then, so restoring would replace those newer changes when you save." : "";
   if (!confirm(`Unsaved changes to this story from ${when} were found in this browser.${stale}\n\nOK: restore them (you can still undo).\nCancel: discard them.`)) return dropDraft();
-  undoStack.push(snapshot()); redoStack = [];
+  pushUndo(snapshot()); redoStack = [];
   try { doc = JSON.parse(d.doc); } catch (e) { doc = JSON.parse(undoStack.pop()); return dropDraft(); }
   keepNext = true; draftMine = true;
   afterHistory(); toast("Restored your unsaved changes");
 }
 function undo() { lastChange = { key: null, t: 0 }; if (!undoStack.length) return; redoStack.push(snapshot()); doc = JSON.parse(undoStack.pop()); afterHistory(); }
-function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); doc = JSON.parse(redoStack.pop()); afterHistory(); }
+function redo() { if (!redoStack.length) return; pushUndo(snapshot()); doc = JSON.parse(redoStack.pop()); afterHistory(); }
 function afterHistory() { normalizeDoc(); if (sel >= doc.scenes.length) sel = doc.scenes.length - 1; if (sel >= 0 && chapterOf(sel) !== curChapter) sel = -1; selItem = -1; markDirty(); renderAll(); if (sound.open) renderSound(); }
 function updateBar() {
   $("#saveBtn").disabled = !dirty; $("#undoBtn").disabled = !undoStack.length; $("#redoBtn").disabled = !redoStack.length;
@@ -904,8 +907,11 @@ const graphHidden = () => placesOpen() || world.open || art.open;
 let graphStale = false; // the story changed while the graph was covered
 /** On leaving a full-screen view: draw the graph again if the story changed meanwhile. */
 function graphBack() { if (graphStale && !graphHidden()) renderGraph(); }
-function renderGraph() {
-  if (graphHidden()) { graphStale = true; return; }
+/** Bring the graph up to date now, covered or not: for what measures its nodes (where a new
+ *  scene goes, centring on one, fitting them all in), which must not read the graph as it was. */
+function freshGraph() { if (graphStale) renderGraph(true); }
+function renderGraph(evenCovered) {
+  if (graphHidden() && !evenCovered) { graphStale = true; return; }
   graphStale = false;
   if (curChapter && !chapterDef(curChapter)) curChapter = "";
   if (selChapter && !chapterDef(selChapter)) selChapter = null;
@@ -1059,11 +1065,13 @@ function computeLayout() {
 /** The object whose `pos` a node on the canvas shows (a scene or a chapter). */
 function ownerOf(node) { return node.dataset.i != null ? doc.scenes[+node.dataset.i] : node.dataset.c != null ? chapterDef(node.dataset.c) : null; }
 function tidyLayout() {
+  freshGraph();
   if (!document.querySelector("#nodes .node:not(.portal)")) return;
   change(() => { const pos = computeLayout(); document.querySelectorAll("#nodes .node:not(.portal)").forEach(n => { const o = ownerOf(n); if (o && pos.get(n.dataset.key)) o.pos = pos.get(n.dataset.key); }); });
   fit();
 }
 function fit() {
+  freshGraph();
   const nodes = [...document.querySelectorAll("#nodes .node")];
   if (!nodes.length) return;
   const st = $("#stage"), boxes = nodes.map(n => [...nodeXY(n), n.offsetWidth, n.offsetHeight]);
@@ -1080,7 +1088,7 @@ function centerNode(n) {
   view.x = st.clientWidth / 2 - (x + n.offsetWidth / 2) * view.k; view.y = st.clientHeight / 2 - (y + n.offsetHeight / 2) * view.k;
   applyView();
 }
-function centerOn(si) { if (doc.scenes[si]) centerNode(nodeEl(si)); }
+function centerOn(si) { freshGraph(); if (doc.scenes[si]) centerNode(nodeEl(si)); }
 /** Select a scene, going into (or out of) its chapter if it is not on the level being shown. */
 function select(si, item, center) {
   const moved = si >= 0 && doc.scenes[si] && chapterOf(si) !== curChapter;
@@ -1164,6 +1172,7 @@ function addScene(at, from) {
 }
 /** The nearest place at or below (x, y) that nothing on the canvas already occupies. */
 function freeSpot(x, y) {
+  freshGraph();
   const boxes = [...document.querySelectorAll("#nodes .node")].filter(n => n.style.left).map(n => [...nodeXY(n), n.offsetHeight]);
   const hit = () => boxes.some(b => Math.abs(b[0] - x) < NODE_W + 20 && y < b[1] + b[2] + 20 && y + 120 > b[1]);
   for (let tries = 0; tries < 80 && hit(); tries++) y += 60;
@@ -1230,7 +1239,7 @@ function setupStage() {
       const pick = () => { if (node.dataset.c != null) { if (selChapter !== node.dataset.c) selectChapter(node.dataset.c); } else if (+node.dataset.i !== sel) select(+node.dataset.i); };
       const up = () => {
         window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
-        if (moved) { undoStack.push(before); redoStack = []; markDirty(); return; }
+        if (moved) { pushUndo(before); redoStack = []; markDirty(); return; }
         // selecting redraws the panel, which can swallow the browser's own double-click: detect it here
         const now = performance.now(), key = node.dataset.key;
         if (node.dataset.c != null && lastPick.key === key && now - lastPick.t < 450) { lastPick = { key: null, t: now }; enterChapter(node.dataset.c); return; }
@@ -1560,7 +1569,7 @@ function bindText(node, obj, key, after) {
   boundFields.get(obj)[key] = node;
   node.addEventListener("focus", () => typingSnapshot = snapshot());
   node.addEventListener("input", () => {
-    if (typingSnapshot) { undoStack.push(typingSnapshot); redoStack = []; typingSnapshot = null; }
+    if (typingSnapshot) { pushUndo(typingSnapshot); redoStack = []; typingSnapshot = null; }
     obj[key] = node.type === "number" ? num(node.value) : node.value;
     if (node.tagName === "TEXTAREA") grow(node);
     markDirty(); scheduleGraph(); if (after) after();
@@ -2440,7 +2449,7 @@ function renderCast(host) {
           ? el("input", { type: "range", min: lo, max: hi, step: (hi - lo) > 4 ? 1 : 0.01, value: cur })
           : el("input", { type: "color", value: cur });
         input.addEventListener("focus", () => typingSnapshot = snapshot());
-        input.addEventListener("input", () => { if (typingSnapshot) { undoStack.push(typingSnapshot); redoStack = []; typingSnapshot = null; } ch.look[key] = input.value; markDirty(); refresh(); });
+        input.addEventListener("input", () => { if (typingSnapshot) { pushUndo(typingSnapshot); redoStack = []; typingSnapshot = null; } ch.look[key] = input.value; markDirty(); refresh(); });
         input.addEventListener("change", () => { scheduleGraph(); });
         return [el("label", { text: key }), el("div", { class: "row" }, input,
           ch.look[key] != null && el("button", { class: "ghost", title: "Back to this portrait's default", text: "↺", onclick: () => change(() => delete ch.look[key]) }))];
@@ -3814,7 +3823,7 @@ function renameInPlaces(kind, from, to) {
 /** A drag changed the story bit by bit as the mouse moved: make it one step to undo, then redraw. */
 function placesDragDone(before) {
   if (snapshot() === before) return false;
-  undoStack.push(before); if (undoStack.length > 200) undoStack.shift();
+  pushUndo(before);
   redoStack = []; normalizeDoc(); markDirty(); renderAll();
   return true;
 }
@@ -4348,7 +4357,7 @@ async function restoreSnapshot(snap) {
   if (locked) { toast("This story is locked. Unlock it first.", true); return; }
   try {
     const r = await api("GET", forStory("/api/history/get?name=" + encodeURIComponent(snap.name)));
-    undoStack.push(snapshot()); redoStack = [];
+    pushUndo(snapshot()); redoStack = [];
     doc = r.doc; keepNext = true; afterHistory(); closeAdmin(); fit();
     toast(`Showing the version from ${fmtTime(snap.time)}. Save to keep it, or Undo to go back.`);
   } catch (e) { toast(e.message, true); }

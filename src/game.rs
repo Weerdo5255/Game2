@@ -689,9 +689,12 @@ pub struct Game {
     menu: Option<Menu>,
     /// What was said and chosen, oldest first: (speaker id, text).
     backlog: VecDeque<(String, String)>,
+    /// How many entries have ever been put in the history (the oldest drop off its
+    /// front once it is full): the number of the next entry, counted from the first.
+    remembered: usize,
     /// The story as it stood at each of the last lines and choices shown, newest
-    /// last, as a save; how long the history was then, and the command shown:
-    /// what Backspace goes back to.
+    /// last, as a save; how many entries the history had taken by then (counted as
+    /// `remembered` is), and the command shown: what Backspace goes back to.
     rollback: VecDeque<(String, usize, usize)>,
     /// Whether points to go back to are kept: a headless run never goes back, and a story
     /// that loops would otherwise write its whole (growing) save at every line.
@@ -915,6 +918,10 @@ fn shift(c: &mut Canvas, dx: i32, dy: i32) {
 
 /// The inventory strip along the bottom: its top and height, and each item's box.
 const STRIP_Y: i32 = H - 64;
+/// How tall the panel of a short message is; at the foot of a page, slimmer, to fit
+/// between what the page lists and its hint line.
+const NOTE_H: i32 = 40;
+const PAGE_NOTE_H: i32 = 28;
 const STRIP_H: i32 = 56;
 const ITEM_W: i32 = 168;
 /// How many items the strip has room for.
@@ -1242,6 +1249,7 @@ impl Game {
             confirm: None,
             menu: None,
             backlog: VecDeque::new(),
+            remembered: 0,
             rollback: VecDeque::new(),
             keep_rollback: true,
             restoring: false,
@@ -1357,6 +1365,10 @@ impl Game {
     /// Put the preset state onto a fresh run.
     fn apply_preset(&mut self) {
         let Some(p) = &self.preset else { return };
+        if let Some(m) = p.clock {
+            // the time of day on the first day (first: a quest set going below takes its deadline from it)
+            self.vm.clock = m;
+        }
         // quests and their objectives, places visited, things made, cutscenes seen, hotspots used
         // (first: the news of quests set going is not told, the run simply begins with them as
         // they are; and a property given its own value keeps it, whatever a quest's end did to it)
@@ -1369,10 +1381,6 @@ impl Game {
         }
         for (e, on) in &p.events {
             self.vm.apply_set(&self.script, &Settable::Event(e.clone()), *on as i32);
-        }
-        if let Some(m) = p.clock {
-            // the time of day on the first day
-            self.vm.clock = m;
         }
         for (who, thing, n) in &p.holdings {
             self.vm.apply_set(&self.script, &Settable::Has { who: who.clone(), thing: thing.clone() }, *n);
@@ -1537,7 +1545,10 @@ impl Game {
         self.exploring = Exploring::default();
         self.toasts.clear();
         self.audio.stop_voice();
-        self.audio.play_music("");
+        // (going back a line keeps the track playing: put back as it was, it goes on, not over)
+        if !self.restoring {
+            self.audio.play_music("");
+        }
     }
 
     pub fn new_game(&mut self) {
@@ -1602,6 +1613,15 @@ impl Game {
             self.backlog.pop_front();
         }
         self.backlog.push_back((who.to_string(), text));
+        self.remembered += 1;
+    }
+
+    /// Cut the history back to the first `n` entries it ever took (counted as
+    /// `remembered` is): those dropped off its front since stay dropped.
+    fn cut_history(&mut self, n: usize) {
+        let first = self.remembered.saturating_sub(self.backlog.len());
+        self.backlog.truncate(n.saturating_sub(first));
+        self.remembered = first + self.backlog.len();
     }
 
     /// What the game is currently showing; used by the headless driver.
@@ -1924,7 +1944,7 @@ impl Game {
                     self.skip_noted = false;
                     self.auto_t = 0.0;
                     self.dirty = true;
-                    let said = self.backlog.len();
+                    let said = self.remembered;
                     self.remember(&who, text.clone());
                     self.question = (who.clone(), text.clone());
                     let lines = wrap(&text, COLS);
@@ -1950,7 +1970,7 @@ impl Game {
                     // skipping never runs past a choice, and a choice is a good place to come back to
                     self.skip_on = false;
                     self.save_to("auto", true);
-                    self.remember_point(self.backlog.len());
+                    self.remember_point(self.remembered);
                     return;
                 }
                 Cmd::Add(var, n) => {
@@ -2336,13 +2356,15 @@ impl Game {
         vm.place = l.bg.clone();
         self.reset_scene();
         match keep_backlog {
-            Some(n) => self.backlog.truncate(n),
+            Some(n) => self.cut_history(n),
             None => {
                 self.backlog = l.backlog.into_iter().collect();
+                self.remembered = self.remembered.max(self.backlog.len());
                 // (the line it resumes at is in the history already: it is not put there twice)
                 if let Some(Cmd::Say { who, text }) = self.script.cmds.get(l.pc) {
                     if self.backlog.back().map_or(false, |(w, t)| w == who && t == text) {
                         self.backlog.pop_back();
+                        self.remembered -= 1;
                     }
                 }
             }
@@ -2387,7 +2409,7 @@ impl Game {
     }
 
     /// The story as it stood when the next line or choice was shown: kept so
-    /// that Backspace can go back to it. `said` is how long the history was then.
+    /// that Backspace can go back to it. `said` is how many entries the history had taken then.
     fn remember_point(&mut self, said: usize) {
         if self.restoring || !self.keep_rollback {
             return;
@@ -2422,7 +2444,7 @@ impl Game {
         self.remember_point(said);
         self.skip_on = false;
         self.settings.auto = false;
-        self.audio.stop_voice();
+        // (the line gone back to is heard again: showing it again started its voice)
         self.dirty = true;
     }
 
@@ -2866,13 +2888,17 @@ impl Game {
         self.note = Some((if self.settings.auto { "Auto-advance on" } else { "Auto-advance off" }.into(), 1.5));
     }
 
+    /// Whether a page that fills the screen is open (the short message goes to its foot).
+    fn note_on_page(&self) -> bool {
+        self.history.is_some() || matches!(self.menu, Some(Menu::Stats | Menu::Journal { .. } | Menu::Decisions { .. } | Menu::Craft { .. } | Menu::Slots { .. } | Menu::Settings { .. } | Menu::Help))
+    }
+
     /// Where the short message goes: under the clock, for a story that keeps one; at
-    /// the foot of a page that fills the screen (over its hint for a moment), clear
-    /// of its title at the top and of what it lists.
+    /// the foot of a page that fills the screen, just above its hint line (which
+    /// starts at H - 30, or H - 24 on the slots page), clear of its title at the top.
     fn note_y(&self) -> i32 {
-        let page = self.history.is_some() || matches!(self.menu, Some(Menu::Stats | Menu::Journal { .. } | Menu::Decisions { .. } | Menu::Craft { .. } | Menu::Slots { .. } | Menu::Settings { .. } | Menu::Help));
-        if page {
-            H - 46
+        if self.note_on_page() {
+            H - 30 - PAGE_NOTE_H - 2
         } else if self.script.clock.is_some() && !matches!(self.mode, Mode::Title { .. }) {
             46
         } else {
@@ -3806,8 +3832,9 @@ impl Game {
         if let Some((msg, _)) = &self.note {
             let w = msg.chars().count() as i32 * 16 + 36;
             let y = self.note_y();
-            c.panel(W / 2 - w / 2, y, w, 40);
-            c.text_sh(W / 2 - w / 2 + 18, y + 12, msg, WHITE, 2);
+            let h = if self.note_on_page() { PAGE_NOTE_H } else { NOTE_H };
+            c.panel(W / 2 - w / 2, y, w, h);
+            c.text_sh(W / 2 - w / 2 + 18, y + (h - 16) / 2, msg, WHITE, 2);
         }
     }
 
@@ -7599,6 +7626,58 @@ end Cold | .
     }
 
     #[test]
+    fn backspace_with_the_history_full_takes_the_undone_line_out_and_adds_none() {
+        let mut g = game(ROLL);
+        g.new_game();
+        settle(&mut g);
+        // (a long run: the history is full, so each new entry drops the oldest)
+        for i in 0..BACKLOG + 5 {
+            g.remember("q", format!("filler {}", i));
+        }
+        advance(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "choice");
+        let tail = |g: &Game| g.backlog.iter().rev().take(3).map(|(_, t)| t.clone()).collect::<Vec<_>>();
+        let want = ["Two.".to_string(), format!("filler {}", BACKLOG + 4), format!("filler {}", BACKLOG + 3)];
+        assert_eq!(tail(&g), want);
+        press(&mut g, Input { back_line: true, ..Input::default() });
+        assert_eq!(line(&g).as_deref(), Some("Two."));
+        assert_eq!(tail(&g), want, "the line gone back to is in the history once");
+        // a choice taken and gone back on leaves nothing of it behind
+        settle(&mut g);
+        advance(&mut g);
+        g.pick(0);
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Hot now."));
+        press(&mut g, Input { back_line: true, ..Input::default() });
+        assert_eq!(g.kind(), "choice");
+        assert_eq!(tail(&g), want);
+        assert_eq!(g.backlog.iter().filter(|(_, t)| t == "Two.").count(), 1);
+    }
+
+    #[test]
+    fn backspace_keeps_the_music_going_and_the_line_gone_back_to_is_heard() {
+        let dir = temp("rollback-audio");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{}.wav", crate::audio::music_stem("calm"))), b"").unwrap();
+        std::fs::write(dir.join(format!("{}.wav", crate::audio::voice_stem("n", "One."))), b"").unwrap();
+        let (doc, errors) = Doc::parse("title Tune\n\n*start\nmusic calm\nn: One.\nn: Two.\nend Done | .\n");
+        assert!(errors.is_empty(), "{:?}", errors);
+        let mut g = Game::new(Script::compile(&doc), None, Audio::new(Some(dir.clone()), false));
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Two."));
+        let started = g.audio.log.iter().filter(|l| l.as_str() == "music calm").count();
+        press(&mut g, Input { back_line: true, ..Input::default() });
+        assert_eq!(line(&g).as_deref(), Some("One."));
+        assert!(g.audio.voice_live(), "the voice of the line gone back to plays");
+        assert_eq!(g.audio.log.iter().filter(|l| l.as_str() == "music calm").count(), started, "{:?}", g.audio.log);
+        assert!(!g.audio.log.iter().any(|l| l == "music off"), "{:?}", g.audio.log);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_history_pages_with_page_up_and_down_home_and_end() {
         let mut g = game(STORY);
         begun(&mut g);
@@ -7614,8 +7693,16 @@ end Cold | .
         assert_eq!(g.history, Some(g.backlog.len() - 6));
         press(&mut g, Input { end: true, ..Input::default() });
         assert_eq!(g.history, Some(0));
-        // (the message over a page like this goes to its foot, clear of its title)
-        assert_eq!(g.note_y(), H - 46);
+        // (the message over a page like this goes to its foot, clear of its title, above its hint)
+        assert!(g.note_y() > H / 2 && g.note_y() + PAGE_NOTE_H <= H - 30, "{}", g.note_y());
+        g.note = Some(("Unread text: skip stopped".into(), 2.0));
+        let mut c = Canvas::new(W, H);
+        g.render(&mut c);
+        if let Some(dir) = std::env::var_os("BSAS_SHOTS").map(PathBuf::from) {
+            std::fs::create_dir_all(&dir).unwrap();
+            c.save_png(&dir.join("history_note.png"), false).unwrap();
+        }
+        g.note = None;
         press(&mut g, Input { back: true, ..Input::default() });
         assert_eq!(g.note_y(), 46, "under the clock");
     }
@@ -7814,6 +7901,27 @@ end Cold | .
         let lines: Vec<String> = g.quest_lines().into_iter().map(|l| l.1).collect();
         let done = lines.iter().position(|l| l == "COMPLETED").expect("a completed group");
         assert_eq!(lines[done + 1], "Find the brass key", "{:?}", lines);
+        // --set quest.find=1 --time 19:00: its deadline (by 18:00) is the next one after the time
+        // the run starts at, not after the story's own start, so it is not failed at once
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        assert!(g.set_preset(&[("quest.find".to_string(), 1)], Some("19:00"), &[], None).is_empty());
+        g.new_game();
+        settle(&mut g);
+        assert_eq!((g.vm.quest_status("find"), g.vm.quest_due.get("find").copied()), (1, Some(24 * 60 + 18 * 60)));
+        // and the other way: --time 06:00 makes it today's 18:00
+        let mut g = game(include_str!("../assets/example_adventure.txt"));
+        g.set_preset(&[("quest.find".to_string(), 1)], Some("06:00"), &[], None);
+        g.new_game();
+        settle(&mut g);
+        assert_eq!(g.vm.quest_due.get("find").copied(), Some(18 * 60));
+        // Play with...: a quest done (or failed) and an objective of it ticked, in that order
+        for end in [2, -1] {
+            let mut g = game(include_str!("../assets/example_adventure.txt"));
+            g.set_preset(&[("quest.find".to_string(), end), ("quest.find.search".to_string(), 1)], None, &[], None);
+            g.new_game();
+            settle(&mut g);
+            assert_eq!((g.vm.quest_status("find"), g.var("quest.find.search")), (end, 1));
+        }
         // --set spot.pantry.shelf=1: the shelf has been taken from already
         let mut g = game(ROOMS);
         assert!(g.set_preset(&[("spot.pantry.shelf".to_string(), 1)], None, &[], None).is_empty());

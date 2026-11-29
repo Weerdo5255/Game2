@@ -208,6 +208,22 @@ end Done
   await dc.locator('[data-f="label"]').fill('The door'); await commit(dc.locator('[data-f="label"]'));
   await p.locator('#spotCard [data-f="id"]').fill('door'); await commit(p.locator('#spotCard [data-f="id"]'));
   await p.locator('#spotCard [data-f="look"]').fill('It is locked.'); await commit(p.locator('#spotCard [data-f="look"]'));
+  // a nudge, the label typed, and a nudge soon after: three steps to undo, not two run together
+  const door0 = () => p.evaluate(() => { const d = doc.spots.find(x => x.id === 'door'); return { x: d.x, label: d.label }; });
+  const d0 = await door0();
+  await away(); await p.keyboard.press('ArrowRight');
+  const d1 = await door0();
+  await dc.locator('[data-f="label"]').fill('The new door'); await commit(dc.locator('[data-f="label"]'));
+  await away(); await p.keyboard.press('ArrowRight');
+  const d2 = await door0();
+  assert(d1.x > d0.x && d2.x > d1.x && d2.label === 'The new door', `two nudges and a new label (${d0.x} ${d1.x} ${d2.x})`);
+  await undo();
+  let d = await door0();
+  assert(near(d.x, d1.x, 1e-6) && d.label === 'The new door', `undo takes back the second nudge alone (${d.x}, ${d.label})`);
+  await undo(); d = await door0();
+  assert(near(d.x, d1.x, 1e-6) && d.label === 'The door', 'then the label');
+  await undo(); d = await door0();
+  assert(near(d.x, d0.x, 1e-6) && d.label === 'The door', 'then the first nudge');
   await p.click('#spotCard [data-add="use"]');
   const use = p.locator('#spotCard [data-use="0"]');
   assert(await use.locator('[data-f="thing"]').inputValue() === 'key', 'a new use starts with the first item');

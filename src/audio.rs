@@ -47,6 +47,9 @@ pub struct Audio {
     /// What was started, in order: "music calm", "music off", "voice p ...".
     pub log: Vec<String>,
     music: String,
+    /// A voice was started and has not been cut off since (it may have finished).
+    #[cfg_attr(not(test), allow(dead_code))]
+    voice_live: bool,
     #[cfg(feature = "audio")]
     out: Option<Output>,
 }
@@ -82,9 +85,17 @@ impl Audio {
             voice_level: 1.0,
             log: Vec::new(),
             music: String::new(),
+            voice_live: false,
             #[cfg(feature = "audio")]
             out,
         }
+    }
+
+    /// Whether the last voice started is still let play (not cut off), with or
+    /// without a sound device.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn voice_live(&self) -> bool {
+        self.voice_live
     }
 
     /// Whether this story has any sound at all.
@@ -185,6 +196,7 @@ impl Audio {
         if let Some(out) = &mut self.out {
             out.voice = None;
         }
+        self.voice_live = path.is_some();
         let Some(path) = path else { return };
         self.log.push(format!("voice {} {}", who, path.file_name().unwrap_or_default().to_string_lossy()));
         #[cfg(feature = "audio")]
@@ -196,6 +208,7 @@ impl Audio {
     }
 
     pub fn stop_voice(&mut self) {
+        self.voice_live = false;
         #[cfg(feature = "audio")]
         if let Some(out) = &mut self.out {
             out.voice = None;

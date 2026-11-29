@@ -294,6 +294,30 @@ let server = null, browser = null;
   await unfocus();
   await p.keyboard.press('Escape');
   assert(!(await p.isVisible('#spotView')) && await p.evaluate(() => onGraph()), 'Esc in the Hotspots, with nothing picked, goes back to the graph');
+  // what measures the graph while a full-screen view covers it reads it as it is now
+  const added = [];
+  const onScreen = l => p.evaluate(l => { const n = nodeEl(sceneIndex(l)), r = n && n.getBoundingClientRect(), st = $('#stage').getBoundingClientRect(); return !!r && r.right > st.left && r.left < st.right && r.bottom > st.top && r.top < st.bottom; }, l);
+  await p.click('#mapBtn');
+  for (let k = 0; k < 2; k++) {
+    await p.evaluate(() => select(sceneIndex('duel_swan'), -1, false));
+    await p.click('#addSceneBtn');
+    added.push(await here());
+  }
+  const spotsOf = await p.evaluate(ls => ls.map(l => doc.scenes[sceneIndex(l)].pos.join()), added);
+  assert(spotsOf[0] !== spotsOf[1], `two scenes added from the same one under the Map do not land on one spot (${spotsOf.join(' / ')})`);
+  // (with nothing selected: a scene of its own at the end of the story)
+  await p.evaluate(() => { select(-1); view.x = -5000; view.y = -5000; applyView(); });
+  await p.click('#addSceneBtn');
+  added.push(await here());
+  await p.click('#mapBtn');
+  assert(!(await p.isVisible('#mapView')) && await onScreen(added[2]), 'a scene added under the Map is in view when the Map closes');
+  await p.click('#mapBtn');
+  await p.evaluate(l => change(() => { doc.scenes[sceneIndex(l)].pos = [4200, 3900]; }), added[0]);
+  await p.evaluate(l => select(sceneIndex(l), -1, true), added[0]);
+  await p.click('#mapBtn');
+  assert(await onScreen(added[0]), 'a scene centred on under the Map, at its new place, is in view when the Map closes');
+  for (let k = 0; k < 4; k++) await p.evaluate(() => undo());
+  assert(await p.evaluate(ls => ls.every(l => sceneIndex(l) < 0), added), 'and undo takes the added scenes away again');
 
   // ---- stepping through the problems
   await p.evaluate(() => change(() => [1, 5].forEach(i => doc.scenes[i].items.unshift({ t: 'goto', target: 'no_such_scene' }))));

@@ -4766,7 +4766,12 @@ impl Vm {
                 }
             },
             Settable::Objective { quest, id } if n != 0 => {
-                self.meet_objective(s, quest, id);
+                // (an objective of a quest already over is not met now, but a starting state that
+                // ticks it keeps it ticked: it was met on the way to that end)
+                let known = s.quest(quest).map_or(false, |q| q.objectives.iter().any(|o| o.id == *id));
+                if !self.meet_objective(s, quest, id) && known {
+                    self.vars.insert(format!("quest.{}.{}", quest, id), 1);
+                }
             }
             Settable::Objective { quest, id } => {
                 self.vars.remove(&format!("quest.{}.{}", quest, id));
@@ -7423,6 +7428,15 @@ end Cellar | .
         assert_eq!((vm.var("trust"), vm.events.contains("alarm"), vm.goal_status(&s, "q", "fetch"), vm.has(&s, "q", "key")), (4, true, -1, 2));
         vm.apply_set(&s, &Settable::Event("alarm".into()), 0);
         assert!(!vm.events.contains("alarm"));
+        // an objective ticked for a quest already over stays ticked (a starting state sets the
+        // quest first); one the quest does not have is not made up
+        for end in [2, -1] {
+            let mut vm = Vm::new(&s);
+            vm.apply_set(&s, &Settable::Quest("find".into()), end);
+            vm.apply_set(&s, &Settable::Objective { quest: "find".into(), id: "get_key".into() }, 1);
+            vm.apply_set(&s, &Settable::Objective { quest: "find".into(), id: "nosuch".into() }, 1);
+            assert_eq!((vm.quest_status("find"), vm.objective_met("find", "get_key"), vm.var("quest.find.nosuch")), (end, true, 0));
+        }
     }
 
     fn warnings(src: &str) -> Vec<String> {

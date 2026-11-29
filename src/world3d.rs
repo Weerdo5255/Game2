@@ -433,6 +433,9 @@ fn frame(
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     // while a menu, the history or the map is open, the arrows are its own and nobody walks
     let menu = (run.game.menu_open() || run.game.kind() == "map") && !editing;
+    // ... and so are they over a painted place being explored, stepping between its hotspots
+    // (in a 3D place they turn the view instead)
+    let arrows = menu || (run.game.exploring() && !in_world && !editing);
     // a right click is a press and a let go with the mouse all but still (a drag looks around)
     if buttons.just_pressed(MouseButton::Right) {
         run.right_drag = Some(0.0);
@@ -459,8 +462,8 @@ fn frame(
         // W and S walk in a 3D place; over a painting they pick, as ever
         up: pressed(&[KeyCode::ArrowUp]) || (!in_world && pressed(&[KeyCode::KeyW])) || headset.up,
         down: pressed(&[KeyCode::ArrowDown, KeyCode::PageDown]) || (!in_world && pressed(&[KeyCode::KeyS])) || headset.down,
-        left: menu && pressed(&[KeyCode::ArrowLeft]),
-        right: menu && pressed(&[KeyCode::ArrowRight]),
+        left: arrows && pressed(&[KeyCode::ArrowLeft]),
+        right: arrows && pressed(&[KeyCode::ArrowRight]),
         skip: keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight),
         skip_toggle: pressed(&[KeyCode::KeyK]),
         auto_toggle: (!in_world && pressed(&[KeyCode::KeyA])) || pressed(&[KeyCode::F2]),
