@@ -6607,10 +6607,12 @@ mod tests {
         // (one with a condition may answer instead of the door)
         let p = found("use pantry door |  | when heat >= 1 | say It is stuck.");
         assert!(p.iter().any(|m| m.starts_with("warning") && m.contains("everything that leads on from 'pantry'")), "{:#?}", p);
-        // (one that goes somewhere itself is still a sure way on, and so is a use of a thing)
+        // (one that goes somewhere itself is still a sure way on, and so is a use of a thing:
+        // then what follows the explore is never reached, as after any sure way on)
         for use_line in ["use pantry door |  | say Through. | goto hall", "use pantry door | key | say Unlocked."] {
             let p = found(&format!("item key | Key\n{}", use_line));
-            assert!(!p.iter().any(|m| m.contains("leads on") || m.contains("never reached")), "{}: {:#?}", use_line, p);
+            assert!(!p.iter().any(|m| m.contains("leads on")), "{}: {:#?}", use_line, p);
+            assert!(p.iter().any(|m| m.contains("never reached")), "{}: {:#?}", use_line, p);
         }
     }
 
