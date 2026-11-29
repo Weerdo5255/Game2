@@ -574,7 +574,7 @@ function usesOfVar(id) {
   for (const c of doc.characters) for (const g of c.goals)
     if (goalConds(g).some(k => k.var === id) || goalActions(g).some(a => (a.do === "add" || a.do === "set") && a.var === id)) uses.push({ si: -1, i: -1, text: `${c.name || c.id}: goal '${g.label || g.id}'` });
   for (const ch of doc.cheats) if (ch.effects.some(a => (a.do === "add" || a.do === "set") && a.var === id)) uses.push({ si: -1, i: -1, text: `cheat code ${ch.code}` });
-  uses.push(...adventureUsesOfVar(id));
+  uses.push(...adventureUsesOfVar(id), ...placeUsesOf("var", id, c => c.var === id).map(text => ({ si: -1, i: -1, text })));
   return uses;
 }
 function charStats(id) {
@@ -1248,7 +1248,7 @@ function usesOfChar(id) {
   for (const c of doc.characters) if (c.id !== id && c.interrupts.some(i => asks(i.when))) uses.push(c.name || c.id);
   for (const c of doc.characters) if (c.id !== id) for (const g of c.goals) if (goalConds(g).some(asks) || goalActions(g).some(a => a.who === id)) uses.push(`${c.name || c.id}'s goal '${g.id}'`);
   for (const ch of doc.cheats) if (ch.effects.some(a => a.who === id)) uses.push("cheat code " + ch.code);
-  uses.push(...adventureUsesOfChar(id, asks));
+  uses.push(...adventureUsesOfChar(id, asks), ...placeUsesOf("char", id, asks));
   return uses;
 }
 /** Every place a thing is used: exchanged in a scene, or asked after by a condition or an interruption. */
@@ -1263,7 +1263,7 @@ function usesOfThing(id) {
   for (const c of doc.characters) if (c.interrupts.some(i => asks(i.when))) uses.push(c.name || c.id);
   for (const c of doc.characters) for (const g of c.goals) if (goalConds(g).some(asks) || goalActions(g).some(a => a.thing === id && ["take", "give", "grant"].includes(a.do))) uses.push(`${c.name || c.id}'s goal '${g.id}'`);
   for (const ch of doc.cheats) if (ch.effects.some(a => a.thing === id && a.do === "grant")) uses.push("cheat code " + ch.code);
-  uses.push(...adventureUsesOfThing(id, asks));
+  uses.push(...adventureUsesOfThing(id, asks), ...placeUsesOf("thing", id, asks));
   return uses;
 }
 /** Make sure a story from an older file has the newer parts. */
@@ -1858,12 +1858,12 @@ function adventureUsesOfVar(id) {
   doc.scenes.forEach((sc, si) => { if (sc.cutscene && sc.cutscene.when.var === id) uses.push({ si, i: -1, text: `${sc.label}: starts the cutscene` }); });
   return uses;
 }
+/** (every condition anywhere asks: a scene's, an interruption's, a goal's, a quest's, a recipe's, the map's, a hotspot's or a talk's) */
 const usesOfQuest = id => doc.scenes.filter(sc => sc.items.some(it => it.t === "quest" && it.quest === id)).map(sc => sc.label)
-  .concat([...allGoals().flatMap(goalConds), ...adventureConds(), ...doc.scenes.flatMap(sc => sc.items.flatMap(it => it.t === "if" ? [it] : it.t === "choice" ? it.options.map(o => o.cond).filter(Boolean) : []))]
-    .filter(c => c.var === "quest." + id || c.var.startsWith("quest." + id + ".")).map(c => c.var));
+  .concat(everyCond().filter(c => c.var === "quest." + id || c.var.startsWith("quest." + id + ".")).map(c => c.var));
 const usesOfRecipe = id => allActions().filter(a => a.do === "craft" && a.thing === id).map(() => "a craft action")
-  .concat([...allGoals().flatMap(goalConds), ...adventureConds(), ...doc.scenes.flatMap(sc => sc.items.flatMap(it => it.t === "if" ? [it] : it.t === "choice" ? it.options.map(o => o.cond).filter(Boolean) : []))]
-    .filter(c => c.var === "crafted." + id).map(c => c.var));
+  .concat(spotEffectsAt().filter(([a]) => a.do === "craft" && a.thing === id).map(([, at]) => at))
+  .concat(everyCond().filter(c => c.var === "crafted." + id).map(c => c.var));
 
 // ---- conditions on quests, objectives, things made and cutscenes played
 const QUEST_STATES = [{ value: "== 2", label: "has succeeded" }, { value: "== -1", label: "has failed" }, { value: "== 1", label: "is under way" }, { value: "== 0", label: "is not taken up yet" }, { value: "!= 0", label: "has been taken up" }];
@@ -1969,11 +1969,21 @@ function adventureBlock(s, it, i, set) {
     case "quest": {
       const q = questById(it.quest);
       return [el("div", { class: "brow" },
-          el("select", { "data-f": "act", style: "flex:none", onchange: ev => set(() => { it.act = ev.target.value; it.objective = it.act === "meet" ? (it.objective || ((q && q.objectives[0]) || { id: "" }).id) : ""; }) }, opts(QUEST_ACT_OPTS, it.act)),
-          el("select", { "data-f": "quest", onchange: ev => set(() => { it.quest = ev.target.value; if (it.act === "meet") { const nq = questById(it.quest); it.objective = ((nq && nq.objectives[0]) || { id: "" }).id; } }) }, pickOpts(questOpts(), it.quest, "a quest")),
+          el("select", { "data-f": "act", style: "flex:none", onchange: ev => {
+            const act = ev.target.value, first = ((q && q.objectives[0]) || { id: "" }).id;
+            // (a Meet block names an objective, or it cannot be written into the story file)
+            if (act === "meet" && !it.objective && !first) { ev.target.value = it.act; toast(`${q ? `Quest '${q.title || q.id}'` : "The quest"} has no objectives to meet: add one in the Quests tab first.`, true); return; }
+            set(() => { it.act = act; it.objective = act === "meet" ? (it.objective || first) : ""; });
+          } }, opts(QUEST_ACT_OPTS.map(o => o.value === "meet" && !(q && q.objectives.length) && it.act !== "meet" ? { ...o, label: o.label + " (it has no objectives)" } : o), it.act)),
+          el("select", { "data-f": "quest", onchange: ev => {
+            const nq = questById(ev.target.value), first = ((nq && nq.objectives[0]) || { id: "" }).id;
+            if (it.act === "meet" && !first) toast(`Quest '${(nq && nq.title) || ev.target.value}' has no objectives to meet: the block takes it up instead.`);
+            set(() => { it.quest = ev.target.value; if (it.act === "meet") { if (first) it.objective = first; else { it.act = "start"; it.objective = ""; } } });
+          } }, pickOpts(questOpts(), it.quest, "a quest")),
           el("button", { class: "ghost", title: "Open this quest in the Quests tab", text: "→", disabled: !q, onclick: () => flashPart({ quest: doc.quests.indexOf(q) }) })),
         it.act === "meet" && el("div", { class: "brow", style: "margin-top:4px" }, word("objective"),
           el("select", { "data-f": "objective", onchange: ev => set(() => { it.objective = ev.target.value; }) }, pickOpts(q ? q.objectives.map(o => ({ value: o.id, label: o.text || o.id })) : [], it.objective, "an objective"))),
+        it.act === "meet" && !it.objective && el("div", { class: "sub", "data-warn": "objective", style: "margin-top:4px;color:#e06c5a", text: "Choose an objective: a Meet block with none cannot be saved." }),
         hint(QUEST_ACT_HINTS[it.act] || "")];
     }
     case "travel": {
@@ -3570,10 +3580,38 @@ function placeCondOpts() {
     ...doc.spots.filter(sp => sp.take).map(sp => ({ value: `spot.${sp.place}.${sp.id}`, label: `✋ ${sp.label || sp.id} (${sp.place}) was taken` }))];
 }
 /** Every condition in the story that these views own: the map's, the hotspots' and the talks'. */
-function placeConds() {
-  const m = doc.map;
-  return [m && m.roam, ...(m ? m.places.flatMap(p => [p.show, p.open]) : []),
-    ...doc.spots.flatMap(sp => [sp.show, ...sp.uses.map(u => u.when)]), ...doc.talks.map(t => t.when)].filter(Boolean);
+function placeConds() { return placeCondsAt().map(([c]) => c); }
+/** The same, each with where it is (for the uses of what a condition asks after). */
+function placeCondsAt() {
+  const m = doc.map, out = [];
+  if (m) {
+    out.push([m.roam, "the map (opened any time)"]);
+    m.places.forEach(p => out.push([p.show, `map place '${p.place}'`], [p.open, `map place '${p.place}'`]));
+  }
+  for (const sp of doc.spots) { out.push([sp.show, `hotspot '${sp.place} ${sp.id}'`]); sp.uses.forEach((u, i) => out.push([u.when, `hotspot '${sp.place} ${sp.id}', use ${i + 1}`])); }
+  for (const t of doc.talks) out.push([t.when, `talking to ${t.who}`]);
+  return out.filter(([c]) => c);
+}
+/** What hotspot uses do besides what they say, each with where it is. */
+const spotEffectsAt = () => doc.spots.flatMap(sp => sp.uses.flatMap((u, i) => u.effects.map(a => [a, `hotspot '${sp.place} ${sp.id}', use ${i + 1}`])));
+/** Where the map, the hotspots and the talks still need a character, a thing or a property
+ *  (see usesOfChar, usesOfThing and usesOfVar; `asks` tells a condition that asks after it). */
+function placeUsesOf(kind, id, asks) {
+  const uses = [];
+  for (const [c, at] of placeCondsAt()) if (asks(c)) uses.push(at);
+  if (kind === "char") {
+    for (const t of doc.talks) if (t.who === id) uses.push(`talking to ${id}`);
+    for (const [a, at] of spotEffectsAt()) if (a.do === "grant" && a.who === id) uses.push(at);
+  } else if (kind === "thing") {
+    for (const sp of doc.spots) {
+      if (sp.take && sp.take.thing === id) uses.push(`hotspot '${sp.place} ${sp.id}'`);
+      sp.uses.forEach((u, i) => { if (u.thing === id) uses.push(`hotspot '${sp.place} ${sp.id}', use ${i + 1}`); });
+    }
+    for (const [a, at] of spotEffectsAt()) if (a.do === "grant" && a.thing === id) uses.push(at);
+  } else if (kind === "var") {
+    for (const [a, at] of spotEffectsAt()) if ((a.do === "add" || a.do === "set") && a.var === id) uses.push(at);
+  }
+  return [...new Set(uses)];
 }
 /** Every condition anywhere in the story (for a renamed hotspot, which conditions ask about as spot.place.id). */
 function everyCond() {
@@ -3587,7 +3625,7 @@ function everyCond() {
   for (const r of doc.recipes || []) out.push(r.known);
   return [...out, ...placeConds()].filter(Boolean);
 }
-/** Keep what the map, the hotspots and the talks name when a scene, character, thing or property is renamed
+/** Keep what the map, the hotspots and the talks name when a scene, character, thing, recipe or property is renamed
  *  (their conditions are seen to by renameEverywhere, through placeConds). */
 function renameInPlaces(kind, from, to) {
   const swap = (obj, key) => { if (obj[key] === from) obj[key] = to; };
@@ -3600,7 +3638,10 @@ function renameInPlaces(kind, from, to) {
     doc.talks.forEach(t => swap(t, "who")); effects.forEach(a => swap(a, "who"));
   } else if (kind === "thing") {
     for (const sp of doc.spots) { if (sp.take) swap(sp.take, "thing"); sp.uses.forEach(u => swap(u, "thing")); }
-    effects.forEach(a => swap(a, "thing"));
+    // (a craft's thing is a recipe, which may share a thing's id)
+    effects.filter(a => a.do !== "craft").forEach(a => swap(a, "thing"));
+  } else if (kind === "recipe") {
+    effects.filter(a => a.do === "craft").forEach(a => swap(a, "thing"));
   } else if (kind === "var") {
     effects.filter(a => a.do === "add" || a.do === "set").forEach(a => swap(a, "var"));
   }
@@ -3722,7 +3763,11 @@ function renderMapEd() {
   appendAll(side,
     el("div", { class: "sect", style: "margin-top:0", text: "Map" }),
     el("div", { class: "grid2" },
-      el("label", { text: "Title" }), bindText(el("input", { type: "text", id: "mapTitle", placeholder: "Shown at the top of the map" }), m, "title", () => { const t = $("#mapFrame .mapTitle"); if (t) t.textContent = m.title; else if (m.title) renderMapEd(); }),
+      el("label", { text: "Title" }), bindText(el("input", { type: "text", id: "mapTitle", placeholder: "Shown at the top of the map" }), m, "title", () => {
+        // (only the picture's title changes: redrawing the panel would take away the field being typed in)
+        const t = $("#mapFrame .mapTitle"), frame = $("#mapFrame");
+        if (t) t.textContent = m.title; else if (m.title && frame) frame.insertBefore(el("div", { class: "mapTitle", text: m.title }), $("#mapPaths"));
+      }),
       el("label", { text: "Picture" }), el("select", { id: "mapImage", onchange: ev => set(() => m.image = ev.target.value) }, opts([{ value: "", label: "Drawn parchment" }, ...meta.bgs.map(b => ({ value: b, label: "A painting: " + b + " (faded)" }))], m.image))),
     optionalCond(m, "roam", "The player may open it any time (M) while", "only at a Travel block", "roam"),
     probLines(probs.whole),
@@ -3838,7 +3883,24 @@ function spotProblems(sp) {
   const at = `spot '${sp.place} ${sp.id}'`;
   return problems.filter(p => !p.scene && (p.msg.startsWith(at) || p.msg === `'${sp.place}' has two spots called '${sp.id}'` || p.msg.startsWith(`a spot's id '${sp.id}'`)));
 }
-const talkProblems = t => problems.filter(p => !p.scene && p.msg.startsWith(`talking to ${t.who}`));
+/** Is a message about `head` itself (and not one whose name only starts the same: "use 1" and "use 10", "c" and "cook")? */
+const headedBy = (msg, head) => msg.startsWith(head) && (msg.length === head.length || /^[ ,:]/.test(msg.slice(head.length)));
+/** Is a problem from the checks about this talk? They name a talk by who it is with; where one person has
+ *  several talks, what the message says (no scene, which scene or place, a condition) tells them apart. */
+function talkHas(t, msg) {
+  const head = `talking to ${t.who}`;
+  if (!headedBy(msg, head)) return false;
+  const rest = msg.slice(head.length);
+  if (rest === " goes to no scene") return !t.scene;
+  let m = /^ goes to '(.*)', which does not exist$/.exec(rest);
+  if (m) return t.scene === m[1];
+  m = /^ names a place that does not exist: '(.*)'$/.exec(rest);
+  if (m) return t.place === m[1];
+  if (rest === " names someone who is not a character" || /^: (they have no portrait|they keep no schedule|that is the player character)/.test(rest)) return true;
+  // (anything else after a colon is about its condition)
+  return rest.startsWith(":") ? !!t.when : true;
+}
+const talkProblems = t => problems.filter(p => !p.scene && talkHas(t, p.msg));
 function addSpot(box) {
   change(() => {
     const ids = doc.spots.filter(s => s.place === spotEd.place).map(s => s.id);
@@ -3924,7 +3986,7 @@ function spotPanel(sp, k) {
     probLines(bad.filter(p => !/^spot '[^']*', use \d+/.test(p.msg)), at + " "));
 }
 function usePanel(sp, u, i, at) {
-  const set = fn => change(fn), list = sp.uses, mine = spotProblems(sp).filter(p => p.msg.startsWith(`${at}, use ${i + 1}`));
+  const set = fn => change(fn), list = sp.uses, mine = spotProblems(sp).filter(p => headedBy(p.msg, `${at}, use ${i + 1}`));
   const items = doc.things.filter(t => t.kind === "item" || t.id === u.thing).map(t => ({ value: t.id, label: t.label || t.id }));
   return el("div", { class: "goal" + (mine.some(p => p.level === "error") ? " error" : ""), "data-use": i },
     el("div", { class: "brow" },
@@ -3938,17 +4000,15 @@ function usePanel(sp, u, i, at) {
       el("select", { "data-f": "goto", onchange: ev => set(() => u.goto = ev.target.value) }, sceneChoice(u.goto, "(stays exploring)")),
       u.thing && el("label", { class: "tick", title: "The item is used up" }, el("input", { type: "checkbox", "data-f": "consume", checked: u.consume, onchange: ev => set(() => u.consume = ev.target.checked) }), " used up")),
     el("div", { class: "gsect", text: "And also" }),
-    toThePlayer(actionList(u.effects, SPOT_EFFECTS, null, "Effect", "effect"), u.effects),
+    toThePlayer(actionList(u.effects, SPOT_EFFECTS, PLAYER_DOES, "Effect", "effect"), u.effects),
     probLines(mine, `${at}, use ${i + 1}`));
 }
-/** A grant here with nobody named goes to the player (as the game has it): offer that first in each grant's list. */
+/** A grant here with nobody named goes to the player (as the game has it), as a new one does: name the player in each grant's list. */
 function toThePlayer(nodes, list) {
   for (const box of nodes.flat()) {
     const a = box && box.dataset && box.dataset.act ? list[+box.dataset.act.split(":")[1]] : null, pick = a && a.do === "grant" && box.querySelector('[data-f="who"]');
-    if (!pick) continue;
-    if (!a.who) [...pick.options].filter(o => o.value === "").forEach(o => o.remove());
-    pick.prepend(el("option", { value: "", text: doc.player ? `the player (${(charById(doc.player) || { name: doc.player }).name || doc.player})` : "the player" }));
-    pick.value = a.who;
+    const none = pick && [...pick.options].find(o => o.value === "");
+    if (none && doc.player) none.textContent = `the player (${(charById(doc.player) || { name: doc.player }).name || doc.player})`;
   }
   return nodes;
 }
@@ -4068,7 +4128,7 @@ function showPlaceProblem(msg) {
   if (m && /^(the map|a path on the map)/.test(msg)) return showPlacePart({ map: -1 });
   const spot = /^spot '(\S+) ([^']*)'/.exec(msg) || /^'([^']*)' has two spots called '([^']*)'/.exec(msg);
   if (spot) return showPlacePart({ spot: doc.spots.findIndex(s => s.place === spot[1] && s.id === spot[2]) });
-  const talk = /^talking to ([A-Za-z0-9_]+)/.exec(msg), t = talk && doc.talks.find(x => x.who === talk[1]);
+  const t = msg.startsWith("talking to ") && doc.talks.find(x => talkHas(x, msg));
   if (t) { openSpotEd(t.place || spotEd.place || firstSpotPlace()); flashIn(`#spotSide [data-talk="${doc.talks.indexOf(t)}"]`); return true; }
   return false;
 }

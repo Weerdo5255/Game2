@@ -328,6 +328,88 @@ end Done
   assert(await map() === null && await p.locator('#mapMake').isVisible(), 'the map can be removed');
   await undo(); assert((await map()) !== null, 'and brought back');
 
+  // ---- typing a title into an untitled map keeps the field (and its typing) going
+  if (!(await p.locator('#mapView').isVisible())) await p.click('#mapBtn');
+  await p.evaluate(() => change(() => { doc.map.title = ''; }));
+  await p.waitForFunction(() => !document.querySelector('#mapFrame .mapTitle'));
+  assert((await map()).title === '', 'the map can have no title');
+  await p.click('#mapTitle');
+  await p.keyboard.type('Hello');
+  assert((await map()).title === 'Hello' && await p.evaluate(() => document.activeElement && document.activeElement.id) === 'mapTitle', `typing a title into an untitled map keeps every key in the field (${(await map()).title})`);
+  assert(await p.locator('#mapFrame .mapTitle').textContent() === 'Hello', 'and the title shows on the map as it is typed');
+  await away();
+
+  // ---- a new grant on a use goes to the player (as one with nobody named does), whoever is first in the cast
+  await p.click('#spotsBtn');
+  await p.selectOption('#spotPlace', 'pantry');
+  await p.locator('#spotSide [data-spot-row="door"]').click();
+  const effects = () => p.evaluate(() => doc.spots.find(x => x.id === 'door').uses[0].effects);
+  await p.click('#spotCard [data-use="0"] [data-add="effect"]');
+  const fx = p.locator('#spotCard [data-use="0"] [data-act="effect:0"]');
+  await fx.locator('[data-f="do"]').selectOption('grant');
+  let e0 = (await effects())[0];
+  assert(e0.do === 'grant' && e0.who === '' && await fx.locator('[data-f="who"]').inputValue() === '' && (await fx.locator('[data-f="who"] option').first().textContent()).startsWith('the player'), `a grant switched to on a use goes to the player (${e0.who})`);
+  assert((await fx.locator('[data-f="who"] option').allTextContents()).filter(x => x.startsWith('the player')).length === 1, 'and the player is offered once');
+  await p.locator('#spotCard [data-use="0"] [data-act="effect:0"] button[title="Remove"]').click();
+  await p.evaluate(() => change(() => { doc.vars.length = 0; }));
+  await p.click('#spotCard [data-use="0"] [data-add="effect"]');
+  e0 = (await effects())[0];
+  assert(e0.do === 'grant' && e0.who === '', `a new grant on a use goes to the player (${e0.do} ${e0.who})`);
+  await away(); for (let i = 0; i < 5; i++) await undo();
+  assert((await effects()).length === 0 && await p.evaluate(() => doc.vars.length === 1), 'and undo takes it all back');
+
+  // ---- problems are shown under the use and the talk they name, not under one whose name only starts the same
+  await p.evaluate(() => change(() => {
+    const door = doc.spots.find(x => x.id === 'door');
+    for (let i = 0; i < 9; i++) door.uses.push({ thing: '', when: { var: 'trust', op: '>=', val: i + 1 }, say: 'Use ' + (door.uses.length + 1), effects: [], goto: '', consume: false });
+    door.uses[9].goto = 'nowhere';
+    doc.characters.push({ id: 'cx', name: 'Cook\'s boy', color: '#ffffff', sprite: '', look: {}, goals: [], schedule: [], interrupts: [], holds: {} });
+    doc.talks.push({ who: 'cx', place: 'pantry', scene: 'pantry_visit', when: null });
+  }));
+  await settle();
+  assert((await p.locator('#spotCard [data-use="9"] .pmsg').allTextContents()).some(x => x.includes("goes to 'nowhere'")), 'the problem of use 10 is shown under use 10');
+  assert(!(await p.locator('#spotCard [data-use="0"] .pmsg').allTextContents()).some(x => x.includes('nowhere')) && await p.locator('#spotCard [data-use="0"].error').count() === 0, 'and not under use 1');
+  assert((await p.locator('#spotSide [data-talk="1"] .pmsg').allTextContents()).some(x => x.includes('no portrait')), "a talk with someone with no portrait says so");
+  assert(await p.locator('#spotSide [data-talk="0"] .pmsg').count() === 0, "and the talk with c does not take on cx's problems");
+  await away(); await undo();
+
+  // ---- a talk with no scene yet is saved, and shown as an error on that talk
+  await p.click('#spotSide [data-add="talk"]');
+  await p.locator('#spotSide [data-talk="1"] [data-f="who"]').selectOption('c');
+  await p.locator('#spotSide [data-talk="1"] [data-f="scene"]').selectOption('');
+  await settle();
+  let talks = await p.evaluate(() => doc.talks);
+  assert(talks.length === 2 && talks[1].who === 'c' && talks[1].scene === '', 'a talk can be left with no scene yet');
+  assert(await p.locator('#spotSide [data-talk="1"].error').count() === 1 && (await p.locator('#spotSide [data-talk="1"] .pmsg').allTextContents()).some(x => x.includes('goes to no scene')), 'a talk with no scene is an error shown on it');
+  assert(await p.locator('#spotSide [data-talk="0"] .pmsg').count() === 0 && await p.locator('#spotSide [data-talk="0"].error').count() === 0, 'and not on the other talk with the same person, which has a scene');
+  let saved2 = await save();
+  assert(/^talk c \| pantry$/m.test(saved2) && /^talk c \| pantry \| pantry_visit$/m.test(saved2), 'the story saves, with the talk that has no scene yet');
+  if (!(await p.locator('#probs').isVisible())) await p.click('#probBtn');
+  await p.locator('#probs .prow', { hasText: 'talking to c goes to no scene' }).click();
+  await sleep(100);
+  assert(await p.locator('#spotSide [data-talk="1"].flash').count() === 1 && await p.locator('#spotSide [data-talk="0"].flash').count() === 0, 'clicking the problem leads to the talk with no scene');
+  await p.locator('#spotSide [data-talk="1"] [data-f="scene"]').selectOption('study_visit');
+  await settle();
+  assert(await p.locator('#spotSide [data-talk="1"] .pmsg').count() === 0, 'once it has a scene the problem is gone');
+
+  // ---- what the map, a hotspot or a talk still names cannot be deleted
+  await p.evaluate(() => change(() => {
+    doc.vars.push({ id: 'luck', label: 'Luck', initial: 0, meter: 0, good: true, character: '', hidden: false });
+    doc.map.places.find(x => x.place === 'pantry').open = { var: 'luck', op: '>=', val: 1 };
+    doc.characters.push({ id: 'g', name: 'Gardener', color: '#ffffff', sprite: 'q', look: {}, goals: [], schedule: [], interrupts: [], holds: {} });
+    doc.talks.push({ who: 'g', place: 'pantry', scene: 'pantry_visit', when: null });
+  }));
+  assert(await p.evaluate(() => usesOfThing('thread').length > 0 && usesOfChar('g').includes('talking to g') && usesOfVar('luck').some(u => u.text.startsWith("map place 'pantry'"))), 'a hotspot take, a talk and a map condition count as uses');
+  await p.click('.tabs button[data-tab="props"]');
+  await p.locator('.card[data-id="luck"] button.danger').click();
+  assert(await p.evaluate(() => doc.vars.some(v => v.id === 'luck')) && (await p.textContent('#toast')).includes('still used'), 'a property only a map place asks after cannot be deleted');
+  await p.locator('#things .card[data-thing="thread"] button.danger').click();
+  assert(await p.evaluate(() => doc.things.some(t => t.id === 'thread')) && (await p.textContent('#toast')).includes('still used'), 'a thing only a hotspot hands out cannot be deleted');
+  await p.click('.tabs button[data-tab="cast"]');
+  await p.evaluate(() => { openChar = 'g'; renderLeft(); });
+  await p.locator('button.danger', { hasText: 'Delete character' }).click();
+  assert(await p.evaluate(() => doc.characters.some(c => c.id === 'g')) && (await p.textContent('#toast')).includes('talking to g'), 'a character only a talk names cannot be deleted');
+
   assert(!errs.length, 'no page errors: ' + errs.join('; '));
 })().catch(e => { console.log('FAIL: ' + (e.stack || e)); process.exitCode = 1; }).finally(async () => {
   if (browser) await browser.close().catch(() => {});

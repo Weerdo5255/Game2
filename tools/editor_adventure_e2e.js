@@ -415,6 +415,62 @@ n: Somewhere a bell rings.
   text = await save();
   assert(/^objective hunt key \| Find the key in the pantry \| done perry\.key >= 1 \| after$/m.test(text) && /^recipe costume \| A disguise \| needs linen 2/m.test(text), 'the renames are saved');
 
+
+  // ---- a hotspot's make action names a recipe: renaming the recipe reaches it, renaming a thing of the same name does not
+  const craftOf = thing => ({ do: 'craft', place: '', who: '', thing, var: '', n: 0, text: '', on: false });
+  await p.evaluate(c => change(() => {
+    doc.things.push({ id: 'costume', kind: 'item', label: 'A costume', initial: 0, hidden: false, note: '' });
+    doc.spots[0].uses.push({ thing: '', when: null, say: 'You sew.', effects: [c], goto: '', consume: false });
+  }), craftOf('costume'));
+  await p.evaluate(() => change(() => { renameEverywhere('thing', 'costume', 'gown'); doc.things.find(t => t.id === 'costume').id = 'gown'; }));
+  d = await docNow();
+  assert(d.spots[0].uses[0].effects[0].thing === 'costume', "renaming a thing leaves a hotspot's make action of the same name alone");
+  await p.click('.tabs button[data-tab="quests"]');
+  await opened(recipe(0));
+  await fill(recipe(0).locator('[data-f="id"]').first(), 'outfit');
+  d = await docNow();
+  assert(d.recipes[0].id === 'outfit' && d.spots[0].uses[0].effects[0].thing === 'outfit', "renaming a recipe changes a hotspot use's make action");
+
+  // ---- a quest or recipe that only the map, a hotspot, a talk or an interruption uses is still used
+  await p.evaluate(c => change(() => {
+    const quest = (id, objectives) => ({ id, title: id, about: '', hidden: false, when: null, fail: null, by: null, objectives, done: [], on_done: [], on_fail: [] });
+    const recipe = id => ({ id, label: id, inputs: [], tools: [], outputs: [{ thing: 'thread', n: 1 }], effects: [], place: '', minutes: 0, known: null });
+    doc.quests.push(quest('extra', [{ id: 'one', text: 'One', done: null, after: false, optional: false }]), quest('lone', []));
+    doc.recipes.push(recipe('soup'), recipe('stew'));
+    doc.map.places[0].show = { var: 'quest.extra', op: '==', val: 1 };
+    doc.talks.push({ who: 'c', place: 'pantry', scene: 'pantry_visit', when: { var: 'quest.extra.one', op: '==', val: 1 } });
+    doc.characters.find(x => x.id === 'c').interrupts.push({ when: { var: 'quest.lone', op: '==', val: 1 }, place: 'pantry', note: '' });
+    doc.spots[0].show = { var: 'crafted.soup', op: '>=', val: 1 };
+    doc.spots[0].uses[0].effects.push(c);
+  }), craftOf('stew'));
+  assert(await p.evaluate(() => usesOfQuest('extra').length === 2 && usesOfQuest('lone').length === 1 && usesOfRecipe('soup').length === 1 && usesOfRecipe('stew').some(u => u.startsWith("hotspot 'pantry door'"))), 'conditions of the map, a hotspot, a talk and an interruption, and a hotspot make action, count as uses');
+  await opened(quest(2));
+  await quest(2).locator('button[title="Remove this quest"]').click();
+  assert((await docNow()).quests.some(q => q.id === 'extra') && (await p.textContent('#toast')).includes('still used'), 'a quest asked after only by the map and a talk cannot be removed');
+  for (const [k, id] of [[1, 'soup'], [2, 'stew']]) {
+    await opened(recipe(k));
+    await recipe(k).locator('button[title="Remove this recipe"]').click();
+    assert((await docNow()).recipes.some(r => r.id === id) && (await p.textContent('#toast')).includes('still used'), `recipe '${id}', used only by a hotspot, cannot be removed`);
+  }
+
+  // ---- a Meet block needs an objective: a quest with none cannot be met
+  await p.click('.tabs button[data-tab="scenes"]');
+  await scene('start');
+  const questBlocks = async () => (await docNow()).scenes[0].items.filter(it => it.t === 'quest');
+  const meetK = (await questBlocks()).findIndex(it => it.act === 'meet');
+  await blk('quest').nth(meetK).locator('[data-f="quest"]').selectOption('lone');
+  let qb = (await questBlocks())[meetK];
+  assert(qb.quest === 'lone' && qb.act === 'start' && qb.objective === '', `a Meet block switched to a quest with no objectives takes it up instead (${JSON.stringify(qb)})`);
+  assert((await blk('quest').nth(meetK).locator('[data-f="act"] option[value="meet"]').textContent()).includes('no objectives'), 'the block says the quest has no objectives to meet');
+  await blk('quest').nth(meetK).locator('[data-f="act"]').selectOption('meet');
+  qb = (await questBlocks())[meetK];
+  assert(qb.act === 'start' && qb.objective === '' && (await p.textContent('#toast')).includes('no objectives') && await blk('quest').nth(meetK).locator('[data-f="act"]').inputValue() === 'start', 'and it cannot be made to meet one');
+  await p.evaluate(k => { const it = doc.scenes[0].items.filter(x => x.t === 'quest')[k]; change(() => { it.act = 'meet'; it.objective = ''; }); }, meetK);
+  assert(await p.locator('#insp [data-warn="objective"]').count() === 1, 'a Meet block with no objective (from an older draft) says it cannot be saved');
+  await away(); await undo();
+  text = await save();
+  assert(/^quest start lone$/m.test(text) && /^use pantry door \| +\| say You sew\. \| craft outfit \| craft stew$/m.test(text), 'the story saves, with the hotspot make actions: ' + text.split('\n').filter(l => /^(use|quest) /.test(l)).join(' / '));
+
   console.log('page errors:', JSON.stringify(errs));
   if (errs.length) process.exitCode = 1;
   await b.close();

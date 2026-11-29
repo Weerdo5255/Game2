@@ -328,14 +328,16 @@ to rebuild.
   success or failure. A recipe has its label, id, what it uses up, what it
   needs to hand, what it makes, where and how long it takes, when it is
   known, and what else making it does. The ids rename everywhere they are
-  used: blocks, conditions and make actions. A quest or recipe that is still
-  used cannot be removed.
+  used: blocks, conditions and make actions (a hotspot use's included). A
+  quest or recipe that is still used, by any condition (the map's, a
+  hotspot's and a talk's too) or make action, cannot be removed.
 - **Conditions** anywhere can ask how a quest stands ("has succeeded", "is
   under way"...), whether an objective is met, how many times something was
   made, and how often a cutscene has played. A goal's step, a goal's or a
   quest's outcome and a cheat code can **Make** something from a recipe.
 - **Blocks**: under the scene's usual buttons, *Adventure* adds a **Quest**
-  block (take up, complete, fail, or meet one objective of a quest),
+  block (take up, complete, fail, or meet one objective of a quest; a quest
+  with no objectives yet cannot be met, so a block switched to it takes it up),
   **Travel** (the map), **Explore** (a place: where the story is, or one
   named) and **Return** (ends a cutscene); *Staging* adds **Camera** (click
   the little picture to aim it; zoom and seconds beside it), **Shake**,
@@ -1059,10 +1061,14 @@ be taken from it, where it leads, when it is there, and its uses in order
 (the item or a plain click, a condition, what is said, where it leads,
 whether the item is used up, and what else it does). Under the list of the
 place's hotspots is the story's list of who can be talked to: who, in which
-place (or anywhere), the scene it goes on at and a condition. Problems are
-shown on the box (a red or gold outline), in the hotspot's panel and under
-the use or talk they are about. Find searches what hotspots and map places
-say.
+place (or anywhere), the scene it goes on at and a condition. A grant in a
+use's effects starts out going to the player. Problems are shown on the box
+(a red or gold outline), in the hotspot's panel and under the use or talk
+they are about (a talk with no scene yet is saved, and shown as an error on
+that talk until it has one). Find searches what hotspots and map places
+say. A character, thing or property that the map, a hotspot or a talk still
+names cannot be deleted, and renaming a thing leaves a use's `craft`, which
+names a recipe, alone.
 
 ## Cutscenes
 
