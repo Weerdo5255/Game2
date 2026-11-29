@@ -249,6 +249,53 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
 #help.show { display: grid; }
 #help div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 22px; max-width: 560px; }
 #help li { margin: 5px 0; } kbd { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+/* the Map and Hotspots views: a picture to work on, with a panel beside it */
+#mapView, #spotView { grid-area: 2 / 2 / 3 / 4; background: var(--bg); z-index: 10; display: none; overflow: hidden; }
+#mapView.show, #spotView.show { display: grid; grid-template-columns: minmax(0, 1fr) 360px; height: 100%; }
+.pvStage { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; min-width: 0; min-height: 0; }
+.pvBar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pvBar b { color: var(--gold); font-size: 14px; }
+.pvHint { color: var(--dim); font-size: 12px; }
+.pvSide { overflow: auto; padding: 12px; background: var(--panel); border-left: 1px solid var(--line); }
+.pvSide .grid2 { grid-template-columns: 84px 1fr; }
+.pvSide input.gid { font-family: ui-monospace, monospace; font-size: 12px; }
+.pvCard { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 10px 0; }
+.pvCard.on { border-color: var(--blue); } .pvCard.error { border-color: var(--bad); }
+.pvCard.flash { animation: flash 0.9s ease-out; }
+.pvFrame { position: relative; width: min(100%, calc((100vh - 150px) * 16 / 9)); aspect-ratio: 16 / 9; margin: 0 auto; border-radius: 6px; overflow: hidden; user-select: none; background: #0c0e1c; box-shadow: 0 6px 24px #0008; flex: none; }
+.pvFrame.parch { background: radial-gradient(ellipse at 50% 45%, #f1e3bd 0%, #e2cd98 62%, #b9975e 100%); }
+.pvEmpty { position: absolute; inset: 0; display: grid; place-content: center; gap: 10px; text-align: center; color: #4a3a20; padding: 0 18%; }
+.pvEmpty button { justify-self: center; }
+.mapImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .42; mix-blend-mode: multiply; pointer-events: none; }
+.mapTitle { position: absolute; left: 0; right: 0; top: 3%; text-align: center; font: 600 22px/1.2 Georgia, serif; color: #4a3418; letter-spacing: .04em; pointer-events: none; }
+#mapPaths { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#mapPaths line.road { stroke: #6b4a22; stroke-width: 3; stroke-dasharray: 8 6; opacity: .85; }
+#mapPaths line.road.on { stroke: #c0392b; stroke-width: 4; opacity: 1; }
+#mapPaths line.hit { stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+#mapPaths line.rubber { stroke: #2a5bd7; stroke-width: 2.5; stroke-dasharray: 4 4; }
+.mpin { position: absolute; transform: translate(-50%, -11px); display: flex; flex-direction: column; align-items: center; cursor: move; z-index: 2; }
+.mdot { width: 22px; height: 22px; border-radius: 50%; background: #8c2f1f; border: 3px solid #fff4dc; box-shadow: 0 2px 6px #0007; display: grid; place-items: center; font-size: 10px; line-height: 1; }
+.mpin.sometimes .mdot { border-style: dashed; }
+.mpin.locked .mdot { background: #5a4a3a; }
+.mpin.on .mdot { box-shadow: 0 0 0 4px #f0c858, 0 2px 6px #0007; }
+.mpin.error .mdot { box-shadow: 0 0 0 3px var(--bad), 0 2px 6px #0007; } .mpin.warning .mdot { box-shadow: 0 0 0 3px #d9a400, 0 2px 6px #0007; }
+.mpin.on.error .mdot, .mpin.on.warning .mdot { box-shadow: 0 0 0 4px #f0c858, 0 0 0 7px var(--bad); }
+.mlabel { margin-top: 3px; background: #fff8e8ee; color: #3a2a14; border: 1px solid #b9975e; border-radius: 4px; padding: 0 6px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.mknob { position: absolute; left: calc(50% + 12px); top: -4px; width: 12px; height: 12px; border-radius: 50%; background: #2a5bd7; border: 2px solid #fff; cursor: crosshair; opacity: .75; }
+.mpin:hover .mknob, .mpin.on .mknob { opacity: 1; }
+.spotImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+#spotFrame { cursor: crosshair; }
+.hspot { position: absolute; border: 2px solid #7aa8ff; background: #7aa8ff26; border-radius: 3px; cursor: move; }
+.hspot.sometimes { border-style: dashed; }
+.hspot.warning { border-color: #f0c858; } .hspot.error { border-color: var(--bad); }
+.hspot.on { border-color: #f0c858; background: #f0c85833; box-shadow: 0 0 0 1px #000a; z-index: 2; }
+.hlabel { position: absolute; left: -2px; bottom: 100%; margin-bottom: 2px; background: #000c; color: #fff; font-size: 11.5px; padding: 0 5px; border-radius: 3px; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.hspot.right .hlabel { left: auto; right: -2px; } .hspot.top .hlabel { bottom: auto; top: 2px; left: 2px; } .hspot.top.right .hlabel { left: auto; right: 2px; }
+.hh { position: absolute; width: 10px; height: 10px; background: #f0c858; border: 1px solid #000; border-radius: 2px; }
+.hh.nw { left: -6px; top: -6px; cursor: nwse-resize; } .hh.n { left: calc(50% - 5px); top: -6px; cursor: ns-resize; } .hh.ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.hh.e { right: -6px; top: calc(50% - 5px); cursor: ew-resize; } .hh.se { right: -6px; bottom: -6px; cursor: nwse-resize; } .hh.s { left: calc(50% - 5px); bottom: -6px; cursor: ns-resize; }
+.hh.sw { left: -6px; bottom: -6px; cursor: nesw-resize; } .hh.w { left: -6px; top: calc(50% - 5px); cursor: ew-resize; }
+#spotGhost { pointer-events: none; }
 </style>
 </head>
 <body>
@@ -263,6 +310,8 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
   <button id="artBtn" title="Send backgrounds and characters through ComfyUI">Art</button>
   <button id="soundBtn" title="Voices for the dialogue and music for the scenes, through ComfyUI">Sound</button>
   <button id="worldBtn" title="The story's 3D places: what stands where, the lights, where you and the cast stand">World</button>
+  <button id="mapBtn" title="The map the player travels by: where each place is, the paths between them, when they can be gone to">Map</button>
+  <button id="spotsBtn" title="What can be clicked in each place while exploring it, and who can be talked to there">Hotspots</button>
   <button id="adminBtn" title="The library: every story, its size, earlier versions, locking, removed stories">Manage</button>
   <button id="findBtn" title="Find and replace text across the story (Ctrl+F)">Find</button>
   <button id="addSceneBtn">+ Scene</button>
@@ -284,6 +333,8 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
   <div id="zoom"><button id="fitBtn">Fit</button><button id="zoomOut">&minus;</button><button id="zoomIn">+</button></div>
 </main>
 <aside id="insp"></aside>
+<section id="mapView"><div id="mapStage" class="pvStage"></div><div id="mapSide" class="pvSide"></div></section>
+<section id="spotView"><div id="spotStage" class="pvStage"></div><div id="spotSide" class="pvSide"></div></section>
 <section id="art"></section>
 <section id="sound"></section>
 <section id="admin"></section>
@@ -320,6 +371,7 @@ button.small { font-size: 12px; padding: 2px 8px; margin-top: 4px; }
     <li><b>Cheat codes</b> (Scenes &rarr; This story) are what a player can type into the game's console: each has a code, what the game says it did, and effects (grant something, change a property, start or end an event, tell the player something, move the clock on).</li>
     <li><b>World</b> is a 3D editor for the story's places: add and move boxes, cylinders, spheres, lamps and model files, set where you start, where the cast stands and where you may walk. A character can appear in 3D places as a cut-out, a 3D figure made from their look, or a model file (Cast).</li>
     <li>In <b>World</b>, things snap to a grid as you move or add them (0.5 m and 15&deg; unless you choose another step): <b>G</b> turns snapping on and off, and holding <b>Alt</b> while you drag places freely. <b>&#10022; Make with AI</b> has Claude or Ollama build an object, or a group of them, from plain shapes; it is shown in the view where you are looking (or on the selected part) before you add it, as one step to undo. Parts named alike before a colon (&ldquo;clock: case&rdquo;, &ldquo;clock: face&rdquo;) are one object and can be moved together.</li>
+    <li><b>Map</b> places the story's places on the map the player travels by: drag a pin to move it, drag from its small handle to another pin for a path, and set each place's label, scene, journey time and when it is shown and open beside the map. <b>Hotspots</b> shows a place's painting: drag on it to draw a box the player can click while exploring, drag a box or its handles to move or resize it, and set what it says, what can be taken, where it leads and what using things on it does; who can be talked to is listed there too. <kbd>Delete</kbd> removes what is picked and the arrows nudge it.</li>
     <li><kbd>Ctrl</kbd>+<kbd>P</kbd> (or <kbd>Ctrl</kbd>+<kbd>K</kbd>) jumps to any scene by part of its name, its chapter or its first line. <kbd>Alt</kbd>+<kbd>&larr;</kbd> / <kbd>Alt</kbd>+<kbd>&rarr;</kbd> (or the arrows in the bar at the top left) go back and forward through the scenes you have visited. Under a scene's name, <b>Comes from</b> lists every choice, condition, jump and fall-through that leads into it.</li>
     <li>With a block selected (and not typing): <kbd>&uarr;</kbd> / <kbd>&darr;</kbd> select the block above or below, <kbd>Alt</kbd>+<kbd>&uarr;</kbd> / <kbd>Alt</kbd>+<kbd>&darr;</kbd> move it, <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates it and <kbd>Delete</kbd> removes it. With no block selected these act on the scene. In a line, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> starts the next line, spoken by the other person in the exchange.</li>
     <li><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd> copy the selected block (or the whole scene, with no block selected) and paste it after the selected block, or as a new scene. It works between stories, too: the editor says which speakers, properties and things the other story lacks.</li>
@@ -452,7 +504,7 @@ function renameEverywhere(kind, from, to) {
     if (kind === "var" && c.var === from) c.var = to;
     // "who.thing": what a character has
     if (kind === "char" && c.var.startsWith(from + ".") && !c.var.startsWith("event.") && !c.var.startsWith("goal.")) c.var = to + c.var.slice(from.length);
-    if (kind === "thing" && !c.var.startsWith("event.") && !c.var.startsWith("@") && !c.var.startsWith("goal.") && c.var.endsWith("." + from)) c.var = c.var.slice(0, -from.length) + to;
+    if (kind === "thing" && !c.var.startsWith("event.") && !c.var.startsWith("@") && !c.var.startsWith("goal.") && !/^(spot|visited|seen|quest|crafted)\./.test(c.var) && c.var.endsWith("." + from)) c.var = c.var.slice(0, -from.length) + to;
     // "goal.who.id": how someone's goal went (a goal is renamed as "who.id")
     if (kind === "char" && c.var.startsWith("goal." + from + ".")) c.var = "goal." + to + c.var.slice(5 + from.length);
     if (kind === "goal" && c.var === "goal." + from) c.var = "goal." + to;
@@ -474,6 +526,7 @@ function renameEverywhere(kind, from, to) {
     if (it.t === "choice") it.options.forEach(o => fix(o.cond));
   }
   for (const c of doc.characters) c.interrupts.forEach(i => fix(i.when));
+  placeConds().forEach(fix); renameInPlaces(kind, from, to);
 }
 function usesOfVar(id) {
   const uses = [];
@@ -1179,6 +1232,7 @@ function normalizeDoc() {
   for (const g of doc.characters.flatMap(c => c.goals)) { g.done = g.done || []; g.steps = g.steps || []; g.on_done = g.on_done || []; g.on_fail = g.on_fail || []; }
   doc.cheats = doc.cheats || [];
   for (const c of doc.cheats) c.effects = c.effects || [];
+  normalizePlaces();
 }
 // ---- what characters set out to do (goals), and cheat codes
 // The same lists as the game's (script.rs): what a step may do, what may follow a goal's end, and what a cheat code may do.
@@ -1372,9 +1426,10 @@ function condEditor(cond, onChange, forInterrupt) {
     // how someone's goal went: 0 not yet, 1 succeeded, -1 failed
     ...doc.characters.flatMap(c => c.goals.filter(g => g.id).map(g => ({ value: `goal.${c.id}.${g.id}`, label: `\u{1F3AF} ${c.name || c.id}: ${g.label || g.id}` }))),
     ...(forInterrupt ? [] : doc.characters.filter(c => c.schedule.length || c.interrupts.length || goesPlaces(c)).map(c => ({ value: "@" + c.id, label: "\u{1F6B6} " + (c.name || c.id) + " is here" }))),
+    ...placeCondOpts(),
   ];
   // what someone has: every character with every thing would be a long list, so they are offered in two steps below
-  const has = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(cond.var.startsWith("event.") ? "" : cond.var);
+  const has = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(cond.var.startsWith("event.") || isPlaceVar(cond.var) ? "" : cond.var);
   if (doc.things.length && doc.characters.length) special.push({ value: has ? cond.var : "\u0000has", label: "\u{1F392} what someone has\u2026" });
   if (has) return [
     el("select", { style: "flex:1 1 40%", onchange: ev => { const v = ev.target.value; if (v === "\u0000other") onChange(c => Object.assign(c, firstCond())); else onChange(c => c.var = v + "." + has[2]); } },
@@ -1903,6 +1958,7 @@ function renderProblems() {
     el("span", { class: "dot " + p.level }), el("span", {}, p.scene && el("b", { text: p.scene + ": " }), p.msg))));
   if (!host.childElementCount) host.append(el("div", { class: "empty", text: "Nothing wrong with the story." }));
   if (!$("#insp").contains(document.activeElement)) renderInspector();
+  placesProblemsChanged();
   // (the cheat codes, and an open character's goals, show their problems where they are)
   if ((tab === "scenes" || (tab === "cast" && openChar)) && !$("#left").contains(document.activeElement)) renderLeft();
   else if (tab === "scenes" || (tab === "cast" && openChar)) leftStale = true;
@@ -1921,6 +1977,7 @@ document.addEventListener("focusout", ev => {
 });
 /** Open the goal or cheat code a problem is about, from its message ("q's goal 'x', ..." or "cheat code 'X', ..."). */
 function showStoryPart(msg) {
+  if (showPlaceProblem(msg)) return;
   const g = /^([A-Za-z0-9_]+)'s goal '([^']*)'/.exec(msg) || /^([A-Za-z0-9_]+) has (?:two goals called|a goal whose id) '([^']*)'/.exec(msg);
   const ch = g && charById(g[1]), gi = ch ? ch.goals.findIndex(x => x.id === g[2]) : -1;
   if (gi >= 0) { flashPart({ goal: { who: ch.id, gi } }); return; }
@@ -1929,13 +1986,14 @@ function showStoryPart(msg) {
 }
 /** Bring a goal ({goal: {who, gi}}) or a cheat code ({cheat: k}) into view in the left panel, and make it flash. */
 function flashPart(at) {
+  if (showPlacePart(at)) return;
   if (at.goal) { tab = "cast"; openChar = at.goal.who; } else tab = "scenes";
   renderLeft();
   const box = at.goal ? $(`#leftBody [data-goal="${at.goal.who}:${at.goal.gi}"]`) : $(`#leftBody [data-cheat="${at.cheat}"]`);
   if (box) { box.scrollIntoView({ block: "center" }); box.classList.remove("flash"); void box.offsetWidth; box.classList.add("flash"); }
 }
 function renderAll(opts) {
-  renderGraph(); renderInspector(); renderLeft(); updateBar();
+  renderGraph(); renderInspector(); renderLeft(); updateBar(); renderPlaces();
   if (opts && opts.center && sel >= 0) centerOn(sel);
   if ($("#find").classList.contains("show")) renderFindHits();
 }
@@ -2917,6 +2975,554 @@ function wireWorld() {
   window.addEventListener("resize", () => { if (world.open) drawWorld(); });
 }
 
+// ------------------------------------------- the map, and places to explore
+// Two views over the story graph, like World, but what they edit is part of
+// the story itself (doc.map, doc.spots, doc.talks): every change goes through
+// change() and so can be undone, and is saved with the story.
+//   Map:      the places the player travels between, dragged into position on
+//             the parchment (or a faded painting), with paths drawn between them.
+//   Hotspots: for one place, boxes drawn on its painting that the player can
+//             click while exploring it, what using things on them does, and
+//             who can be talked to.
+const mapEd = { open: false, sel: null, drag: null };          // sel: {kind: "place" | "path", i}
+const spotEd = { open: false, place: "", sel: -1, drag: null }; // sel: an index into doc.spots
+let placesStale = false; // problems came in while a field of these views was being typed in
+/** What a hotspot use may do besides what it says (script.rs SPOT_ACTIONS); craft once the action editor knows it. */
+const SPOT_EFFECTS = ["grant", "add", "set", "event", "note", "craft"].filter(a => ACTION_NAMES[a]);
+const round3 = v => Math.round(v * 1000) / 1000;
+const clamp01 = v => Math.max(0, Math.min(1, v));
+/** Is one of these views over the graph? (Then the graph's keys leave it alone.) */
+function placesOpen() { return mapEd.open || spotEd.open; }
+/** A story from an older file, or one made by hand, may lack these parts. */
+function normalizePlaces() {
+  doc.spots = doc.spots || []; doc.talks = doc.talks || [];
+  if (doc.map === undefined) doc.map = null;
+  if (doc.map) { const m = doc.map; m.places = m.places || []; m.paths = m.paths || []; m.title = m.title || ""; m.image = m.image || ""; if (m.roam === undefined) m.roam = null; }
+  for (const sp of doc.spots) { sp.uses = sp.uses || []; for (const u of sp.uses) u.effects = u.effects || []; }
+}
+/** Does a condition read how often a place was arrived at by the map (visited.place), or whether a hotspot was taken (spot.place.id)? */
+const isPlaceVar = v => /^(visited|spot)\./.test(v);
+/** What conditions can ask of the map and the hotspots, for the condition editor's list. */
+function placeCondOpts() {
+  return [...(doc.map ? doc.map.places.map(p => ({ value: "visited." + p.place, label: `\u{1F4CD} times arrived at ${p.label || p.place} by the map` })) : []),
+    ...doc.spots.filter(sp => sp.take).map(sp => ({ value: `spot.${sp.place}.${sp.id}`, label: `✋ ${sp.label || sp.id} (${sp.place}) was taken` }))];
+}
+/** Every condition in the story that these views own: the map's, the hotspots' and the talks'. */
+function placeConds() {
+  const m = doc.map;
+  return [m && m.roam, ...(m ? m.places.flatMap(p => [p.show, p.open]) : []),
+    ...doc.spots.flatMap(sp => [sp.show, ...sp.uses.map(u => u.when)]), ...doc.talks.map(t => t.when)].filter(Boolean);
+}
+/** Every condition anywhere in the story (for a renamed hotspot, which conditions ask about as spot.place.id). */
+function everyCond() {
+  const out = [];
+  for (const s of doc.scenes) {
+    if (s.cutscene && s.cutscene.when) out.push(s.cutscene.when);
+    for (const it of s.items) { if (it.t === "if") out.push(it); if (it.t === "choice") it.options.forEach(o => o.cond && out.push(o.cond)); }
+  }
+  for (const c of doc.characters) { c.interrupts.forEach(i => out.push(i.when)); c.goals.forEach(g => out.push(...goalConds(g))); }
+  for (const q of doc.quests || []) out.push(q.when, q.fail, ...(q.done || []), ...(q.objectives || []).map(o => o.done));
+  for (const r of doc.recipes || []) out.push(r.known);
+  return [...out, ...placeConds()].filter(Boolean);
+}
+/** Keep what the map, the hotspots and the talks name when a scene, character, thing or property is renamed
+ *  (their conditions are seen to by renameEverywhere, through placeConds). */
+function renameInPlaces(kind, from, to) {
+  const swap = (obj, key) => { if (obj[key] === from) obj[key] = to; };
+  const effects = doc.spots.flatMap(sp => sp.uses.flatMap(u => u.effects));
+  if (kind === "scene") {
+    if (doc.map) doc.map.places.forEach(p => swap(p, "scene"));
+    for (const sp of doc.spots) { swap(sp, "go"); sp.uses.forEach(u => swap(u, "goto")); }
+    doc.talks.forEach(t => swap(t, "scene"));
+  } else if (kind === "char") {
+    doc.talks.forEach(t => swap(t, "who")); effects.forEach(a => swap(a, "who"));
+  } else if (kind === "thing") {
+    for (const sp of doc.spots) { if (sp.take) swap(sp.take, "thing"); sp.uses.forEach(u => swap(u, "thing")); }
+    effects.forEach(a => swap(a, "thing"));
+  } else if (kind === "var") {
+    effects.filter(a => a.do === "add" || a.do === "set").forEach(a => swap(a, "var"));
+  }
+}
+/** A drag changed the story bit by bit as the mouse moved: make it one step to undo, then redraw. */
+function placesDragDone(before) {
+  if (snapshot() === before) return false;
+  undoStack.push(before); if (undoStack.length > 200) undoStack.shift();
+  redoStack = []; normalizeDoc(); markDirty(); renderAll();
+  return true;
+}
+/** Where the mouse is over a frame, 0..1 across and down. */
+function framePoint(frame, ev) { const r = frame.getBoundingClientRect(); return [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height]; }
+const sceneChoice = (value, none) => opts([{ value: "", label: none }, ...sceneOpts()], value);
+/** A condition that can be switched off ("always"): a tick box, and the condition's fields when it is on. */
+function optionalCond(obj, key, text, otherwise, f) {
+  const set = fn => change(fn);
+  return [el("div", { class: "brow", style: "margin-top:6px" },
+      el("label", { class: "tick" }, el("input", { type: "checkbox", "data-f": f, checked: !!obj[key], onchange: ev => set(() => obj[key] = ev.target.checked ? firstCond() : null) }), " " + text),
+      !obj[key] && el("span", { class: "sub dim", text: "(" + otherwise + ")" })),
+    obj[key] && el("div", { class: "brow cond", "data-cond": f }, condEditor(obj[key], fn => set(() => fn(obj[key]))))];
+}
+const probLines = (list, strip) => list.map(p => el("div", { class: "pmsg " + p.level, text: strip ? p.msg.replace(strip, "") : p.msg }));
+/** Redraw whichever of the two views is open. */
+function renderPlaces() { if (mapEd.open) renderMapEd(); if (spotEd.open) renderSpotEd(); }
+/** New problems from the checks: shown at once, or once the typing in a side panel is over. */
+function placesProblemsChanged() {
+  if (!placesOpen()) return;
+  // (not in the middle of a drag: the drag redraws everything when it ends)
+  if (mapEd.drag || spotEd.drag) placesStale = true;
+  else if ($("#mapSide").contains(document.activeElement) || $("#spotSide").contains(document.activeElement)) placesStale = true;
+  else renderPlaces();
+}
+function closePlaces() { closeMapEd(); closeSpotEd(); }
+
+// ---- the map
+function openMapEd() {
+  closeArt(); closeSound(); closeAdmin(); closeWorld(); closeSpotEd();
+  mapEd.open = true; $("#mapView").classList.add("show"); $("#mapBtn").classList.add("primary");
+  renderMapEd();
+}
+function closeMapEd() { mapEd.open = false; mapEd.drag = null; $("#mapView").classList.remove("show"); $("#mapBtn").classList.remove("primary"); }
+const placeName = name => name.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+/** The first scene that shows a place (where arriving there would naturally go on), or none. */
+const sceneShowing = place => (doc.scenes.find(s => s.items.some(it => it.t === "bg" && it.name === place)) || { label: "" }).label;
+/** Somewhere on the map not too near any place already on it. */
+function freeMapSpot() {
+  const taken = doc.map.places;
+  for (let r = 0; r < 6; r++) for (let k = 0; k < Math.max(1, r * 6); k++) {
+    const a = k / Math.max(1, r * 6) * Math.PI * 2, x = round3(clamp01(0.5 + Math.cos(a) * r * 0.08)), y = round3(clamp01(0.5 + Math.sin(a) * r * 0.12));
+    if (!taken.some(p => Math.hypot(p.x - x, (p.y - y) * 0.56) < 0.06)) return [x, y];
+  }
+  return [0.5, 0.5];
+}
+function addMapPlace(place) {
+  change(() => {
+    const [x, y] = freeMapSpot();
+    doc.map.places.push({ place, label: placeName(place), x, y, show: null, open: null, scene: sceneShowing(place), minutes: 0, note: "" });
+    mapEd.sel = { kind: "place", i: doc.map.places.length - 1 };
+  });
+}
+function removeMapPlace(i) {
+  change(() => {
+    const gone = doc.map.places.splice(i, 1)[0];
+    // a path to a place no longer on the map would only be an error
+    doc.map.paths = doc.map.paths.filter(([a, b]) => a !== gone.place && b !== gone.place);
+    mapEd.sel = null;
+  });
+}
+/** What the checks found wrong with the map: about one place, about the paths, and about the whole. */
+function mapProblems() {
+  const mine = problems.filter(p => !p.scene);
+  return {
+    place: name => mine.filter(p => p.msg.startsWith(`map place '${name}'`) || p.msg === `'${name}' is on the map twice` || p.msg.startsWith(`a path on the map goes to '${name}'`)),
+    paths: mine.filter(p => p.msg.startsWith("a path on the map") || p.msg.startsWith("the map has the path")),
+    whole: mine.filter(p => p.msg.startsWith("the map") && !p.msg.startsWith("the map has the path")),
+  };
+}
+function renderMapEd() {
+  const stage = $("#mapStage"), side = $("#mapSide"), scroll = side.scrollTop, m = doc.map;
+  stage.textContent = ""; side.textContent = "";
+  if (mapEd.sel && (!m || (mapEd.sel.kind === "place" ? !m.places[mapEd.sel.i] : !m.paths[mapEd.sel.i]))) mapEd.sel = null;
+  if (!m) {
+    appendAll(stage, el("div", { class: "pvBar" }, el("b", { text: "Map" })), el("div", { class: "pvFrame parch", id: "mapFrame" }, el("div", { class: "pvEmpty" },
+      el("b", { text: "This story has no map." }),
+      el("div", { text: "A map lets the player travel between places: a Travel block opens it in a scene, and it can also be opened at any time (M) while you allow it." }),
+      el("button", { id: "mapMake", class: "primary", text: "Make a map", onclick: () => change(() => { doc.map = { title: doc.title || "", image: "", roam: null, places: [], paths: [] }; }) }))));
+    appendAll(side, el("div", { class: "sect", style: "margin-top:0", text: "Map" }), el("div", { class: "sub dim", text: "No map yet." }));
+    return;
+  }
+  const probs = mapProblems();
+  // the picture: parchment, or a painting faded over it; the paths; and a pin for each place
+  const frame = el("div", { class: "pvFrame parch", id: "mapFrame" },
+    m.image && el("img", { class: "mapImg", src: bgUrl(m.image), draggable: false, alt: "" }),
+    m.title && el("div", { class: "mapTitle", text: m.title }));
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("preserveAspectRatio", "none"); svg.id = "mapPaths";
+  frame.append(svg);
+  m.places.forEach((p, i) => {
+    const on = mapEd.sel && mapEd.sel.kind === "place" && mapEd.sel.i === i, bad = probs.place(p.place);
+    const level = bad.some(x => x.level === "error") ? " error" : bad.length ? " warning" : "";
+    frame.append(el("div", { class: "mpin" + (on ? " on" : "") + level + (p.open ? " locked" : "") + (p.show ? " sometimes" : ""), "data-place": p.place, "data-i": i, style: `left:${p.x * 100}%;top:${p.y * 100}%`,
+        title: [p.label || p.place, p.scene ? "goes on at " + p.scene : "no scene yet", p.minutes ? p.minutes + " min away" : "", p.open ? "can be locked" : "", p.show ? "only sometimes on the map" : ""].filter(Boolean).join(" · ") },
+      el("span", { class: "mdot" }, p.open ? "\u{1F512}" : ""),
+      el("span", { class: "mlabel", text: p.label || p.place }),
+      el("span", { class: "mknob", title: "Drag to another place to draw a path between them" })));
+  });
+  appendAll(stage,
+    el("div", { class: "pvBar" }, el("b", { text: "Map" }), el("span", { class: "sub dim", text: `${m.places.length} place${m.places.length === 1 ? "" : "s"}, ${m.paths.length} path${m.paths.length === 1 ? "" : "s"}` }),
+      el("span", { class: "spacer" }),
+      el("select", { id: "mapAdd", title: "Put one of the story's places on the map", onchange: ev => { if (ev.target.value) addMapPlace(ev.target.value); } },
+        el("option", { value: "", text: "+ Put a place on the map…" }), meta.bgs.filter(b => !m.places.some(p => p.place === b)).map(b => el("option", { value: b, text: b })))),
+    frame,
+    el("div", { class: "pvHint", text: "Drag a place to move it · drag from its small round handle to another place to draw a path · click a path to pick it · Delete removes what is picked · arrows nudge a place" }));
+  drawMapPaths();
+
+  // the side panel: the map as a whole, then what is picked, then the lists
+  const set = fn => change(fn);
+  appendAll(side,
+    el("div", { class: "sect", style: "margin-top:0", text: "Map" }),
+    el("div", { class: "grid2" },
+      el("label", { text: "Title" }), bindText(el("input", { type: "text", id: "mapTitle", placeholder: "Shown at the top of the map" }), m, "title", () => { const t = $("#mapFrame .mapTitle"); if (t) t.textContent = m.title; else if (m.title) renderMapEd(); }),
+      el("label", { text: "Picture" }), el("select", { id: "mapImage", onchange: ev => set(() => m.image = ev.target.value) }, opts([{ value: "", label: "Drawn parchment" }, ...meta.bgs.map(b => ({ value: b, label: "A painting: " + b + " (faded)" }))], m.image))),
+    optionalCond(m, "roam", "The player may open it any time (M) while", "only at a Travel block", "roam"),
+    probLines(probs.whole),
+    mapEd.sel && mapEd.sel.kind === "place" && mapPlacePanel(m.places[mapEd.sel.i], mapEd.sel.i, probs),
+    mapEd.sel && mapEd.sel.kind === "path" && el("div", { class: "pvCard on", id: "mapPathCard" },
+      el("div", { class: "brow" }, el("b", { style: "flex:1", text: `Path: ${m.paths[mapEd.sel.i][0]} ↔ ${m.paths[mapEd.sel.i][1]}` }),
+        el("button", { class: "ghost danger", text: "Remove", onclick: () => set(() => { m.paths.splice(mapEd.sel.i, 1); mapEd.sel = null; }) })),
+      el("div", { class: "sub dim", text: "Paths are drawn for the look of the map: the player may travel from anywhere to any place that is open." })),
+    el("div", { class: "sect", text: "Places on the map" }),
+    !m.places.length && el("div", { class: "sub dim", text: "None yet: put one on with the menu above the map." }),
+    m.places.map((p, i) => { const bad = probs.place(p.place); return el("div", { class: "srow" + (mapEd.sel && mapEd.sel.kind === "place" && mapEd.sel.i === i ? " on" : ""), "data-map-row": p.place, onclick: () => { mapEd.sel = { kind: "place", i }; renderMapEd(); } },
+      el("span", { style: "flex:1", text: p.label || p.place }), el("span", { class: "sub dim", text: p.place }),
+      bad.length > 0 && el("span", { class: "dot " + (bad.some(x => x.level === "error") ? "error" : "warning") })); }),
+    el("div", { class: "sect", text: "Paths" }),
+    !m.paths.length && el("div", { class: "sub dim", text: "None: drag from a place's handle to another place." }),
+    m.paths.map(([a, b], i) => el("div", { class: "srow" + (mapEd.sel && mapEd.sel.kind === "path" && mapEd.sel.i === i ? " on" : ""), "data-path-row": i, onclick: () => { mapEd.sel = { kind: "path", i }; renderMapEd(); } },
+      el("span", { style: "flex:1", text: `${a} ↔ ${b}` }),
+      el("button", { class: "ghost danger", title: "Remove this path", text: "✕", onclick: ev => { ev.stopPropagation(); set(() => { m.paths.splice(i, 1); mapEd.sel = null; }); } }))),
+    probLines(probs.paths),
+    el("button", { id: "mapRemove", class: "danger", style: "margin-top:16px", text: "Remove the map", onclick: () => { if (confirm("Remove the map, with every place and path on it? (Undo brings it back.)")) set(() => { doc.map = null; mapEd.sel = null; }); } }));
+  side.scrollTop = scroll;
+}
+/** One place on the map: what it is called, where it leads, when it is shown and open, and how far it is. */
+function mapPlacePanel(p, i, probs) {
+  const set = fn => change(fn), bad = probs.place(p.place);
+  const coord = (key, label) => [el("label", { style: "flex:none", text: label }), el("input", { type: "number", "data-f": key, min: 0, max: 1, step: 0.01, style: "width:60px;flex:1", value: round3(p[key]), onchange: ev => set(() => p[key] = round3(clamp01(parseFloat(ev.target.value) || 0))) })];
+  return el("div", { class: "pvCard on" + (bad.some(x => x.level === "error") ? " error" : ""), id: "mapPlaceCard", "data-place": p.place },
+    el("div", { class: "brow" }, el("img", { class: "minibg", src: bgUrl(p.place), alt: "" }),
+      el("div", { style: "flex:1;min-width:0" }, el("div", { class: "sub dim", text: "Place" }), el("b", { text: p.place })),
+      el("button", { class: "ghost danger", id: "mapPlaceRemove", title: "Take this place off the map", text: "✕", onclick: () => removeMapPlace(i) })),
+    el("div", { class: "grid2" },
+      el("label", { text: "Label" }), bindText(el("input", { type: "text", "data-f": "label", placeholder: "What the map calls it" }), p, "label", () => { const l = $(`#mapFrame .mpin[data-i="${i}"] .mlabel`); if (l) l.textContent = p.label || p.place; }),
+      el("label", { text: "Goes on at" }), el("select", { "data-f": "scene", title: "The scene the story goes on from on arriving", onchange: ev => set(() => p.scene = ev.target.value) }, sceneChoice(p.scene, "(no scene yet)")),
+      el("label", { text: "Journey" }), el("div", { class: "row" }, el("input", { type: "number", "data-f": "minutes", min: 0, max: 1440, style: "width:70px", value: p.minutes, onchange: ev => set(() => p.minutes = Math.max(0, Math.min(1440, num(ev.target.value)))) }),
+        el("span", { class: "sub dim", text: doc.clock ? "minutes on the clock" : "minutes (the story keeps no clock)" })),
+      el("label", { text: "Position" }), el("div", { class: "row" }, coord("x", "across"), coord("y", "down"))),
+    optionalCond(p, "show", "On the map only while", "always", "show"),
+    optionalCond(p, "open", "Can be gone to only while", "always open", "open"),
+    p.open && bindText(el("input", { type: "text", "data-f": "note", placeholder: "Shown while it is locked, e.g. Locked: you need the key.", style: "width:100%;margin-top:6px" }), p, "note"),
+    el("button", { class: "small", style: "margin-top:8px", "data-spots-for": p.place, title: "Draw what the player can click in this place", text: `Hotspots in ${p.place}…`, onclick: () => openSpotEd(p.place) }),
+    probLines(bad, `map place '${p.place}': `));
+}
+/** The paths, and the line being drawn from a place while its handle is dragged. */
+function drawMapPaths() {
+  const svg = $("#mapPaths"), m = doc.map; if (!svg || !m) return;
+  const at = name => m.places.find(p => p.place === name), ns = "http://www.w3.org/2000/svg";
+  svg.textContent = "";
+  const line = (a, b, cls, i) => {
+    for (const k of ["hit", cls]) {
+      const l = document.createElementNS(ns, "line");
+      l.setAttribute("x1", a[0] * 100); l.setAttribute("y1", a[1] * 100); l.setAttribute("x2", b[0] * 100); l.setAttribute("y2", b[1] * 100);
+      l.setAttribute("vector-effect", "non-scaling-stroke"); l.setAttribute("class", k);
+      if (i != null) l.dataset.path = i;
+      svg.append(l);
+      if (i == null) break;
+    }
+  };
+  m.paths.forEach(([a, b], i) => { const pa = at(a), pb = at(b); if (pa && pb) line([pa.x, pa.y], [pb.x, pb.y], "road" + (mapEd.sel && mapEd.sel.kind === "path" && mapEd.sel.i === i ? " on" : ""), i); });
+  const g = mapEd.drag;
+  if (g && g.kind === "path" && g.to) { const from = m.places[g.i]; if (from) line([from.x, from.y], g.to, "rubber"); }
+}
+function wireMapEd() {
+  const stage = $("#mapStage");
+  stage.addEventListener("mousedown", ev => {
+    const frame = $("#mapFrame"), m = doc.map;
+    if (!m || ev.button !== 0 || !frame.contains(ev.target)) return;
+    const pin = ev.target.closest(".mpin"), road = ev.target.closest("line[data-path]");
+    if (pin) {
+      const i = +pin.dataset.i;
+      mapEd.sel = { kind: "place", i };
+      // from the handle (or with Shift), a path; from anywhere else on the pin, a move
+      mapEd.drag = ev.target.classList.contains("mknob") || ev.shiftKey ? { kind: "path", i, to: null } : { kind: "move", i, before: snapshot(), grab: framePoint(frame, ev).map((v, k) => v - [m.places[i].x, m.places[i].y][k]), moved: false };
+      renderMapEd();
+    } else if (road) { mapEd.sel = { kind: "path", i: +road.dataset.path }; renderMapEd(); }
+    else if (mapEd.sel) { mapEd.sel = null; renderMapEd(); }
+    ev.preventDefault();
+  });
+  window.addEventListener("mousemove", ev => {
+    const g = mapEd.drag, frame = $("#mapFrame"); if (!g || !mapEd.open || !frame || !doc.map) return;
+    const pt = framePoint(frame, ev);
+    if (g.kind === "move") {
+      const p = doc.map.places[g.i]; if (!p) return;
+      p.x = round3(clamp01(pt[0] - g.grab[0])); p.y = round3(clamp01(pt[1] - g.grab[1])); g.moved = true;
+      const pin = $(`#mapFrame .mpin[data-i="${g.i}"]`); if (pin) { pin.style.left = p.x * 100 + "%"; pin.style.top = p.y * 100 + "%"; }
+    } else g.to = pt.map(clamp01);
+    drawMapPaths();
+  });
+  window.addEventListener("mouseup", ev => {
+    const g = mapEd.drag; mapEd.drag = null; if (!g || !mapEd.open || !doc.map) return;
+    if (g.kind === "move") { if (g.moved && !placesDragDone(g.before)) renderMapEd(); return; }
+    const pin = document.elementFromPoint(ev.clientX, ev.clientY), over = pin && pin.closest ? pin.closest("#mapFrame .mpin") : null;
+    const a = doc.map.places[g.i], b = over && doc.map.places[+over.dataset.i];
+    if (!a || !b || a === b) { drawMapPaths(); return; }
+    if (doc.map.paths.some(([x, y]) => (x === a.place && y === b.place) || (x === b.place && y === a.place))) { toast(`There is already a path between ${a.place} and ${b.place}.`); drawMapPaths(); return; }
+    change(() => { doc.map.paths.push([a.place, b.place]); mapEd.sel = { kind: "path", i: doc.map.paths.length - 1 }; });
+  });
+}
+
+// ---- hotspots: what can be clicked in a place
+function openSpotEd(place) {
+  closeArt(); closeSound(); closeAdmin(); closeWorld(); closeMapEd();
+  if (place) { spotEd.place = place; spotEd.sel = -1; }
+  spotEd.open = true; $("#spotView").classList.add("show"); $("#spotsBtn").classList.add("primary");
+  renderSpotEd();
+}
+function closeSpotEd() { spotEd.open = false; spotEd.drag = null; $("#spotView").classList.remove("show"); $("#spotsBtn").classList.remove("primary"); }
+/** The place to start in: one already with hotspots, else one a scene explores, else the first. */
+function firstSpotPlace() {
+  const explored = doc.scenes.flatMap(s => s.items).find(it => it.t === "explore" && it.place);
+  return (doc.spots[0] || {}).place || (explored && explored.place) || meta.bgs[0] || "";
+}
+function spotProblems(sp) {
+  const at = `spot '${sp.place} ${sp.id}'`;
+  return problems.filter(p => !p.scene && (p.msg.startsWith(at) || p.msg === `'${sp.place}' has two spots called '${sp.id}'` || p.msg.startsWith(`a spot's id '${sp.id}'`)));
+}
+const talkProblems = t => problems.filter(p => !p.scene && p.msg.startsWith(`talking to ${t.who}`));
+function addSpot(box) {
+  change(() => {
+    const ids = doc.spots.filter(s => s.place === spotEd.place).map(s => s.id);
+    doc.spots.push({ place: spotEd.place, id: uniqueId("spot", ids), label: "Something", x: box[0], y: box[1], w: box[2], h: box[3], show: null, look: "", take: null, go: "", uses: [] });
+    spotEd.sel = doc.spots.length - 1;
+  });
+}
+/** A spot's box, kept inside the picture with some size to it. */
+function fitBox(sp) {
+  sp.w = round3(Math.max(0.01, Math.min(1, sp.w))); sp.h = round3(Math.max(0.01, Math.min(1, sp.h)));
+  sp.x = round3(Math.max(0, Math.min(1 - sp.w, sp.x))); sp.y = round3(Math.max(0, Math.min(1 - sp.h, sp.y)));
+}
+function renderSpotEd() {
+  const stage = $("#spotStage"), side = $("#spotSide"), scroll = side.scrollTop;
+  stage.textContent = ""; side.textContent = "";
+  if (!meta.bgs.includes(spotEd.place) && !doc.spots.some(s => s.place === spotEd.place)) { spotEd.place = firstSpotPlace(); spotEd.sel = -1; }
+  if (spotEd.sel >= 0 && (!doc.spots[spotEd.sel] || doc.spots[spotEd.sel].place !== spotEd.place)) spotEd.sel = -1;
+  const place = spotEd.place, here = doc.spots.map((sp, k) => [sp, k]).filter(([sp]) => sp.place === place);
+  const count = b => doc.spots.filter(s => s.place === b).length;
+  const places = [...meta.bgs, ...new Set(doc.spots.map(s => s.place).filter(b => !meta.bgs.includes(b)))];
+  const frame = el("div", { class: "pvFrame", id: "spotFrame" }, el("img", { class: "spotImg", src: bgUrl(place), draggable: false, alt: "" }));
+  for (const [sp, k] of here) {
+    const on = k === spotEd.sel, bad = spotProblems(sp), level = bad.some(x => x.level === "error") ? " error" : bad.length ? " warning" : "";
+    // (a label by the right edge or the top is turned to stay inside the picture)
+    const turn = (sp.x > 0.6 ? " right" : "") + (sp.y < 0.05 ? " top" : "");
+    frame.append(el("div", { class: "hspot" + (on ? " on" : "") + level + (sp.show ? " sometimes" : "") + turn, "data-spot": sp.id, "data-k": k, style: `left:${sp.x * 100}%;top:${sp.y * 100}%;width:${sp.w * 100}%;height:${sp.h * 100}%` },
+      el("span", { class: "hlabel", text: (sp.label || sp.id) + (sp.take ? " ✋" : "") + (sp.go ? " → " + sp.go : "") + (sp.uses.length ? ` (${sp.uses.length} use${sp.uses.length === 1 ? "" : "s"})` : "") }),
+      on && ["nw", "n", "ne", "e", "se", "s", "sw", "w"].map(h => el("span", { class: "hh " + h, "data-h": h }))));
+  }
+  const talkers = doc.talks.filter(t => !t.place || t.place === place);
+  appendAll(stage,
+    el("div", { class: "pvBar" }, el("b", { text: "Hotspots in" }),
+      el("select", { id: "spotPlace", onchange: ev => { spotEd.place = ev.target.value; spotEd.sel = -1; renderSpotEd(); } },
+        places.map(b => el("option", { value: b, text: b + (count(b) ? ` (${count(b)})` : ""), selected: b === place }))),
+      el("span", { class: "sub dim", text: `${here.length} hotspot${here.length === 1 ? "" : "s"}` }), el("span", { class: "spacer" }),
+      talkers.length > 0 && el("span", { class: "sub dim", text: "Can be talked to here: " + talkers.map(t => (charById(t.who) || { name: t.who }).name || t.who).join(", ") })),
+    frame,
+    el("div", { class: "pvHint", text: "Drag on the picture to draw a hotspot · drag one to move it, its handles to resize it · Delete removes the one picked · arrows nudge it (Shift: further)" }));
+
+  const sp = doc.spots[spotEd.sel];
+  appendAll(side,
+    sp ? spotPanel(sp, spotEd.sel) : el("div", { class: "sub dim", style: "margin-bottom:8px", text: "Draw a box on the picture for something the player can click while exploring this place: look at it, take it, use an item on it, or go through it." }),
+    el("div", { class: "sect", text: `Hotspots in ${place}` }),
+    !here.length && el("div", { class: "sub dim", text: "None yet." }),
+    here.map(([s, k]) => { const bad = spotProblems(s); return el("div", { class: "srow" + (k === spotEd.sel ? " on" : ""), "data-spot-row": s.id, onclick: () => { spotEd.sel = k; renderSpotEd(); } },
+      el("span", { style: "flex:1", text: s.label || s.id }), el("span", { class: "sub dim", text: s.id }),
+      bad.length > 0 && el("span", { class: "dot " + (bad.some(x => x.level === "error") ? "error" : "warning") })); }),
+    talksSection());
+  side.scrollTop = scroll;
+}
+/** One hotspot: its words, its box, what clicking it does, and what using things on it does. */
+function spotPanel(sp, k) {
+  const set = fn => change(fn), bad = spotProblems(sp), at = `spot '${sp.place} ${sp.id}'`;
+  const box = (key, label) => [el("label", { style: "flex:none", text: label }), el("input", { type: "number", "data-f": key, min: 0, max: 1, step: 0.01, style: "width:60px;flex:1", value: round3(sp[key]), onchange: ev => set(() => { sp[key] = parseFloat(ev.target.value) || 0; fitBox(sp); }) })];
+  const items = doc.things.filter(t => t.kind === "item").map(t => ({ value: t.id, label: t.label || t.id }));
+  return el("div", { class: "pvCard on" + (bad.some(x => x.level === "error") ? " error" : ""), id: "spotCard", "data-spot": sp.id },
+    el("div", { class: "brow" },
+      bindText(el("input", { type: "text", "data-f": "label", placeholder: "What the cursor shows over it", style: "flex:1;font-weight:600" }), sp, "label", () => { const l = $(`#spotFrame .hspot[data-k="${k}"] .hlabel`); if (l) l.textContent = sp.label || sp.id; }),
+      el("button", { class: "ghost danger", id: "spotRemove", title: "Remove this hotspot", text: "✕", onclick: () => set(() => { doc.spots.splice(k, 1); spotEd.sel = -1; }) })),
+    el("div", { class: "grid2" },
+      el("label", { text: "Id" }), el("input", { type: "text", "data-f": "id", class: "gid", title: `Conditions ask whether it was taken as spot.${sp.place}.${sp.id}`, value: sp.id, onchange: ev => {
+        const to = ev.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_");
+        if (!to || to === sp.id) { ev.target.value = sp.id; return; }
+        if (doc.spots.some(o => o !== sp && o.place === sp.place && o.id === to)) { toast(`${sp.place} already has a hotspot called '${to}'`, true); ev.target.value = sp.id; return; }
+        set(() => { const was = `spot.${sp.place}.${sp.id}`; everyCond().forEach(c => { if (c.var === was) c.var = `spot.${sp.place}.${to}`; }); sp.id = to; });
+      } }),
+      el("label", { text: "Corner" }), el("div", { class: "row" }, box("x", "across"), box("y", "down")),
+      el("label", { text: "Size" }), el("div", { class: "row" }, box("w", "wide"), box("h", "high"))),
+    el("div", { class: "gsect", text: "Clicked with nothing in hand" }),
+    bindText(el("textarea", { "data-f": "look", rows: 2, placeholder: "What is said on looking at it, e.g. It is still warm." }), sp, "look"),
+    el("div", { class: "brow", style: "margin-top:6px" },
+      el("label", { class: "tick" }, el("input", { type: "checkbox", "data-f": "take", checked: !!sp.take, onchange: ev => set(() => sp.take = ev.target.checked ? { thing: (items[0] || thingOpts()[0] || { value: "" }).value, n: 1 } : null) }), " It can be taken:"),
+      sp.take ? [el("input", { type: "number", "data-f": "take-n", min: 1, style: "width:54px;flex:none", value: sp.take.n, onchange: ev => set(() => sp.take.n = Math.max(1, num(ev.target.value))) }),
+        el("select", { "data-f": "take-thing", onchange: ev => set(() => sp.take.thing = ev.target.value) }, opts(thingOpts(), sp.take.thing))]
+        : el("span", { class: "sub dim", text: "(no)" })),
+    sp.take && el("div", { class: "sub dim", text: "Into the player's inventory; the hotspot is gone afterwards." }),
+    el("div", { class: "brow", style: "margin-top:6px" }, el("label", { style: "flex:none", text: "Leads to" }),
+      el("select", { "data-f": "go", title: "A door or a path: the story goes on at this scene when it is clicked", onchange: ev => set(() => sp.go = ev.target.value) }, sceneChoice(sp.go, "(nowhere: it stays here)"))),
+    optionalCond(sp, "show", "There only while", "always, until it is taken", "show"),
+    el("div", { class: "gsect", text: "Using things on it (the first that applies)" }),
+    sp.uses.map((u, i) => usePanel(sp, u, i, at)),
+    el("button", { class: "small", "data-add": "use", text: "+ Use", onclick: () => set(() => sp.uses.push({ thing: items[0] ? items[0].value : "", when: null, say: "", effects: [], goto: "", consume: false })) }),
+    probLines(bad.filter(p => !/^spot '[^']*', use \d+/.test(p.msg)), at + " "));
+}
+function usePanel(sp, u, i, at) {
+  const set = fn => change(fn), list = sp.uses, mine = spotProblems(sp).filter(p => p.msg.startsWith(`${at}, use ${i + 1}`));
+  const items = doc.things.filter(t => t.kind === "item" || t.id === u.thing).map(t => ({ value: t.id, label: t.label || t.id }));
+  return el("div", { class: "goal" + (mine.some(p => p.level === "error") ? " error" : ""), "data-use": i },
+    el("div", { class: "brow" },
+      el("select", { "data-f": "thing", title: "The item the player uses on it, or a plain click", onchange: ev => set(() => { u.thing = ev.target.value; if (!u.thing) u.consume = false; }) }, opts([{ value: "", label: "Clicking it (nothing in hand)" }, ...items], u.thing)),
+      el("button", { class: "ghost", title: "Move up (the first that applies is used)", text: "↑", disabled: i === 0, onclick: () => set(() => list.splice(i - 1, 0, list.splice(i, 1)[0])) }),
+      el("button", { class: "ghost", title: "Move down", text: "↓", disabled: i === list.length - 1, onclick: () => set(() => list.splice(i + 1, 0, list.splice(i, 1)[0])) }),
+      el("button", { class: "ghost danger", title: "Remove this use", text: "✕", onclick: () => set(() => list.splice(i, 1)) })),
+    optionalCond(u, "when", "Only while", "always", "when"),
+    bindText(el("input", { type: "text", "data-f": "say", placeholder: "What is said, e.g. The lid opens.", style: "width:100%;margin-top:6px" }), u, "say"),
+    el("div", { class: "brow" }, el("label", { style: "flex:none", text: "Then" }),
+      el("select", { "data-f": "goto", onchange: ev => set(() => u.goto = ev.target.value) }, sceneChoice(u.goto, "(stays exploring)")),
+      u.thing && el("label", { class: "tick", title: "The item is used up" }, el("input", { type: "checkbox", "data-f": "consume", checked: u.consume, onchange: ev => set(() => u.consume = ev.target.checked) }), " used up")),
+    el("div", { class: "gsect", text: "And also" }),
+    toThePlayer(actionList(u.effects, SPOT_EFFECTS, null, "Effect", "effect"), u.effects),
+    probLines(mine, `${at}, use ${i + 1}`));
+}
+/** A grant here with nobody named goes to the player (as the game has it): offer that first in each grant's list. */
+function toThePlayer(nodes, list) {
+  for (const box of nodes.flat()) {
+    const a = box && box.dataset && box.dataset.act ? list[+box.dataset.act.split(":")[1]] : null, pick = a && a.do === "grant" && box.querySelector('[data-f="who"]');
+    if (!pick) continue;
+    if (!a.who) [...pick.options].filter(o => o.value === "").forEach(o => o.remove());
+    pick.prepend(el("option", { value: "", text: doc.player ? `the player (${(charById(doc.player) || { name: doc.player }).name || doc.player})` : "the player" }));
+    pick.value = a.who;
+  }
+  return nodes;
+}
+/** Who can be clicked to talk to while exploring (a story-wide list; each says where). */
+function talksSection() {
+  const set = fn => change(fn), people = charOpts().filter(o => o.value !== doc.player);
+  return [el("div", { class: "sect", text: "Who can be talked to" }),
+    el("div", { class: "sub dim", text: "Someone in the place being explored, with a talk here, can be clicked over their portrait: the story goes on at the scene." }),
+    doc.talks.map((t, i) => { const bad = talkProblems(t); return el("div", { class: "goal" + (bad.some(p => p.level === "error") ? " error" : ""), "data-talk": i },
+      el("div", { class: "brow" },
+        el("select", { "data-f": "who", onchange: ev => set(() => t.who = ev.target.value) }, opts(people, t.who)),
+        el("label", { style: "flex:none", text: "in" }),
+        el("select", { "data-f": "place", onchange: ev => set(() => t.place = ev.target.value) }, opts([{ value: "", label: "anywhere" }, ...meta.bgs.map(b => ({ value: b, label: b }))], t.place)),
+        el("button", { class: "ghost danger", title: "Remove", text: "✕", onclick: () => set(() => doc.talks.splice(i, 1)) })),
+      el("div", { class: "brow" }, el("label", { style: "flex:none", text: "goes on at" }), el("select", { "data-f": "scene", onchange: ev => set(() => t.scene = ev.target.value) }, sceneChoice(t.scene, "(no scene yet)"))),
+      optionalCond(t, "when", "Only while", "always", "when"),
+      probLines(bad, `talking to ${t.who}`)); }),
+    el("button", { class: "small", "data-add": "talk", disabled: !people.length, text: "+ Someone to talk to", onclick: () => set(() => {
+      const who = (doc.characters.find(c => c.id !== doc.player && c.sprite) || doc.characters.find(c => c.id !== doc.player) || { id: "" }).id;
+      doc.talks.push({ who, place: spotEd.place, scene: (doc.scenes[0] || { label: "" }).label, when: null });
+    }) })];
+}
+function wireSpotEd() {
+  const stage = $("#spotStage");
+  stage.addEventListener("mousedown", ev => {
+    const frame = $("#spotFrame"); if (ev.button !== 0 || !frame || !frame.contains(ev.target)) return;
+    const pt = framePoint(frame, ev), handle = ev.target.closest(".hh"), box = ev.target.closest(".hspot");
+    if (box) {
+      const k = +box.dataset.k, sp = doc.spots[k];
+      if (spotEd.sel !== k) { spotEd.sel = k; renderSpotEd(); }
+      spotEd.drag = { kind: handle ? "resize" : "move", h: handle ? handle.dataset.h : "", k, start: pt, from: [sp.x, sp.y, sp.w, sp.h], before: snapshot(), moved: false };
+    } else spotEd.drag = { kind: "draw", start: pt.map(clamp01), now: pt.map(clamp01) };
+    ev.preventDefault();
+  });
+  window.addEventListener("mousemove", ev => {
+    const g = spotEd.drag, frame = $("#spotFrame"); if (!g || !spotEd.open || !frame) return;
+    const pt = framePoint(frame, ev);
+    if (g.kind === "draw") {
+      g.now = pt.map(clamp01);
+      let ghost = $("#spotGhost"); if (!ghost) frame.append(ghost = el("div", { id: "spotGhost", class: "hspot on" }));
+      const [x, y, w, h] = drawnBox(g);
+      Object.assign(ghost.style, { left: x * 100 + "%", top: y * 100 + "%", width: w * 100 + "%", height: h * 100 + "%" });
+      return;
+    }
+    const sp = doc.spots[g.k]; if (!sp) return;
+    const dx = pt[0] - g.start[0], dy = pt[1] - g.start[1], [x, y, w, h] = g.from;
+    if (g.kind === "move") { sp.x = x + dx; sp.y = y + dy; sp.w = w; sp.h = h; }
+    else {
+      // each handle moves the edges it sits on; the opposite edges stay put
+      let l = x, t = y, r = x + w, b = y + h;
+      if (g.h.includes("w")) l = Math.min(r - 0.01, Math.max(0, x + dx));
+      if (g.h.includes("e")) r = Math.max(l + 0.01, Math.min(1, x + w + dx));
+      if (g.h.includes("n")) t = Math.min(b - 0.01, Math.max(0, y + dy));
+      if (g.h.includes("s")) b = Math.max(t + 0.01, Math.min(1, y + h + dy));
+      Object.assign(sp, { x: l, y: t, w: r - l, h: b - t });
+    }
+    fitBox(sp); g.moved = true;
+    const node = $(`#spotFrame .hspot[data-k="${g.k}"]`);
+    if (node) Object.assign(node.style, { left: sp.x * 100 + "%", top: sp.y * 100 + "%", width: sp.w * 100 + "%", height: sp.h * 100 + "%" });
+  });
+  window.addEventListener("mouseup", () => {
+    const g = spotEd.drag; spotEd.drag = null; if (!g || !spotEd.open) return;
+    if (g.kind === "draw") {
+      const [x, y, w, h] = drawnBox(g);
+      // a click (or a box too small to hit) on the picture only lets go of the one picked
+      if (w >= 0.015 && h >= 0.015) addSpot([x, y, w, h]); else { spotEd.sel = -1; renderSpotEd(); }
+      return;
+    }
+    if (g.moved) placesDragDone(g.before);
+  });
+}
+const drawnBox = g => { const x = Math.min(g.start[0], g.now[0]), y = Math.min(g.start[1], g.now[1]); return [round3(x), round3(y), round3(Math.abs(g.now[0] - g.start[0])), round3(Math.abs(g.now[1] - g.start[1]))]; };
+
+/** The keys of the two views: Delete removes what is picked, the arrows nudge it. Says whether it took the key. */
+function placesKey(ev) {
+  if (!placesOpen() || typingNow() || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
+  const step = ev.shiftKey ? 0.05 : 0.005, d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[ev.key];
+  if (mapEd.open && doc.map && mapEd.sel) {
+    const s = mapEd.sel, p = s.kind === "place" && doc.map.places[s.i];
+    if (ev.key === "Delete" || ev.key === "Backspace") { if (p) removeMapPlace(s.i); else change(() => { doc.map.paths.splice(s.i, 1); mapEd.sel = null; }); return true; }
+    if (d && p) { change(() => { p.x = round3(clamp01(p.x + d[0])); p.y = round3(clamp01(p.y + d[1])); }); return true; }
+    if (ev.key === "Escape") { mapEd.sel = null; renderMapEd(); return true; }
+  }
+  const sp = spotEd.open && doc.spots[spotEd.sel];
+  if (sp) {
+    if (ev.key === "Delete" || ev.key === "Backspace") { change(() => { doc.spots.splice(spotEd.sel, 1); spotEd.sel = -1; }); return true; }
+    if (d) { change(() => { sp.x += d[0]; sp.y += d[1]; fitBox(sp); }); return true; }
+    if (ev.key === "Escape") { spotEd.sel = -1; renderSpotEd(); return true; }
+  }
+  return false;
+}
+/** Story texts in these views, for Find: the map's title, what places are called and their notes,
+ *  hotspots' labels and what they say. */
+function placeTexts(addAt) {
+  const m = doc.map;
+  if (m) {
+    addAt({ map: -1 }, m, "title", "The map's title");
+    m.places.forEach((p, i) => { addAt({ map: i }, p, "label", `Map: ${p.place}`); addAt({ map: i }, p, "note", `Map: ${p.place}, when locked`); });
+  }
+  doc.spots.forEach((sp, k) => {
+    const at = { spot: k }, name = `Hotspot ${sp.place} ${sp.id}`;
+    addAt(at, sp, "label", name); addAt(at, sp, "look", name + ", look");
+    sp.uses.forEach((u, i) => { addAt(at, u, "say", `${name}, use ${i + 1}`); u.effects.filter(a => a.do === "note").forEach(a => addAt(at, a, "text", `${name}, use ${i + 1}, note`)); });
+  });
+}
+/** Bring a map place ({map: i}, -1 for the map itself) or a hotspot ({spot: k}) into view. Says whether it was one. */
+function showPlacePart(at) {
+  if (at.map != null) { openMapEd(); mapEd.sel = at.map >= 0 ? { kind: "place", i: at.map } : null; renderMapEd(); flashIn(at.map >= 0 ? "#mapPlaceCard" : "#mapTitle"); return true; }
+  if (at.spot != null && doc.spots[at.spot]) { openSpotEd(doc.spots[at.spot].place); spotEd.sel = at.spot; renderSpotEd(); flashIn("#spotCard"); return true; }
+  return false;
+}
+function flashIn(sel) { const box = $(sel); if (box) { box.scrollIntoView({ block: "nearest" }); box.classList.remove("flash"); void box.offsetWidth; box.classList.add("flash"); } }
+/** Open what a problem from the checks is about, if it is the map, a hotspot or a talk. Says whether it was. */
+function showPlaceProblem(msg) {
+  const m = doc.map, onMap = /^map place '([^']*)'/.exec(msg) || /^'([^']*)' is on the map twice/.exec(msg);
+  if (m && onMap) return showPlacePart({ map: m.places.findIndex(p => p.place === onMap[1]) });
+  if (m && /^(the map|a path on the map)/.test(msg)) return showPlacePart({ map: -1 });
+  const spot = /^spot '(\S+) ([^']*)'/.exec(msg) || /^'([^']*)' has two spots called '([^']*)'/.exec(msg);
+  if (spot) return showPlacePart({ spot: doc.spots.findIndex(s => s.place === spot[1] && s.id === spot[2]) });
+  const talk = /^talking to ([A-Za-z0-9_]+)/.exec(msg), t = talk && doc.talks.find(x => x.who === talk[1]);
+  if (t) { openSpotEd(t.place || spotEd.place || firstSpotPlace()); flashIn(`#spotSide [data-talk="${doc.talks.indexOf(t)}"]`); return true; }
+  return false;
+}
+function wirePlaces() {
+  $("#mapBtn").onclick = () => mapEd.open ? closeMapEd() : openMapEd();
+  $("#spotsBtn").onclick = () => spotEd.open ? closeSpotEd() : openSpotEd();
+  // the other views take the same space: opening one of them closes these
+  for (const id of ["#artBtn", "#soundBtn", "#adminBtn", "#worldBtn"]) $(id).addEventListener("click", closePlaces, true);
+  wireMapEd(); wireSpotEd();
+  window.addEventListener("keydown", ev => { if (placesKey(ev)) ev.preventDefault(); });
+  for (const id of ["#mapSide", "#spotSide"]) $(id).addEventListener("focusout", () => setTimeout(() => {
+    if (!placesStale || $("#mapSide").contains(document.activeElement) || $("#spotSide").contains(document.activeElement)) return;
+    placesStale = false; renderPlaces();
+  }, 0));
+}
+
 // ---------------------------------------------------------- manage view
 const admin = { open: false, data: null, history: [] };
 const fmtBytes = n => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B";
@@ -3049,6 +3655,7 @@ function textFields() {
     addAt({ cheat: k }, c, "label", `cheat code ${c.code}`);
     c.effects.filter(a => a.do === "note").forEach(a => addAt({ cheat: k }, a, "text", `cheat code ${c.code}, note`));
   });
+  placeTexts(addAt);
   return out;
 }
 /** What is searched for, as a pattern; null (with the reason in finder.bad) when there is nothing usable. */
@@ -3509,7 +4116,7 @@ function deleteScene() {
 }
 function showBlock() { const b = $(`#insp .blk[data-i="${selItem}"]`); if (b) b.scrollIntoView({ block: "nearest" }); }
 /** Is the story graph what the writer is looking at (no other view or dialog over it)? */
-const onGraph = () => !world.open && !art.open && !sound.open && !admin.open && !["#aiDlg", "#help", "#jump"].some(id => $(id).classList.contains("show"));
+const onGraph = () => !world.open && !art.open && !sound.open && !admin.open && !placesOpen() && !["#aiDlg", "#help", "#jump"].some(id => $(id).classList.contains("show"));
 const typingNow = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
 /** The keys that act on the selected block (or, with none, the scene). Says whether it took the key. */
 function blockKey(ev) {
@@ -3682,7 +4289,7 @@ function wire() {
   $("#soundBtn").onclick = () => sound.open ? closeSound() : openSound();
   $("#adminBtn").onclick = () => admin.open ? closeAdmin() : openAdmin();
   $("#worldBtn").onclick = () => world.open ? closeWorld() : openWorld();
-  wireWorld();
+  wireWorld(); wirePlaces();
   $("#findBtn").onclick = () => $("#find").classList.contains("show") ? closeFind() : openFind();
   window.addEventListener("pagehide", () => { writeDraft(); saveViewNow(); });
   $("#sound").addEventListener("focusout", () => setTimeout(() => { if (sound.stale && sound.open && !soundTyping()) refreshSound(); }, 50));

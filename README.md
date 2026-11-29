@@ -884,6 +884,20 @@ too. If no place is open the story goes straight on past it. Conditions
 read `visited.pantry`: how many times the player has arrived there by the
 map. Played without a window, a `travel` goes to the first open place.
 
+In the editor, **Map** (in the top bar) shows the map as the game draws it:
+the parchment, or the chosen painting faded, with a pin for each place.
+Put one of the story's places on the map from the menu above it (it starts
+with a label made from its name and the first scene that shows it), drag a
+pin to move it, and drag from the small round handle beside a pin to
+another pin to draw a path; click a path to pick it. **Delete** removes the
+picked place or path and the arrow keys nudge a place. The panel beside the
+map holds the map's title, picture and roam condition, and for the picked
+place its label, the scene it goes on at, the journey time, where it is,
+when it is shown and when it is open, and the note shown while it is
+locked. A place with a problem is ringed in red on the map, and the
+problem is written in its panel; clicking a map problem in the problems list
+opens the map at that place. Everything is undone like any other change.
+
 ## Exploring a place
 
 A place can have hotspots: boxes on its painting that the player clicks.
@@ -928,6 +942,22 @@ follows the first spot (in the story's order) that leads on, or else talks
 to the first person who can be talked to, or else takes what can be taken
 and tries each use once and looks again; with nothing at all to lead on, the
 story goes straight on.
+
+In the editor, **Hotspots** (in the top bar, or *Hotspots in …* on a place
+on the map) shows a place's painting with its hotspots as boxes. Drag on the
+picture to draw a new one; drag a box to move it and its handles to resize
+it (it stays inside the picture); **Delete** removes the picked one and the
+arrow keys nudge it (Shift: further). The panel beside the picture edits the
+picked hotspot: its label and id (renaming it keeps the conditions that ask
+about `spot.<place>.<id>`), its box, what it says when looked at, what can
+be taken from it, where it leads, when it is there, and its uses in order
+(the item or a plain click, a condition, what is said, where it leads,
+whether the item is used up, and what else it does). Under the list of the
+place's hotspots is the story's list of who can be talked to: who, in which
+place (or anywhere), the scene it goes on at and a condition. Problems are
+shown on the box (a red or gold outline), in the hotspot's panel and under
+the use or talk they are about. Find searches what hotspots and map places
+say.
 
 ## Cutscenes
 
@@ -1476,6 +1506,14 @@ cargo build && node tools/editor_ai_e2e.js
 ```bash
 cargo build && node tools/editor_world3d_e2e.js
 ```
+
+```bash
+cargo build && node tools/editor_map_spots_e2e.js
+```
+
+This one covers the Map view and the hotspot editor: places put on the map
+and dragged, paths drawn, hotspots drawn, moved and resized, their panels
+and the talks, undo, problems, Find, and a save, play and reload.
 
 ```bash
 cargo build && node tools/editor_world_ai_e2e.js
