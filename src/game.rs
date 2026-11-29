@@ -4092,7 +4092,8 @@ impl Game {
         let key = self.vm.state_key();
         if self.exploring.checked != Some(key) {
             self.exploring.checked = Some(key);
-            if self.explore_dead_end("") {
+            // (a cutscene the change made due plays now, then comes back to the place)
+            if self.after_explore_action("") || self.explore_dead_end("") {
                 return;
             }
         }
@@ -5941,6 +5942,28 @@ end Fell | .
 *chat
 end Chat | .
 ";
+
+    #[test]
+    fn a_change_made_away_from_the_place_plays_its_cutscene_before_going_on() {
+        // the workbench makes a pie: the cook will not talk any more (the last way on), and a cutscene is due
+        let story = "title Bench\nclock 08:00 | 1\ncharacter p | Pip | #c8b4ff | p\ncharacter c | Cook | #ffb070 | c\nplayer p\n\
+            item flour | Flour\nitem pie | Pie\nholds p | flour 1\nschedule c | 05:00 pantry\nvar trust | Trust | 1\n\
+            recipe pie | Pie | needs flour 1 | makes pie 1 | then add trust -1\n\
+            spot pantry shelf | The shelf | 0.05 0.2 0.25 0.35 | look Jars.\ntalk c | pantry | chat | when trust >= 1\n\
+            *start\nbg pantry\nn: Look.\nexplore\nn: Went on.\nend Fell | .\n*chat\nend Chat | .\n\
+            *smell\ncutscene crafted.pie >= 1\nn: What a smell.\n";
+        let mut g = game(story);
+        g.new_game();
+        settle(&mut g);
+        advance(&mut g);
+        assert_eq!(g.kind(), "explore");
+        let player = g.script.player.clone();
+        g.vm.craft(&g.script, &player, "pie").unwrap();
+        settle(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("What a smell."));
+        advance(&mut g);
+        assert_eq!(line(&g).as_deref(), Some("Went on."), "{}", g.kind());
+    }
 
     #[test]
     fn a_way_on_that_takes_a_lever_pulled_twice_is_still_a_way_on() {

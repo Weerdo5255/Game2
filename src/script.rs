@@ -2950,7 +2950,7 @@ impl Doc {
                             } else if settled {
                                 ended = true;
                             } else {
-                                push("warning", s, Some(i), format!("everything that leads on from '{}' has a condition or needs someone there: if none does, the story goes straight on past this", at));
+                                push("warning", s, Some(i), format!("everything that leads on from '{}' has a condition, needs someone there or may be answered first by a click that leads nowhere: if none leads on, the story goes straight on past this", at));
                             }
                         }
                     }
@@ -4887,44 +4887,72 @@ impl Vm {
     }
 
     /// Whether anything in a place could still lead on, whatever the player
-    /// does there: tried on a copy of the story's state, round after round,
-    /// each round taking what can be taken, trying every use and making
-    /// every recipe that can be made, until something leads on (yes) or a
-    /// round changes nothing (no). A lever that must be pulled twice, or a
-    /// thing that must be made twice, is found that way. With the state
-    /// still changing after many rounds and nothing led on (a use that only
-    /// counts something down, say), the answer is no: a way on that takes
-    /// more than that many tries is not looked for.
+    /// does there, in whatever order: a search over the states the player
+    /// can bring about (each click, each item used on a hotspot, each recipe
+    /// made, one at a time), from the state now, until one of them has
+    /// something that leads on (yes) or none is left to look at (no). So a
+    /// lever pulled three times, levers set just so, a key kept for the
+    /// right door and the right one of two recipes are all found. A search
+    /// that grows past its bound (a use that only counts something down,
+    /// say) answers no: a way on that takes that much is not looked for.
     pub fn could_lead_on(&self, s: &Script, place: &str) -> bool {
-        let mut vm = self.clone();
+        const BOUND: usize = 3000;
         let player = s.player.clone();
-        for _ in 0..48 {
-            if vm.clone().auto_explore(s, place).is_some() || !vm.talkers_here(s, place).is_empty() {
+        let mut seen: HashSet<u64> = HashSet::new();
+        seen.insert(self.state_key());
+        let mut queue: std::collections::VecDeque<Vm> = std::collections::VecDeque::from([self.clone()]);
+        while let Some(vm) = queue.pop_front() {
+            if vm.leads_on_here(s, place) {
                 return true;
             }
-            let before = vm.state_key();
+            // every single thing the player could do next, each tried on its own copy
+            let mut next: Vec<Vm> = Vec::new();
             for sp in vm.spots_here(s, place) {
-                if (sp.take.is_some() || vm.spot_use(s, sp, None).is_some()) && vm.click_spot(s, place, &sp.id, None).goto.is_some() {
-                    return true;
-                }
-                for u in &sp.uses {
-                    if !u.thing.is_empty() && vm.spot_use(s, sp, Some(&u.thing)) == Some(u) && vm.click_spot(s, place, &sp.id, Some(&u.thing)).goto.is_some() {
+                if sp.take.is_some() || vm.spot_use(s, sp, None).is_some() {
+                    let mut v = vm.clone();
+                    if v.click_spot(s, place, &sp.id, None).goto.is_some() {
                         return true;
                     }
+                    next.push(v);
+                }
+                for u in sp.uses.iter().filter(|u| !u.thing.is_empty() && vm.spot_use(s, sp, Some(&u.thing)) == Some(*u)) {
+                    let mut v = vm.clone();
+                    if v.click_spot(s, place, &sp.id, Some(&u.thing)).goto.is_some() {
+                        return true;
+                    }
+                    next.push(v);
                 }
             }
             if !player.is_empty() {
-                for r in &s.recipes {
-                    if vm.knows_recipe(s, &r.id) && vm.can_craft(s, &player, &r.id).is_ok() {
-                        let _ = vm.craft(s, &player, &r.id);
+                for r in s.recipes.iter().filter(|r| vm.knows_recipe(s, &r.id) && vm.can_craft(s, &player, &r.id).is_ok()) {
+                    let mut v = vm.clone();
+                    if v.craft(s, &player, &r.id).is_ok() {
+                        next.push(v);
                     }
                 }
             }
-            if vm.state_key() == before {
-                return false;
+            for mut v in next {
+                v.changes.clear();
+                if seen.insert(v.state_key()) {
+                    if seen.len() > BOUND {
+                        return false;
+                    }
+                    queue.push_back(v);
+                }
             }
         }
         false
+    }
+
+    /// Whether something in a place leads on as things stand: a click (with
+    /// nothing, or with something the player holds) that goes to a scene, or
+    /// someone there to talk to.
+    fn leads_on_here(&self, s: &Script, place: &str) -> bool {
+        !self.talkers_here(s, place).is_empty()
+            || self.spots_here(s, place).iter().any(|sp| {
+                self.spot_use(s, sp, None).map_or(!sp.go.is_empty(), |u| !u.goto.is_empty())
+                    || sp.uses.iter().any(|u| !u.thing.is_empty() && !u.goto.is_empty() && self.spot_use(s, sp, Some(&u.thing)) == Some(u))
+            })
     }
 
     /// A fingerprint of what clicking and making can change: the
@@ -6673,6 +6701,74 @@ mod tests {
             assert!(!p.iter().any(|m| m.contains("leads on")), "{}: {:#?}", use_line, p);
             assert!(p.iter().any(|m| m.contains("never reached")), "{}: {:#?}", use_line, p);
         }
+    }
+
+    #[test]
+    fn a_way_on_is_found_in_whatever_order_the_player_does_things() {
+        let leads = |text: &str| {
+            let (doc, errors) = Doc::parse(text);
+            assert!(errors.is_empty(), "{:?}", errors);
+            let s = Script::compile(&doc);
+            Vm::new(&s).could_lead_on(&s, "pantry")
+        };
+        // the key kept for the door, not spent on the chest listed first
+        assert!(leads("title Key
+character p | Pip | #c8b4ff | p
+player p
+item key | Key
+item coin | Coin
+var open | Open | 0
+holds p | key
+spot pantry chest | The chest | 0.1 0.1 0.2 0.2
+use pantry chest | key | say Click. | consume | grant coin 1
+spot pantry door | The door | 0.4 0.1 0.2 0.2
+use pantry door | key | say Unlocked. | consume | set open 1
+spot pantry gate | The gate | 0.7 0.1 0.2 0.2
+use pantry gate |  | when open >= 1 | say Through. | goto cellar
+*start
+bg pantry
+n: Look.
+explore
+n: SKIPPED
+end Fell | .
+*cellar
+end Cellar | .
+"));
+        // levers set just so: A on, B off, C on (never all flipped together)
+        assert!(leads("title Toggle
+character p | Pip | #c8b4ff | p
+player p
+item rod | Rod
+var a | A | 0
+var b | B | 0
+var c | C | 0
+spot pantry la | Lever A | 0.1 0.1 0.1 0.1
+use pantry la |  | when a == 0 | say a on | set a 1
+use pantry la |  | when a == 1 | say a off | set a 0
+spot pantry lb | Lever B | 0.3 0.1 0.1 0.1
+use pantry lb |  | when b == 0 | say b on | set b 1
+use pantry lb |  | when b == 1 | say b off | set b 0
+spot pantry lc | Lever C | 0.5 0.1 0.1 0.1
+use pantry lc |  | when c == 0 | say c on | set c 1 | grant rod 1
+use pantry lc |  | when c == 1 | say c off | set c 0 | grant rod -1
+spot pantry gate | Gate | 0.7 0.1 0.1 0.1 | show b == 0
+use pantry gate | rod | when a == 1 | say ok | goto cellar
+*start
+bg pantry
+n: Look.
+explore
+n: SKIPPED
+end Fell | .
+*cellar
+end Cellar | .
+"));
+        // the second of two recipes that both use the wood
+        let wood = "title Wood\ncharacter p | Pip | #c8b4ff | p\nplayer p\nitem wood | Wood\nitem nail | Nail\nitem flint | Flint\nitem plank | Plank\nitem torch | Torch\n\
+            holds p | wood 1\nholds p | nail 1\nholds p | flint 1\nrecipe plank | Plank | needs wood 1, nail 1 | makes plank 1\nrecipe torch | Torch | needs wood 1, flint 1 | makes torch 1\n\
+            spot pantry dark | The dark | 0.1 0.1 0.2 0.2\nuse pantry dark | torch | say Lit. | goto cellar\n*start\nbg pantry\nexplore\nend Fell | .\n*cellar\nend Cellar | .\n";
+        assert!(leads(wood));
+        // ... and with no torch to be had, no way on
+        assert!(!leads(&wood.replace("holds p | flint 1\n", "")));
     }
 
     #[test]
